@@ -47,6 +47,22 @@ static uint64_t resolve_limit(uint64_t limit) {
   return limit == 0 || limit > UINT64_MAX - 1u ? UINT64_MAX - 1u : limit;
 }
 
+/* AES expands its key once per key rather than once per record. */
+static GTLS_Result prepare(GTLS_RecordKeys * k) {
+  GTLS_Result result = GTLS_OK;
+
+  if (k->suite != GTLS_SUITE_CHACHA20_POLY1305_SHA256) {
+    result = gtls_from_gsec(gsec_aes_gcm_init(&k->gcm, k->key,
+        gtls_suite_key_len(k->suite)));
+  }
+  if (result != GTLS_OK) {
+    gtls_record_keys_wipe(k);
+    return result;
+  }
+  k->active = 1;
+  return GTLS_OK;
+}
+
 GTLS_Result gtls_record_keys_from_raw(GTLS_RecordKeys * k, uint32_t suite,
     const void * key, const void * iv, uint64_t limit) {
   size_t key_len = gtls_suite_key_len(suite);
@@ -60,8 +76,7 @@ GTLS_Result gtls_record_keys_from_raw(GTLS_RecordKeys * k, uint32_t suite,
   memcpy(k->iv, iv, GTLS_IV_LEN);
   k->seq = 0;
   k->limit = resolve_limit(limit);
-  k->active = 1;
-  return GTLS_OK;
+  return prepare(k);
 }
 
 GTLS_Result gtls_record_keys_from_secret(GTLS_RecordKeys * k, uint32_t suite,
@@ -81,8 +96,7 @@ GTLS_Result gtls_record_keys_from_secret(GTLS_RecordKeys * k, uint32_t suite,
   k->suite = suite;
   k->seq = 0;
   k->limit = resolve_limit(limit);
-  k->active = 1;
-  return GTLS_OK;
+  return prepare(k);
 }
 
 GTLS_Result gtls_record_next_secret(uint32_t suite, const void * secret,
@@ -122,9 +136,8 @@ static GTLS_Result aead_seal(const GTLS_RecordKeys * k, const unsigned char * no
     return gtls_from_gsec(gsec_chacha20_poly1305_encrypt(k->key, nonce, aad,
         GTLS_RECORD_HEADER, in, n, ct, tag));
   }
-  return gtls_from_gsec(gsec_aes_gcm_encrypt(k->key, gtls_suite_key_len(k->suite),
-      nonce, GTLS_IV_LEN, aad, GTLS_RECORD_HEADER, in, n, ct, tag,
-      GTLS_RECORD_TAG));
+  return gtls_from_gsec(gsec_aes_gcm_seal(&k->gcm, nonce, GTLS_IV_LEN, aad,
+      GTLS_RECORD_HEADER, in, n, ct, tag, GTLS_RECORD_TAG));
 }
 
 static GTLS_Result aead_open(const GTLS_RecordKeys * k, const unsigned char * nonce,
@@ -134,9 +147,8 @@ static GTLS_Result aead_open(const GTLS_RecordKeys * k, const unsigned char * no
     return gtls_from_gsec(gsec_chacha20_poly1305_decrypt(k->key, nonce, aad,
         GTLS_RECORD_HEADER, ct, n, pt, tag));
   }
-  return gtls_from_gsec(gsec_aes_gcm_decrypt(k->key, gtls_suite_key_len(k->suite),
-      nonce, GTLS_IV_LEN, aad, GTLS_RECORD_HEADER, ct, n, pt, tag,
-      GTLS_RECORD_TAG));
+  return gtls_from_gsec(gsec_aes_gcm_open(&k->gcm, nonce, GTLS_IV_LEN, aad,
+      GTLS_RECORD_HEADER, ct, n, pt, tag, GTLS_RECORD_TAG));
 }
 
 GTLS_Result gtls_record_plain(unsigned type, unsigned version, const void * pt,

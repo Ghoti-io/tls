@@ -45,6 +45,8 @@
 
 #include "../msg/msg_internal.h"
 
+#include <ghoti.io/security/aes_gcm.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -69,6 +71,8 @@ typedef struct GTLS_RecordKeys {
   uint32_t suite;
   unsigned char key[GTLS_KEY_MAX];
   unsigned char iv[GTLS_IV_LEN];
+  /** The AES key expanded once, for an AES-GCM suite; unused for ChaCha20. */
+  GSEC_Aes_Gcm gcm;
   uint64_t seq;                    /* records protected under this key so far */
   uint64_t limit;                  /* a record with seq at or past this is refused */
   /** Work area: the per-record nonce (the IV xor the counter). Zero between calls, which a test checks. */
