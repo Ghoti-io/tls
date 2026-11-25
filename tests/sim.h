@@ -145,7 +145,7 @@ inline Bytes make_cert(const CertSpec & s) {
   }
   Bytes pub = ed_public(s.key_tag);
   Bytes spki_bits{0x00};
-  spki_bits.insert(spki_bits.end(), pub.begin(), pub.end());
+  append(spki_bits, pub.begin(), pub.end());
   Bytes serial{static_cast<unsigned char>(s.serial >> 8), static_cast<unsigned char>(s.serial)};
   serial = tlv(0x02, Bytes{0x01, static_cast<unsigned char>(s.serial)});
   Bytes tbs = seq({Bytes{0xa0, 0x03, 0x02, 0x01, 0x02}, serial, ed_alg, cn_name(s.issuer),
@@ -158,7 +158,7 @@ inline Bytes make_cert(const CertSpec & s) {
     sig[10] ^= 1;
   }
   Bytes sig_bits{0x00};
-  sig_bits.insert(sig_bits.end(), sig.begin(), sig.end());
+  append(sig_bits, sig.begin(), sig.end());
   return seq({tbs, ed_alg, tlv(0x03, sig_bits)});
 }
 
@@ -534,8 +534,10 @@ class SimServer {
     absorb(cert_msg);
 
     static const char label[] = "TLS 1.3, server CertificateVerify";
-    Bytes content(64, 0x20);
-    content.insert(content.end(), label, label + sizeof label);
+    /* Built in one piece: GCC 16.2 reports the insert into a 64-byte vector
+     * as writing past it. */
+    Bytes content(64 + sizeof label, 0x20);
+    std::memcpy(content.data() + 64, label, sizeof label);
     Bytes ct = th();
     if (o.cv_wrong_transcript) ct[0] ^= 1;
     content.insert(content.end(), ct.begin(), ct.end());

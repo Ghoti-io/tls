@@ -809,10 +809,10 @@ TEST(Ticket, AStateTheSealerWouldNotHaveWrittenIsNotOpened) {
   for (const Case & c : cases) {
     Bytes ticket(keys[0].name, keys[0].name + 16);
     const Bytes nonce = nonce12(3);
-    ticket.insert(ticket.end(), nonce.begin(), nonce.end());
+    append(ticket, nonce.begin(), nonce.end());
     Bytes aad(label, label + sizeof label - 1);
-    aad.insert(aad.end(), keys[0].name, keys[0].name + 16);
-    aad.insert(aad.end(), nonce.begin(), nonce.end());
+    append(aad, keys[0].name, keys[0].name + 16);
+    append(aad, nonce.begin(), nonce.end());
     Bytes ct(c.state.size());
     Bytes tag(16);
     ASSERT_EQ(gsec_aes_gcm_encrypt(keys[0].key, 32, nonce.data(), 12, aad.data(), aad.size(),
@@ -861,10 +861,10 @@ Bytes forge(const GTLS_TicketKey & key, const Bytes & state, unsigned nonce_seed
   static const char label[] = "ghoti.io tls ticket v1";
   Bytes ticket(key.name, key.name + 16);
   const Bytes nonce = nonce12(nonce_seed);
-  ticket.insert(ticket.end(), nonce.begin(), nonce.end());
+  append(ticket, nonce.begin(), nonce.end());
   Bytes aad(label, label + sizeof label - 1);
-  aad.insert(aad.end(), key.name, key.name + 16);
-  aad.insert(aad.end(), nonce.begin(), nonce.end());
+  append(aad, key.name, key.name + 16);
+  append(aad, nonce.begin(), nonce.end());
   Bytes ct(state.size() == 0 ? 1 : state.size());
   Bytes tag(16);
   EXPECT_EQ(gsec_aes_gcm_encrypt(key.key, 32, nonce.data(), 12, aad.data(), aad.size(),

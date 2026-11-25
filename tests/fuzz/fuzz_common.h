@@ -1562,7 +1562,13 @@ inline int session_one(const uint8_t * data, size_t size) {
       }
       /* The same bytes behind the key's own name, which is the one thing a forger has. */
       Bytes named(key.name, key.name + sizeof key.name);
-      named.insert(named.end(), body, body + len);
+      {
+        Bytes joined(named.size() + len);
+        std::copy(named.begin(), named.end(), joined.begin());
+        std::copy(body, body + len, joined.begin() +
+            static_cast<std::ptrdiff_t>(named.size()));
+        named.swap(joined);
+      }
       if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p) == GTLS_OK) {
         die("bytes behind a key's name opened as a ticket");
       }

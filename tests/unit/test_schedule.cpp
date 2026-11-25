@@ -13,6 +13,7 @@
 
 using gtlstest::Bytes;
 using gtlstest::Vec;
+using gtlstest::append;
 
 /* Named, not anonymous: see test_negative.cpp. */
 namespace scheduletest {
@@ -386,7 +387,7 @@ TEST(Transcript, RestartIsMessageHashOfTheFirstHello) {
   Bytes got(32);
   ASSERT_EQ(gtls_transcript_snapshot(&t, GTLS_HASH_SHA256, got.data()), GTLS_OK);
   Bytes synthetic = {254, 0, 0, 32};
-  synthetic.insert(synthetic.end(), h.begin(), h.end());
+  append(synthetic, h.begin(), h.end());
   Bytes want(32);
   ASSERT_EQ(gsec_sha256(synthetic.data(), synthetic.size(), want.data()), GSEC_OK);
   EXPECT_EQ(got, want);

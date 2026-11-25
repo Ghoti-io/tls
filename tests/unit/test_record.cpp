@@ -543,7 +543,7 @@ TEST(Records, TheNextSecretIsHkdfExpandLabelOfTrafficUpd) {
     const std::string label = "tls13 traffic upd";
     Bytes info = {static_cast<unsigned char>(hlen >> 8), static_cast<unsigned char>(hlen),
         static_cast<unsigned char>(label.size())};
-    info.insert(info.end(), label.begin(), label.end());
+    append(info, label.begin(), label.end());
     info.push_back(0);
     Bytes want(hlen);
     ASSERT_EQ(gsec_hkdf_expand(suite == GTLS_SUITE_AES_128_GCM_SHA256 ? GSEC_HKDF_SHA256 : GSEC_HKDF_SHA384,

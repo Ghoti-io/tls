@@ -22,6 +22,7 @@ extern "C" {
 #include "../src/core/core_internal.h"
 }
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,17 @@ extern "C" {
 namespace gtlstest {
 
 typedef std::vector<unsigned char> Bytes;
+
+/** Append [first, last) to v. GCC 16.2 reports vector::insert of a range into
+ *  a short vector as writing past it, and -Werror makes that a failed build,
+ *  so the result is made at its final size instead. */
+template <typename It>
+inline void append(Bytes & v, It first, It last) {
+  Bytes out(v.size() + static_cast<size_t>(last - first));
+  std::copy(v.begin(), v.end(), out.begin());
+  std::copy(first, last, out.begin() + static_cast<std::ptrdiff_t>(v.size()));
+  v.swap(out);
+}
 
 /** Directory holding the checked-in data. The Makefile bakes in
  *  GTLS_TEST_DATA so the binaries can run from the build tree. */
