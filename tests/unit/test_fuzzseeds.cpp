@@ -61,11 +61,12 @@ const Harness kHarnesses[] = {
     {"session", gtlsfuzz::session_one, 34},
 };
 
-/* The TLS 1.2 client's states. No harness has 1.2 seeds yet, so until it
- * does they are outside the denominator here, and named, rather than left
- * to read as reached. */
+/* The TLS 1.2 states, the client's and the server's. No harness has 1.2
+ * seeds yet, so until it does they are outside the denominator here, and
+ * named, rather than left to read as reached. */
 const unsigned kTls12States = (1u << GTLS_STATE_WAIT_CERT12) | (1u << GTLS_STATE_WAIT_SKE) |
-    (1u << GTLS_STATE_WAIT_SHD) | (1u << GTLS_STATE_WAIT_CCS12) | (1u << GTLS_STATE_WAIT_FIN12);
+    (1u << GTLS_STATE_WAIT_SHD) | (1u << GTLS_STATE_WAIT_CCS12) | (1u << GTLS_STATE_WAIT_FIN12) |
+    (1u << GTLS_STATE_S_WAIT_CKE);
 static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");
 
 }  // namespace

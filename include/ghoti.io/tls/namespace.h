@@ -111,6 +111,7 @@
 #define gtls_buf_u16 GHOTIIO_TLS(gtls_buf_u16)
 #define gtls_buf_u24 GHOTIIO_TLS(gtls_buf_u24)
 #define gtls_buf_u8 GHOTIIO_TLS(gtls_buf_u8)
+#define gtls_cert_signature_scheme GHOTIIO_TLS(gtls_cert_signature_scheme)
 #define gtls_conn_alert GHOTIIO_TLS(gtls_conn_alert)
 #define gtls_conn_alloc GHOTIIO_TLS(gtls_conn_alloc)
 #define gtls_conn_alpn GHOTIIO_TLS(gtls_conn_alpn)

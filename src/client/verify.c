@@ -155,14 +155,7 @@ GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
   return GTLS_OK;
 }
 
-/**
- * The scheme that names @p cert's signature, made with @p issuer's key, or 0
- * when none does. RSA signatures in certificates are PKCS#1 v1.5 (RFC 8446
- * section 4.2.3 gives those codes to certificates); the parser reads no
- * RSASSA-PSS signature.
- */
-static unsigned signature_scheme(const GCERT_X509 * cert, const GCERT_X509 * issuer,
-    int tls12) {
+unsigned gtls_cert_signature_scheme(const GCERT_X509 * cert, uint32_t issuer_key, int tls12) {
   switch (cert->sig_key) {
     case GCERT_X509_RSA:
       switch (cert->sig_hash) {
@@ -183,11 +176,12 @@ static unsigned signature_scheme(const GCERT_X509 * cert, const GCERT_X509 * iss
           default: return 0;
         }
       }
-      /* TLS 1.3 names the curve and the hash together. */
-      if (issuer->key == GCERT_X509_P256 && cert->sig_hash == GSEC_RSA_SHA256) {
+      /* TLS 1.3 names the curve and the hash together; with the issuer's
+       * curve unknown, the hash says which of the two it would be. */
+      if ((issuer_key == GCERT_X509_P256 || issuer_key == 0) && cert->sig_hash == GSEC_RSA_SHA256) {
         return GCERT_SIG_ECDSA_P256_SHA256;
       }
-      if (issuer->key == GCERT_X509_P384 && cert->sig_hash == GSEC_RSA_SHA384) {
+      if ((issuer_key == GCERT_X509_P384 || issuer_key == 0) && cert->sig_hash == GSEC_RSA_SHA384) {
         return GCERT_SIG_ECDSA_P384_SHA384;
       }
       return 0;
@@ -238,7 +232,7 @@ GTLS_Result gtls_verify_chain_schemes(const GTLS_Conn * conn,
         gcert_x509_parse(up, up_len, &issuer) != GCERT_OK) {
       return GTLS_ERR_INTERNAL; /* the path was built from them */
     }
-    if (!listed_cert_scheme(conn->context, signature_scheme(&cert, &issuer, tls12))) {
+    if (!listed_cert_scheme(conn->context, gtls_cert_signature_scheme(&cert, issuer.key, tls12))) {
       return GTLS_ERR_CERT_INVALID;
     }
     der = up;

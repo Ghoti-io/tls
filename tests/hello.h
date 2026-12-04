@@ -232,6 +232,159 @@ struct Srv {
   GTLS_State state() const { return gtls_conn_state(conn); }
 };
 
+/**
+ * A ClientHello as a TLS 1.2 client sends one: no supported_versions (so
+ * legacy_version speaks), the six suites, no key_share and no PSK modes, and
+ * the three extensions a 1.2 server needs: an empty renegotiation_info, an
+ * empty extended_master_secret and ec_point_formats {uncompressed}. Each of
+ * those three can be dropped or replaced through the flags.
+ */
+struct Hello12 : HelloSpec {
+  int ems = 1;          /* 0 absent, 1 empty, 2 with a byte in it */
+  int reneg = 1;        /* 0 absent, 1 {0}, 2 {1, 0x55} */
+  Bytes point_formats = Bytes{1, 0};   /* the extension body; empty: not sent */
+  std::vector<unsigned> sigs_cert;   /* signature_algorithms_cert's list; empty: not sent */
+
+  Hello12() {
+    has_versions = false;
+    versions = {0x0303};
+    suites = {0xC02B, 0xC02F, 0xC02C, 0xC030, 0xCCA9, 0xCCA8};
+    has_key_share = false;
+    psk_modes = false;
+    sigs = {0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0403, 0x0503, 0x0603, 0x0807};
+  }
+
+  Bytes build12() const {
+    HelloSpec h = *this;
+    if (reneg != 0) {
+      h.extra.push_back(ext_of(GTLS_EXT_RENEGOTIATION_INFO, reneg == 1 ? Bytes{0} : Bytes{1, 0x55}));
+    }
+    if (ems != 0) {
+      h.extra.push_back(ext_of(GTLS_EXT_EXTENDED_MASTER_SECRET, ems == 1 ? Bytes() : Bytes{0}));
+    }
+    if (!point_formats.empty()) {
+      h.extra.push_back(ext_of(GTLS_EXT_EC_POINT_FORMATS, point_formats));
+    }
+    if (!sigs_cert.empty()) {
+      Bytes l;
+      for (unsigned v : sigs_cert) put16(l, v);
+      h.extra.push_back(ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, lp16(l)));
+    }
+    return h.build();
+  }
+};
+
+/** One handshake message, cut out of a flight. */
+struct HsMsg {
+  unsigned type;
+  Bytes whole;   /* header included */
+  Bytes body() const { return Bytes(whole.begin() + 4, whole.end()); }
+};
+
+/**
+ * A server connection on the record stream (which TLS 1.2 needs), fed a
+ * ClientHello in one plaintext record. What it answers is kept as records
+ * and, for the plaintext handshake records among them, as messages.
+ */
+struct StreamSrv {
+  std::vector<Cred *> creds;
+  GTLS_ContextConfig cfg;
+  std::vector<const char *> alpn;
+  std::vector<std::vector<const char *>> names;
+  std::vector<std::vector<const void *>> chains;
+  std::vector<std::vector<size_t>> chain_lens;
+  std::vector<GTLS_Identity> ids;
+  GTLS_Limits limits;
+  GTLS_Context * ctx = nullptr;
+  GTLS_Conn * conn = nullptr;
+  int64_t now = kNow;
+  GTLS_Result result = GTLS_OK;   /* what the last feed returned */
+  std::vector<Record12> records;  /* what the server sent, as records */
+  std::vector<HsMsg> msgs;        /* ... and the handshake messages in its plaintext records */
+
+  explicit StreamSrv(std::vector<Cred *> cs, unsigned versions = GTLS_VERSION_TLS12) : creds(cs) {
+    gtls_context_config_default(&cfg);
+    gtls_limits_default(&limits);
+    cfg.role = GTLS_ROLE_SERVER;
+    cfg.versions = versions;
+    names.resize(creds.size());
+    for (size_t i = 0; i < creds.size(); i++) names[i].push_back(creds[i]->name.c_str());
+  }
+  explicit StreamSrv(Cred & c, unsigned versions = GTLS_VERSION_TLS12)
+      : StreamSrv(std::vector<Cred *>{&c}, versions) {}
+  ~StreamSrv() {
+    gtls_conn_free(conn);
+    gtls_context_free(ctx);
+  }
+  StreamSrv(const StreamSrv &) = delete;
+  StreamSrv & operator=(const StreamSrv &) = delete;
+
+  GTLS_Result build() {
+    cfg.limits = &limits;
+    if (!alpn.empty()) {
+      cfg.alpn = alpn.data();
+      cfg.alpn_count = alpn.size();
+    }
+    chains.assign(creds.size(), {});
+    chain_lens.assign(creds.size(), {});
+    ids.assign(creds.size(), GTLS_Identity());
+    for (size_t i = 0; i < creds.size(); i++) {
+      for (const Bytes & d : creds[i]->chain) {
+        chains[i].push_back(d.data());
+        chain_lens[i].push_back(d.size());
+      }
+      ids[i].chain = chains[i].data();
+      ids[i].chain_lens = chain_lens[i].data();
+      ids[i].chain_count = chains[i].size();
+      ids[i].key = creds[i]->key;
+      ids[i].names = names[i].empty() ? nullptr : names[i].data();
+      ids[i].name_count = names[i].size();
+    }
+    cfg.identities = ids.data();
+    cfg.identity_count = ids.size();
+    GTLS_Result r = gtls_context_new(nullptr, &cfg, &ctx);
+    if (r != GTLS_OK) return r;
+    r = gtls_conn_new_server(ctx, &conn);
+    if (r != GTLS_OK) return r;
+    return gtls_conn_start(conn);
+  }
+
+  /** Feed whole records; collect what comes back. */
+  GTLS_Result feed(const Bytes & wire) {
+    size_t at = 0;
+    result = GTLS_OK;
+    while (at < wire.size()) {
+      size_t used = 0;
+      result = gtls_conn_stream_feed(conn, wire.data() + at, wire.size() - at, now, &used);
+      EXPECT_SCRATCH_WIPED(conn);
+      if (result != GTLS_OK || used == 0) break;
+      at += used;
+    }
+    Bytes out = stream_out(conn);
+    EXPECT_EQ(gtls_conn_stream_consume(conn, out.size()), GTLS_OK);
+    records = split_records(out);
+    msgs.clear();
+    Bytes hs;
+    for (const Record12 & r : records) {
+      if (r.type == GTLS_CT_HANDSHAKE) hs.insert(hs.end(), r.body.begin(), r.body.end());
+    }
+    size_t m = 0;
+    while (m + 4 <= hs.size()) {
+      size_t n = (static_cast<size_t>(hs[m + 1]) << 16) | (static_cast<size_t>(hs[m + 2]) << 8) | hs[m + 3];
+      if (m + 4 + n > hs.size()) break;
+      msgs.push_back(HsMsg{hs[m], Bytes(hs.begin() + m, hs.begin() + m + 4 + n)});
+      m += 4 + n;
+    }
+    return result;
+  }
+
+  /** Feed a ClientHello, in a record that says 1.0 as clients' do. */
+  GTLS_Result hello(const Bytes & ch) { return feed(plain_record(GTLS_CT_HANDSHAKE, 0x0301, ch)); }
+
+  unsigned alert() const { return gtls_conn_alert(conn); }
+  GTLS_State state() const { return gtls_conn_state(conn); }
+};
+
 } /* namespace gtlstest */
 
 #endif /* GHOTI_IO_GTLS_TEST_HELLO_H */

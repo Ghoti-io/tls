@@ -134,6 +134,9 @@ typedef enum GTLS_State {
   GTLS_STATE_WAIT_SHD,      /* wants ServerHelloDone */
   GTLS_STATE_WAIT_CCS12,    /* ClientKeyExchange and Finished queued; wants the server's ChangeCipherSpec */
   GTLS_STATE_WAIT_FIN12,    /* reading under the server's keys; wants its Finished */
+  /* A TLS 1.2 server's states, entered from S_WAIT_CH by a ClientHello that
+   * settled on 1.2; they end in CONNECTED or FAILED. */
+  GTLS_STATE_S_WAIT_CKE,    /* flight through ServerHelloDone sent; wants ClientKeyExchange */
   GTLS_STATE_COUNT
 } GTLS_State;
 
@@ -332,6 +335,7 @@ struct GTLS_Conn {
 
   /* TLS 1.2. */
   unsigned char server_random[GTLS_TLS12_RANDOM_LEN];
+  unsigned char client_random[GTLS_TLS12_RANDOM_LEN]; /* server: the ClientHello's, for the key block and the signature */
   unsigned char sid12[32];          /* the session id the server gave (S5 resumes with it) */
   size_t sid12_len;
   unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
@@ -421,6 +425,9 @@ GTLS_Result gtls_stream_pin_early(GTLS_Conn * c);
  */
 int gtls_tls12_key_fits_suite(uint32_t suite, uint32_t key);
 
+/** What a ServerKeyExchange signs: the two randoms and the ServerECDHParams (at most 4 + 255 bytes). */
+#define GTLS_SKE_SIGNED_MAX (2u * GTLS_TLS12_RANDOM_LEN + 4u + 255u)
+
 /** Seal and queue @p alert under the keys in use; for failure, best effort. */
 GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned description);
 /**
@@ -443,6 +450,17 @@ GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
  */
 GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain);
+
+/**
+ * The scheme that names @p cert's signature, made with a key of kind
+ * @p issuer_key, or 0 when none does. RSA signatures in certificates are
+ * PKCS#1 v1.5 (RFC 8446 section 4.2.3 gives those codes to certificates); the
+ * parser reads no RSASSA-PSS signature. Under TLS 1.2 an ECDSA signature
+ * names its hash only; under TLS 1.3 the issuer's curve as well, and an
+ * @p issuer_key of 0 (not known: the anchor a server's chain ends at is not
+ * in it) is taken to be the curve the hash belongs with.
+ */
+unsigned gtls_cert_signature_scheme(const GCERT_X509 * cert, uint32_t issuer_key, int tls12);
 
 /**
  * The `signature_algorithms_cert` check (RFC 8446 section 4.2.3, and RFC 5246

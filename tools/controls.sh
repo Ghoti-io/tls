@@ -93,7 +93,7 @@ server-alpn-overlap	src/server/server.c	if (c->alpn_selected_len == 0) {\n      
 server-sni-match	src/server/server.c	return plen == hlen \&\& names_equal(pat, host, plen);	return 1;	testServer
 server-client-finished	src/server/server.c	result = gtls_finished_check(hash, c->sec.schedule.c_hs, c->scratch.th, got, hlen,\n        \&c->scratch.mac);	result = GTLS_OK;	testServer
 server-second-retry	src/server/server.c	/* The retry would need another retry, which RFC 8446 does not allow. */\n      return gtls_conn_unexpected(c);	/* The retry would need another retry, which RFC 8446 does not allow. */\n      return gtls_conn_illegal(c);	testServer
-server-version	src/server/server.c	if (!tls13) {	if (0) {	testServer
+server-version	src/server/server.c	} else if (tls12 \&\& (enabled \& GTLS_VERSION_TLS12) != 0) {	} else if (1) {	testServer
 server-scheme-fits	src/server/server.c	gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind)	(id->key_kind \|\| 1)	testServer
 server-cv-label	src/client/verify.c	static const char server_label[] = "TLS 1.3, server CertificateVerify";	static const char server_label[] = "TLS 1.3, client CertificateVerify";	testRfc8448
 plain-alert-connected	src/client/stream.c	!(type == GTLS_CT_ALERT \&\& c->state != GTLS_STATE_CONNECTED \&\& len == 2u)	!(type == GTLS_CT_ALERT \&\& len == 2u)	testEdges
@@ -120,8 +120,8 @@ context-chain-total	src/client/context.c	in->chain_lens[i] > 0xffffffu - total) 
 context-chain-fit	src/client/context.c	if (msg + 1024u > x->limits.max_output_bytes) {	if (msg + 1024u > x->limits.max_output_bytes \&\& 0) {	testEdges
 context-hello-cap	src/client/context.c	config->limits->max_client_hello > GTLS_HELLO_MAX - 4u) {	0) {	testEdges
 sni-exact-first	src/server/server.c	    if (plen == hlen \&\& names_equal(pat, host, plen)) {\n      return 2;	    if (0) {\n      return 2;	testEdges
-sni-fallback	src/server/server.c	        if (s != 0) {\n          c->identity_index = i;	        if (1) {\n          c->identity_index = i;	testEdges
-sni-first-match	src/server/server.c	          found = 1;\n          break;	          found = 1;	testEdges
+sni-fallback	src/server/server.c	          if (s != 0) {\n            c->identity_index = i;	          if (1) {\n            c->identity_index = i;	testEdges
+sni-first-match	src/server/server.c	            found = 1;\n            break;	            found = 1;	testEdges
 sni-length	src/server/server.c	if (o->host.len > 255u) {	if (0) {	testEdges
 seal-padding-wrap	src/record/record.c	padding > GTLS_RECORD_PLAIN_MAX + 256u - GTLS_RECORD_TAG - 1u - pt_len	pt_len + 1u + padding > GTLS_RECORD_PLAIN_MAX + 256u - GTLS_RECORD_TAG	testEdges
 signer-length	src/server/server.c	if (result == GTLS_OK \&\& (*sig_len == 0 \|\| *sig_len > GCERT_SIG_MAX)) {	if (0) {	testEdges
@@ -394,7 +394,7 @@ wipe-server-flight-ecdhe	src/server/server.c	  (void)gsec_wipe(c->scratch.flight
 wipe-server-flight-th	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.th, sizeof c->scratch.flight.th);\n	  /* planted: no wipe */\n	testServer
 wipe-server-flight-verify	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.verify, sizeof c->scratch.flight.verify);\n	  /* planted: no wipe */\n	testServer
 wipe-server-flight-content	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.content, sizeof c->scratch.flight.content);\n	  /* planted: no wipe */\n	testServer
-wipe-server-flight-sig	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.sig, sizeof c->scratch.flight.sig);\n	  /* planted: no wipe */\n	testServer
+wipe-server-flight-sig	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.content, sizeof c->scratch.flight.content);\n  (void)gsec_wipe(c->scratch.flight.sig, sizeof c->scratch.flight.sig);\n	  (void)gsec_wipe(c->scratch.flight.content, sizeof c->scratch.flight.content);\n  /* planted: no wipe */\n	testServer
 wipe-server-flight-th-ch	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.th_ch, sizeof c->scratch.flight.th_ch);\n	  /* planted: no wipe */\n	testEarly
 wipe-server-resume	src/server/server.c	  /* The one place what the tickets gave is wiped, on every path out. */\n  (void)gsec_wipe(r, sizeof *r);	  /* (planted) */	testResume
 wipe-server-finished-th	src/server/server.c	  /* The one place the hash is wiped, on every path out. */\n  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);\n	  /* (planted) */\n	testServer
@@ -433,7 +433,7 @@ set-session-failed	src/session/session.c	  if (c->state == GTLS_STATE_FAILED) {\
 cert-limit-alert	src/client/client.c	    case GTLS_ERR_LIMIT:\n      return GTLS_ALERT_DECODE_ERROR;	    case GTLS_ERR_LIMIT:\n      return GTLS_ALERT_INTERNAL_ERROR;	testArgs	ConnectionArguments.*
 record-seal-in-error	src/record/record.c	  if (out->err != GTLS_OK) {\n    return out->err;\n  }\n  inner_len	  inner_len	testArgs	InternalArguments.*
 session-parse-oom	src/session/session.c	  if (s == NULL) {\n    return GTLS_ERR_OOM;	  if (s == NULL) {\n    return GTLS_ERR_INTERNAL;	testArgs	ConnectionArguments.*
-server-sigs-list	src/server/server.c	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);\n  if (result != GTLS_OK) {\n    return gtls_conn_fail_parse(c, result);\n  }	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);	testServer	ServerHello.EveryRefusal*
+server-sigs-list	src/server/server.c	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);\n  if (result != GTLS_OK) {\n    return gtls_conn_fail_parse(c, result);\n  }\n  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_KEY_SHARE);	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);\n  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_KEY_SHARE);	testServer	ServerHello.EveryRefusal*
 server-sni-parse	src/server/server.c	    result = gtls_msg_parse_ch_server_name(e, \&o->host);\n    if (result != GTLS_OK) {\n      return gtls_conn_fail_parse(c, result);\n    }	    result = gtls_msg_parse_ch_server_name(e, \&o->host);	testServer	ServerHello.EveryRefusal*
 write-output-cap	src/client/stream.c	  while (len > 0 \&\& c->wire.len < c->limits.max_output_bytes) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	  while (len > 0) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	testArgs	ConnectionArguments.*
 wipe-open-success-tail	src/record/record.c	  (void)gsec_wipe(pt + i - 1u, body - (i - 1u));\n  k->seq++;	  k->seq++;	testRecord	Records.AnOpenLeaves*
@@ -528,8 +528,8 @@ tls12-hello-request-ignored	src/client/client.c	if (type == GTLS_HS_HELLO_REQUES
 tls12-hello-request-ignored-in-fin	src/client/client.c	if (type == GTLS_HS_HELLO_REQUEST \&\& c->state != GTLS_STATE_CONNECTED) {	if (type == GTLS_HS_HELLO_REQUEST \&\& c->state != GTLS_STATE_CONNECTED \&\& c->state != GTLS_STATE_WAIT_FIN12) {	testClient12	Records12.AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted
 tls12-hello-request-counted	src/client/client.c	return count_hello_request(c);	return GTLS_OK;	testClient12	Records12.A*HelloRequest*Handshake*
 tls12-sig-algs-cert	src/client/client.c	    if (result == GTLS_OK \&\& c->context->sig_alg_cert_count != 0) {	    if (0) {	testClient12	SigAlgsCert.ThePathMustMapToAListedSchemeUnderEitherVersion
-tls12-sig-algs-cert-curve-p384	src/client/verify.c	if (issuer->key == GCERT_X509_P384 \&\& cert->sig_hash == GSEC_RSA_SHA384) {	if (cert->sig_hash == GSEC_RSA_SHA384) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
-tls12-sig-algs-cert-curve-p256	src/client/verify.c	if (issuer->key == GCERT_X509_P256 \&\& cert->sig_hash == GSEC_RSA_SHA256) {	if (cert->sig_hash == GSEC_RSA_SHA256) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
+tls12-sig-algs-cert-curve-p384	src/client/verify.c	if ((issuer_key == GCERT_X509_P384 \|\| issuer_key == 0) \&\& cert->sig_hash == GSEC_RSA_SHA384) {	if (cert->sig_hash == GSEC_RSA_SHA384) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
+tls12-sig-algs-cert-curve-p256	src/client/verify.c	if ((issuer_key == GCERT_X509_P256 \|\| issuer_key == 0) \&\& cert->sig_hash == GSEC_RSA_SHA256) {	if (cert->sig_hash == GSEC_RSA_SHA256) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
 tls12-ccs-state	src/client/stream.c	if (c->state != GTLS_STATE_WAIT_CCS12 \|\| c->in.len != 0 \|\| n != 1u \|\| body[0] != 1u) {	if (n != 1u \|\| body[0] != 1u) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/Ccs*
 tls12-record-version	src/client/stream.c	if (h[1] != 3u \|\| (c->version == 0x0303u \&\& h[2] != 3u)) {	if (h[1] != 3u) {	testClient12	Records12.AfterTheServerHelloEveryRecordSaysTls12
 tls12-ccs-sent	src/client/stream.c	result = put_plain(c, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, \&one, 1);\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	result = GTLS_OK; (void)one;\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	testClient12	Records12.TheClientsFlightIsPlainKeyExchangeThenChangeCipherSpecThenSealedFinished

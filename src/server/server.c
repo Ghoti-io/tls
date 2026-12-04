@@ -112,6 +112,18 @@ static int names_equal(const unsigned char * a, const unsigned char * b, size_t 
   return 1;
 }
 
+/** Equal bytes. What it compares is public (certificate names), so it may branch. */
+static int memcmp_public(const unsigned char * a, const unsigned char * b, size_t n) {
+  size_t i;
+
+  for (i = 0; i < n; i++) {
+    if (a[i] != b[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 /**
  * Does the identity's name @p pat serve @p host. A leading "*." stands for
  * exactly one label, as in a certificate (RFC 9525 section 6.3).
@@ -160,10 +172,155 @@ typedef struct Offer {
   int psk_dhe;      /* ... with psk_dhe_ke among the modes */
   GTLS_PskOffer psk_offer;
   size_t psk_trunc; /* bytes of the message before the binders list */
+  uint16_t sigs_cert[GTLS_CH_LIST_MAX]; /* signature_algorithms_cert, read when it can decide something */
+  size_t sig_cert_count;
+  int has_sigs_cert;
+  unsigned version; /* 0x0304 or 0x0303: what the hello settles on */
+  GTLS_ClientHello12 t12; /* TLS 1.2: what the hello says to a 1.2 server */
 } Offer;
 
 static GTLS_Result missing(GTLS_Conn * c) {
   return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_MISSING_EXTENSION);
+}
+
+/**
+ * The version a ClientHello settles on (RFC 8446 section 4.2.1 and appendix
+ * D.2). With supported_versions, that list alone counts: 1.3 when it is
+ * offered and enabled, else 1.2 when it is offered and enabled. Without it,
+ * the client is a 1.2 one (or older), and legacy_version says which. Anything
+ * else is protocol_version, which covers a client below 1.2 (RFC 8996). A
+ * second ClientHello, which answers a HelloRetryRequest, cannot settle on 1.2
+ * (RFC 8446 section 4.1.4): the retry was 1.3's.
+ */
+static GTLS_Result settle_version(GTLS_Conn * c, const GTLS_ClientHello * ch,
+    unsigned * version) {
+  const unsigned enabled = c->context->versions;
+  const GTLS_Ext * e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SUPPORTED_VERSIONS);
+  int tls13 = 0;
+  int tls12 = 0;
+  GTLS_Result result;
+
+  if (e != NULL) {
+    result = gtls_msg_parse_ch_versions(e, &tls13, &tls12);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+  } else {
+    tls12 = ch->legacy_version >= 0x0303u;
+  }
+  if (tls13 && (enabled & GTLS_VERSION_TLS13) != 0) {
+    *version = 0x0304u;
+  } else if (tls12 && (enabled & GTLS_VERSION_TLS12) != 0) {
+    *version = 0x0303u;
+  } else {
+    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);
+  }
+  if (*version == 0x0303u && c->state == GTLS_STATE_S_WAIT_CH2) {
+    return gtls_conn_illegal(c);
+  }
+  return GTLS_OK;
+}
+
+/**
+ * server_name and ALPN, which both versions read alike, and
+ * signature_algorithms_cert, read when it can decide something: when there
+ * are identities to choose among (with one, a list in the wrong shape is
+ * left unread, as it always was).
+ */
+static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
+  const GTLS_ClientHello * ch = &o->ch;
+  const GTLS_Ext * e;
+  GTLS_Result result;
+  size_t i;
+
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SERVER_NAME);
+  if (e != NULL) {
+    result = gtls_msg_parse_ch_server_name(e, &o->host);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    for (i = 0; i < o->host.len; i++) {
+      if (o->host.p[i] == 0 || o->host.p[i] > 0x7fu) {
+        return gtls_conn_illegal(c);
+      }
+    }
+    if (o->host.len > 255u) {
+      return gtls_conn_illegal(c);
+    }
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_ALPN);
+  if (e != NULL) {
+    result = gtls_msg_parse_ch_alpn(e, o->alpn, &o->alpn_count);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    o->has_alpn = 1;
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT);
+  if (e != NULL && c->context->identity_count > 1u) {
+    result = gtls_msg_parse_ch_u16_list(e, o->sigs_cert, GTLS_CH_LIST_MAX, &o->sig_cert_count);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    o->has_sigs_cert = 1;
+  }
+  return GTLS_OK;
+}
+
+/**
+ * The rest of a ClientHello that settled on TLS 1.2 (RFC 5246 section
+ * 7.4.1.2 under RFC 9325). What 1.3 alone defines (key_share,
+ * pre_shared_key, psk_key_exchange_modes, early_data, cookie,
+ * post_handshake_auth) is ignored, as a 1.2 server ignores any extension it
+ * does not know; nothing is accepted as early data.
+ *
+ * Required: extended_master_secret (RFC 7627 section 5.3, which lets a server
+ * abort a full handshake without it), the renegotiation signal in either form
+ * (RFC 5746 section 3.6, RFC 9325 section 3.5), signature_algorithms (RFC
+ * 9155 section 2), and supported_groups (every suite here is ECDHE, and RFC
+ * 8422 section 5.1 forbids an ECC suite the server cannot hold to the
+ * client's curves). Missing, each is handshake_failure.
+ */
+static GTLS_Result read_offer12(GTLS_Conn * c, Offer * o) {
+  const GTLS_ClientHello * ch = &o->ch;
+  const GTLS_Ext * e;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_ch_tls12(ch, &o->t12);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  if (!o->t12.ems) {
+    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  if (!o->t12.renegotiation && !o->t12.renegotiation_scsv) {
+    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  /* With both forms, the extension governs: a first handshake's
+   * renegotiated_connection is empty, else handshake_failure (section 3.6). */
+  if (o->t12.renegotiation && o->t12.renegotiation_len != 0) {
+    return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  if (o->t12.point_formats && !o->t12.point_uncompressed) {
+    return gtls_conn_illegal(c); /* RFC 8422 section 5.1.2 */
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SUPPORTED_GROUPS);
+  if (e == NULL) {
+    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  result = gtls_msg_parse_ch_u16_list(e, o->groups, GTLS_CH_LIST_MAX, &o->group_count);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS);
+  if (e == NULL) {
+    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, &o->sig_count);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  return read_names(c, o);
 }
 
 /**
@@ -176,7 +333,6 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
   const GTLS_Ext * e;
   const GTLS_ClientHello * ch = &o->ch;
   GTLS_Result result;
-  int tls13 = 0;
   size_t i;
 
   memset(o, 0, sizeof *o);
@@ -184,20 +340,23 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
-  if (ch->compression_len != 1u || ch->compression[0] != 0) {
+  /* TLS 1.3 wants exactly the null method (RFC 8446 section 4.1.2); TLS 1.2
+   * wants it among the client's (RFC 5246 section 7.4.1.2). A server without
+   * 1.2 judges every hello by 1.3's rule, as it always has. */
+  if ((c->context->versions & GTLS_VERSION_TLS12) == 0
+          ? ch->compression_len != 1u || ch->compression[0] != 0
+          : memchr(ch->compression, 0, ch->compression_len) == NULL) {
     return gtls_conn_illegal(c);
   }
-  /* A hello that does not offer TLS 1.3 is a 1.2 (or older) client. */
-  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SUPPORTED_VERSIONS);
-  if (e == NULL) {
-    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);
-  }
-  result = gtls_msg_parse_ch_versions(e, &tls13, NULL);
+  result = settle_version(c, ch, &o->version);
   if (result != GTLS_OK) {
-    return gtls_conn_fail_parse(c, result);
+    return result;
   }
-  if (!tls13) {
-    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);
+  if (o->version == 0x0303u) {
+    return read_offer12(c, o);
+  }
+  if (ch->compression_len != 1u || ch->compression[0] != 0) {
+    return gtls_conn_illegal(c);
   }
   /* A PSK offer is validated here and judged later (try_resume, and the
    * binder once the transcript is known). What section 4.2.11 requires of
@@ -275,30 +434,7 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
       return gtls_conn_illegal(c);
     }
   }
-  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SERVER_NAME);
-  if (e != NULL) {
-    result = gtls_msg_parse_ch_server_name(e, &o->host);
-    if (result != GTLS_OK) {
-      return gtls_conn_fail_parse(c, result);
-    }
-    for (i = 0; i < o->host.len; i++) {
-      if (o->host.p[i] == 0 || o->host.p[i] > 0x7fu) {
-        return gtls_conn_illegal(c);
-      }
-    }
-    if (o->host.len > 255u) {
-      return gtls_conn_illegal(c);
-    }
-  }
-  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_ALPN);
-  if (e != NULL) {
-    result = gtls_msg_parse_ch_alpn(e, o->alpn, &o->alpn_count);
-    if (result != GTLS_OK) {
-      return gtls_conn_fail_parse(c, result);
-    }
-    o->has_alpn = 1;
-  }
-  return GTLS_OK;
+  return read_names(c, o);
 }
 
 /**
@@ -412,6 +548,85 @@ static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_Serv
   return 0;
 }
 
+/**
+ * Does every signature on the identity's chain below the anchor map to a
+ * scheme the client listed for certificates: in signature_algorithms_cert,
+ * or in signature_algorithms when it sent none (RFC 8446 sections 4.2.3 and
+ * 4.4.2.2, RFC 5246 section 7.4.2 as RFC 8446 updates it). A certificate at
+ * the top of the chain that issued itself is an anchor, whose signature
+ * nobody checks. The last link's issuer is the anchor the chain ends at,
+ * which the server does not have: under 1.3 its curve is taken from the
+ * hash. A certificate that does not parse maps to nothing.
+ */
+static int chain_listed(const GTLS_Conn * c, const Offer * o, const GTLS_ServerIdentity * id,
+    int tls12) {
+  const uint16_t * list = o->has_sigs_cert ? o->sigs_cert : o->sigs;
+  size_t count = o->has_sigs_cert ? o->sig_cert_count : o->sig_count;
+  size_t off = 0;
+  size_t i;
+
+  (void)c;
+  for (i = 0; i < id->chain_count; i++) {
+    GCERT_X509 cert;
+    GCERT_X509 issuer;
+    uint32_t issuer_key = 0;
+    size_t len = id->chain_len[i];
+
+    if (gcert_x509_parse(id->chain + off, len, &cert) != GCERT_OK) {
+      return 0;
+    }
+    off += len;
+    if (i > 0 && cert.issuer_len == cert.subject_len &&
+        memcmp_public(cert.issuer, cert.subject, cert.issuer_len)) {
+      continue; /* a self-issued top: the anchor itself */
+    }
+    if (i + 1u < id->chain_count) {
+      if (gcert_x509_parse(id->chain + off, id->chain_len[i + 1u], &issuer) != GCERT_OK) {
+        return 0;
+      }
+      issuer_key = issuer.key;
+    }
+    if (!has_u16(list, count, gtls_cert_signature_scheme(&cert, issuer_key, tls12))) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * The scheme an identity would sign a TLS 1.2 ServerKeyExchange with under
+ * @p suite, or 0 when it cannot serve the suite: its key must be of the
+ * suite's kind, an ECDSA key's curve must be one the client offered (RFC 8422
+ * section 5.1.3), and the scheme is the first of the server's that the client
+ * offered and the key can make as TLS 1.2 reads it (which is never MD5, SHA-1
+ * or SHA-224).
+ */
+static unsigned scheme_for12(const GTLS_Conn * c, const Offer * o, const GTLS_ServerIdentity * id,
+    uint32_t suite) {
+  const GTLS_Context * x = c->context;
+  size_t i;
+
+  if (!gtls_tls12_key_fits_suite(suite, id->key_kind) ||
+      (id->key_kind == GCERT_X509_P256 &&
+          !has_u16(o->groups, o->group_count, GTLS_GROUP_SECP256R1)) ||
+      (id->key_kind == GCERT_X509_P384 &&
+          !has_u16(o->groups, o->group_count, GTLS_GROUP_SECP384R1))) {
+    return 0;
+  }
+  if (c->seam_scheme != 0) {
+    return c->seam_scheme;
+  }
+  for (i = 0; i < x->sig_alg_count; i++) {
+    unsigned s = (unsigned)x->sig_algs[i];
+
+    if (has_u16(o->sigs, o->sig_count, s) &&
+        gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind)) {
+      return s;
+    }
+  }
+  return 0;
+}
+
 /* ------------------------------------------------------------- resumption */
 
 
@@ -485,6 +700,8 @@ static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume 
   /* The one place the opened ticket is wiped: a good one is copied into r first. */
   (void)gsec_wipe(t, sizeof *t);
 }
+
+static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o);
 
 /**
  * Choose what the connection will use from what the client offered:
@@ -571,22 +788,29 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
   c->scheme = 0;
   {
     int rank;
+    int pass;
     int found = 0;
 
+    /* Among identities that tie on the name, one whose chain the client
+     * listed the signatures of is preferred; failing that, any (RFC 8446
+     * section 4.4.2.2). With one identity there is nothing to prefer. */
     for (rank = 2; rank >= 1 && !found && o->host.len != 0; rank--) {
-      for (i = 0; i < x->identity_count; i++) {
-        unsigned s;
+      for (pass = x->identity_count > 1u ? 0 : 1; pass < 2 && !found; pass++) {
+        for (i = 0; i < x->identity_count; i++) {
+          unsigned s;
 
-        if (name_rank(&x->identities[i], o->host.p, o->host.len) != rank) {
-          continue;
-        }
-        s = scheme_for(c, o, &x->identities[i]);
-        if (s != 0) {
-          c->identity_index = i;
-          c->sni_matched = 1;
-          c->scheme = s;
-          found = 1;
-          break;
+          if (name_rank(&x->identities[i], o->host.p, o->host.len) != rank ||
+              (pass == 0 && !chain_listed(c, o, &x->identities[i], 0))) {
+            continue;
+          }
+          s = scheme_for(c, o, &x->identities[i]);
+          if (s != 0) {
+            c->identity_index = i;
+            c->sni_matched = 1;
+            c->scheme = s;
+            found = 1;
+            break;
+          }
         }
       }
     }
@@ -601,10 +825,18 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
     /* A resumed handshake signs nothing, so it needs no scheme. */
     return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
   }
+  return choose_alpn(c, o);
+}
 
-  /* ALPN: the first of the server's list that the client offered. Both
-   * lists present and no overlap is fatal (RFC 7301 section 3.2); a client
-   * that offered none, or a server with none, gets none. */
+/**
+ * ALPN, for both versions: the first of the server's list that the client
+ * offered. Both lists present and no overlap is fatal (RFC 7301 section 3.2);
+ * a client that offered none, or a server with none, gets none.
+ */
+static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o) {
+  const GTLS_Context * x = c->context;
+  size_t k;
+
   c->alpn_selected_len = 0;
   if (x->alpn_len != 0 && o->has_alpn) {
     size_t off = 0;
@@ -626,6 +858,95 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
     }
   }
   return GTLS_OK;
+}
+
+/**
+ * One set of candidate identities for TLS 1.2: those whose names rank
+ * @p rank for the client's server_name, or the default when @p rank is 0.
+ * The server's suites are walked in its order, and the first that some
+ * candidate can serve (scheme_for12) is taken, with that candidate and its
+ * scheme; candidates go in their configured order. As under 1.3, one whose
+ * chain the client listed the signatures of is preferred, and failing that,
+ * any (RFC 8446 section 4.4.2.2). 1 when something was chosen.
+ */
+static int choose12_among(GTLS_Conn * c, const Offer * o, int rank) {
+  const GTLS_Context * x = c->context;
+  int pass;
+  size_t si;
+  size_t i;
+
+  for (pass = x->identity_count > 1u ? 0 : 1; pass < 2; pass++) {
+    for (si = 0; si < x->tls12_suite_count; si++) {
+      uint32_t suite = (uint32_t)x->tls12_suites[si];
+
+      if (!offered_suite(o, suite)) {
+        continue;
+      }
+      for (i = 0; i < x->identity_count; i++) {
+        const GTLS_ServerIdentity * id = &x->identities[i];
+        unsigned s;
+
+        if ((rank == 0 ? i != x->default_identity
+                       : name_rank(id, o->host.p, o->host.len) != rank) ||
+            (pass == 0 && !chain_listed(c, o, id, 1))) {
+          continue;
+        }
+        s = scheme_for12(c, o, id, suite);
+        if (s != 0) {
+          c->identity_index = i;
+          c->suite12 = (GTLS_Tls12Suite)suite;
+          c->scheme = s;
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/**
+ * The TLS 1.2 choice (RFC 5246 section 7.4.1.3, RFC 8422 section 5.1): the
+ * group, the first of the server's that the client offered; then the
+ * identity, the suite and the scheme together, since the suite names the
+ * kind of key that signs. The candidates are the identities whose names rank
+ * best for the client's server_name, then the next best, then the default,
+ * as under 1.3; a set none of which can serve gives way to the next. Then
+ * ALPN.
+ */
+static GTLS_Result choose12(GTLS_Conn * c, const Offer * o) {
+  const GTLS_Context * x = c->context;
+  int rank;
+  int found = 0;
+  size_t i;
+
+  c->group = GTLS_GROUP_NONE;
+  for (i = 0; i < x->group_count; i++) {
+    if (has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
+      c->group = x->groups[i];
+      break;
+    }
+  }
+  if (c->group == GTLS_GROUP_NONE) {
+    return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  c->identity_index = x->default_identity;
+  c->sni_matched = 0;
+  c->scheme = 0;
+  for (rank = 2; rank >= 1 && !found && o->host.len != 0; rank--) {
+    if (choose12_among(c, o, rank)) {
+      found = 1;
+      c->sni_matched = 1;
+    }
+  }
+  if (!found && choose12_among(c, o, 0)) {
+    found = 1;
+    c->sni_matched = o->host.len != 0 &&
+        name_rank(&x->identities[x->default_identity], o->host.p, o->host.len) != 0;
+  }
+  if (!found) {
+    return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  return choose_alpn(c, o);
 }
 
 /* ---------------------------------------------------------------- the flight */
@@ -661,7 +982,8 @@ static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
     }
     return result;
   }
-  switch (gcert_key_sign(c->context->identities[c->identity_index].key,
+  switch ((c->version == 0x0303u ? gcert_key_sign_tls12 : gcert_key_sign)(
+      c->context->identities[c->identity_index].key,
       (GCERT_SigScheme)c->scheme, content, n, sig, GCERT_SIG_MAX, sig_len)) {
     case GCERT_OK:
       result = GTLS_OK;
@@ -903,6 +1225,198 @@ static GTLS_Result send_flight(GTLS_Conn * c, const Offer * o, const GTLS_Resume
   return result;
 }
 
+/* ------------------------------------------------------------ TLS 1.2 */
+
+/** The PRF and transcript hash of the 1.2 suite chosen. */
+static GTLS_Hash hash12(const GTLS_Conn * c) {
+  GTLS_Hash hash = GTLS_HASH_NONE;
+
+  (void)gtls_tls12_suite_params((uint32_t)c->suite12, &hash, NULL, NULL, NULL);
+  return hash;
+}
+
+/** RFC 8446 section 4.1.3: what a server that can do 1.3 puts at the end of a 1.2 random. */
+static const unsigned char downgrade12[8] = {0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01};
+
+/**
+ * The server's TLS 1.2 flight (RFC 5246 section 7.3): ServerHello,
+ * Certificate, ServerKeyExchange and ServerHelloDone, all in the clear. The
+ * ephemeral private key is kept for the client's ClientKeyExchange, and the
+ * connection waits for it.
+ */
+static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
+    const unsigned char * msg, size_t msg_len, GTLS_FlightScratch * k) {
+  const GTLS_Context * x = c->context;
+  const GTLS_ServerIdentity * id = &x->identities[c->identity_index];
+  GTLS_Hash hash = hash12(c);
+  GTLS_ServerHello12Params sp;
+  GTLS_KeyShare mine;
+  GTLS_Buf m;
+  GTLS_Buf params;
+  unsigned char content[GTLS_SKE_SIGNED_MAX];
+  const unsigned char * ptr[GTLS_CERT_MAX];
+  size_t lens[GTLS_CERT_MAX];
+  const unsigned char * const * chain_ptr;
+  const size_t * chain_len;
+  size_t chain_count;
+  size_t sig_len = 0;
+  size_t off = 0;
+  size_t n;
+  size_t i;
+  GTLS_Result result;
+
+  memset(&sp, 0, sizeof sp);
+  memset(&mine, 0, sizeof mine);
+  memset(ptr, 0, sizeof ptr);
+  memset(lens, 0, sizeof lens);
+  result = gtls_transcript_init(&c->sec.transcript);
+  if (result == GTLS_OK) {
+    result = gtls_transcript_select(&c->sec.transcript, hash);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_conn_draw(c, sp.random, sizeof sp.random);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  if ((x->versions & GTLS_VERSION_TLS13) != 0) {
+    memcpy(sp.random + sizeof sp.random - sizeof downgrade12, downgrade12, sizeof downgrade12);
+  }
+  memcpy(c->server_random, sp.random, GTLS_TLS12_RANDOM_LEN);
+  memcpy(c->client_random, o->ch.random, GTLS_TLS12_RANDOM_LEN);
+
+  /* ServerHello. The version is reported from here on, which is what the
+   * signing seam reads to know which content it signs. */
+  c->version = 0x0303u;
+  c->sni_acknowledged = c->client_sni_len != 0 && (c->sni_matched || c->seam_chain != NULL);
+  sp.suite = (unsigned)c->suite12;
+  sp.point_formats = o->t12.point_formats;
+  sp.alpn = c->alpn_selected_len != 0 ? c->alpn_selected : NULL;
+  sp.alpn_len = c->alpn_selected_len;
+  sp.ack_server_name = c->sni_acknowledged;
+  gtls_buf_init(&m, c->allocator, 4096u);
+  result = gtls_msg_build_server_hello12(&sp, &m);
+  if (result == GTLS_OK) {
+    result = emit(c, GTLS_EPOCH_INITIAL, &m);
+  }
+  gtls_buf_free(&m);
+  if (result != GTLS_OK) {
+    return c->state == GTLS_STATE_FAILED ? result
+        : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+
+  /* Certificate. */
+  if (c->seam_chain != NULL) {
+    chain_ptr = c->seam_chain;
+    chain_len = c->seam_chain_len;
+    chain_count = c->seam_chain_count;
+  } else {
+    for (i = 0; i < id->chain_count; i++) {
+      ptr[i] = id->chain + off;
+      lens[i] = id->chain_len[i];
+      off += id->chain_len[i];
+    }
+    chain_ptr = ptr;
+    chain_len = lens;
+    chain_count = id->chain_count;
+  }
+  gtls_buf_init(&m, c->allocator, c->limits.max_output_bytes);
+  result = gtls_msg_build_certificate12(chain_ptr, chain_len, chain_count, &m);
+  if (result == GTLS_OK) {
+    result = emit(c, GTLS_EPOCH_INITIAL, &m);
+  }
+  gtls_buf_free(&m);
+  if (result != GTLS_OK) {
+    return c->state == GTLS_STATE_FAILED ? result
+        : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+
+  /* ServerKeyExchange: a fresh point on the group, signed with the two
+   * randoms (RFC 8422 section 5.4, RFC 5246 section 7.4.3). */
+  result = gtls_conn_gen_share(c, c->group, &mine);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  gtls_buf_init(&params, c->allocator, 4u + GTLS_KX_MAX);
+  result = gtls_msg_build_ecdh_params((unsigned)c->group, mine.pub, mine.pub_len, &params);
+  if (result == GTLS_OK && params.len > GTLS_SKE_SIGNED_MAX - 2u * GTLS_TLS12_RANDOM_LEN) {
+    result = GTLS_ERR_INTERNAL; /* a point is at most 97 bytes */
+  }
+  if (result != GTLS_OK) {
+    gtls_buf_free(&params);
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  memcpy(content, c->client_random, GTLS_TLS12_RANDOM_LEN);
+  memcpy(content + GTLS_TLS12_RANDOM_LEN, c->server_random, GTLS_TLS12_RANDOM_LEN);
+  memcpy(content + 2u * GTLS_TLS12_RANDOM_LEN, params.data, params.len);
+  n = 2u * GTLS_TLS12_RANDOM_LEN + params.len;
+  result = sign_cv(c, content, n, k->sig, &sig_len);
+  if (result != GTLS_OK) {
+    gtls_buf_free(&params);
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  gtls_buf_init(&m, c->allocator, 4096u);
+  result = gtls_msg_build_server_key_exchange(params.data, params.len, c->scheme, k->sig,
+      sig_len, &m);
+  gtls_buf_free(&params);
+  if (result == GTLS_OK) {
+    result = emit(c, GTLS_EPOCH_INITIAL, &m);
+  }
+  gtls_buf_free(&m);
+  if (result != GTLS_OK) {
+    return c->state == GTLS_STATE_FAILED ? result
+        : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+
+  /* ServerHelloDone. */
+  gtls_buf_init(&m, c->allocator, 16u);
+  result = gtls_msg_build_server_hello_done(&m);
+  if (result == GTLS_OK) {
+    result = emit(c, GTLS_EPOCH_INITIAL, &m);
+  }
+  gtls_buf_free(&m);
+  if (result != GTLS_OK) {
+    return c->state == GTLS_STATE_FAILED ? result
+        : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->state = GTLS_STATE_S_WAIT_CKE;
+  return GTLS_OK;
+}
+
+static GTLS_Result send_flight12(GTLS_Conn * c, const Offer * o, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Result result = send_flight12_inner(c, o, msg, msg_len, &c->scratch.flight);
+
+  /* The one place the flight's temporaries are wiped, on every path out. */
+  (void)gsec_wipe(c->scratch.flight.sig, sizeof c->scratch.flight.sig);
+  return result;
+}
+
+/**
+ * A ClientHello that settled on TLS 1.2. Nothing of 1.3's applies: no
+ * session id is echoed or kept (there is no session cache), nothing is early
+ * data, and no ticket is looked at.
+ */
+static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
+    const unsigned char * msg, size_t msg_len) {
+  GTLS_Result result;
+
+  c->early_status = GTLS_EARLY_NONE;
+  c->early_skip = 0;
+  c->session_id_len = 0;
+  result = copy_sni(c, &o->host);
+  if (result == GTLS_OK) {
+    result = choose12(c, o);
+  }
+  if (result == GTLS_OK) {
+    result = send_flight12(c, o, msg, msg_len);
+  }
+  return result;
+}
+
 static GTLS_Result send_retry(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, const Offer * o, GTLS_Group group) {
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
@@ -1026,6 +1540,9 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
   result = read_offer(c, msg, msg_len, &o);
   if (result != GTLS_OK) {
     return result;
+  }
+  if (o.version == 0x0303u) {
+    return on_client_hello12(c, &o, msg, msg_len);
   }
   if (second) {
     result = check_retry(c, &o);
@@ -1288,6 +1805,13 @@ GTLS_Result gtls_server_on_message(GTLS_Conn * c, const unsigned char * msg,
         return gtls_conn_unexpected(c);
       }
       return on_client_finished(c, msg, msg_len, now);
+    case GTLS_STATE_S_WAIT_CKE:
+      if (type != GTLS_HS_CLIENT_KEY_EXCHANGE) {
+        /* No CertificateRequest was sent, so no Certificate may come. */
+        return gtls_conn_unexpected(c);
+      }
+      /* The client's flight is not built yet. */
+      return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
     default:
       break;
   }
@@ -1323,7 +1847,7 @@ GTLS_Result gtls_conn_identity(const GTLS_Conn * c, size_t * index) {
     return GTLS_ERR_INVALID;
   }
   if (c->state != GTLS_STATE_S_WAIT_FIN && c->state != GTLS_STATE_S_WAIT_EOED &&
-      c->state != GTLS_STATE_CONNECTED) {
+      c->state != GTLS_STATE_S_WAIT_CKE && c->state != GTLS_STATE_CONNECTED) {
     return GTLS_ERR_INVALID; /* not chosen yet */
   }
   *index = c->identity_index;

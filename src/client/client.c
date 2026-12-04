@@ -1466,9 +1466,6 @@ static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
   return GTLS_OK;
 }
 
-/** What a ServerKeyExchange signs: the two randoms and the ServerECDHParams (at most 4 + 255 bytes). */
-#define GTLS_SKE_SIGNED_MAX (2u * GTLS_TLS12_RANDOM_LEN + 4u + 255u)
-
 static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len) {
   GTLS_ServerKeyExchange ske;
@@ -1853,8 +1850,9 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   unsigned type = msg[0];
 
-  if (c->version == 0x0303u && c->role == GTLS_ROLE_CLIENT) {
-    return on_message12(c, msg, msg_len, now);
+  if (c->version == 0x0303u) {
+    return c->role == GTLS_ROLE_CLIENT ? on_message12(c, msg, msg_len, now)
+                                       : gtls_server_on_message(c, msg, msg_len, now);
   }
   switch (c->state) {
     case GTLS_STATE_WAIT_SH:
@@ -1902,6 +1900,7 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     case GTLS_STATE_WAIT_SHD:
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
+    case GTLS_STATE_S_WAIT_CKE:
     case GTLS_STATE_COUNT:
       break;
   }
@@ -2141,6 +2140,7 @@ static int negotiated(const GTLS_Conn * c) {
     case GTLS_STATE_WAIT_SHD:
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
+    case GTLS_STATE_S_WAIT_CKE:
       return 1;
     default:
       return 0;

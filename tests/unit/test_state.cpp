@@ -23,8 +23,9 @@ const GTLS_State kAll[] = {GTLS_STATE_NEW, GTLS_STATE_WAIT_SH, GTLS_STATE_WAIT_S
     GTLS_STATE_CONNECTED, GTLS_STATE_FAILED};
 const size_t kServerOnly = 4; /* S_WAIT_CH, S_WAIT_CH2, S_WAIT_FIN, S_WAIT_EOED */
 /* WAIT_CERT12, WAIT_SKE, WAIT_SHD, WAIT_CCS12, WAIT_FIN12: the TLS 1.2 client's
- * states, which only the stream interface reaches; test_client12.cpp has their table. */
-const size_t kTls12Only = 5;
+ * states, which only the stream interface reaches; test_client12.cpp has their
+ * table. S_WAIT_CKE: the TLS 1.2 server's, in test_server12.cpp. */
+const size_t kTls12Only = 6;
 
 const char * name(GTLS_State s) {
   switch (s) {
