@@ -2148,7 +2148,10 @@ static int negotiated(const GTLS_Conn * c) {
 }
 
 uint16_t gtls_conn_version(const GTLS_Conn * c) {
-  return c != NULL && negotiated(c) ? c->version : 0u;
+  /* Set as a client accepts the ServerHello and as a server begins to build
+   * it, never before: so a server's signer (the sign_fn seam), called while
+   * the flight is built, reads the version it signs for. */
+  return c != NULL && c->state != GTLS_STATE_FAILED ? c->version : 0u;
 }
 
 uint16_t gtls_conn_suite(const GTLS_Conn * c) {

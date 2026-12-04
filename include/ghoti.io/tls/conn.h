@@ -253,8 +253,8 @@ GTLS_API GTLS_Result gtls_conn_secret(const GTLS_Conn * conn, GTLS_Epoch epoch,
 
 /**
  * @brief The negotiated protocol version: 0x0304 (TLS 1.3) or 0x0303
- * (TLS 1.2), or 0 before ServerHello (accepted by a client, built by a
- * server) and for NULL.
+ * (TLS 1.2); or 0 before ServerHello (accepted by a client, being built by
+ * a server), after a failure, and for NULL.
  */
 GTLS_API uint16_t gtls_conn_version(const GTLS_Conn * conn);
 

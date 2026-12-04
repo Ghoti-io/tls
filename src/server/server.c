@@ -799,6 +799,7 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
   sp.key_exchange_len = mine.pub_len;
   sp.psk = resumed;
   sp.psk_identity = (unsigned)r->index;
+  c->version = 0x0304u;
   gtls_buf_init(&m, c->allocator, 4096u);
   result = gtls_msg_build_server_hello(&sp, &m);
   if (result == GTLS_OK) {
@@ -882,7 +883,6 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
   }
   /* Under QUIC nothing ends the early data by message (RFC 9001 section 8.3):
    * the next thing the client sends is its Finished. */
-  c->version = 0x0304u;
   c->state = early && !c->context->omit_end_of_early_data ? GTLS_STATE_S_WAIT_EOED
                                                            : GTLS_STATE_S_WAIT_FIN;
   return GTLS_OK;

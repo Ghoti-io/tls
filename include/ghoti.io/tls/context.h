@@ -34,14 +34,19 @@
  * it, and the names it serves); the connection picks one by the client's
  * server_name, and the first is the default.
  *
- * The configuration already has room for what later pieces add: TLS 1.2 on a
- * server, a pre-shared key, and a client certificate. Those are refused with
+ * The configuration already has room for what later pieces add: a
+ * pre-shared key, and a client certificate. Those are refused with
  * ::GTLS_ERR_UNSUPPORTED while they are not built, rather than ignored, so a
  * caller who sets one finds out.
  *
- * **TLS 1.2 (client).** A client context may enable TLS 1.2 beside TLS 1.3
+ * **TLS 1.2.** A context of either role may enable TLS 1.2 beside TLS 1.3
  * or on its own (::GTLS_ContextConfig::versions). A client that enables both
- * prefers 1.3: it offers both, and the server chooses. TLS 1.2 is ECDHE with
+ * prefers 1.3: it offers both, and the server chooses. A server that enables
+ * both answers 1.3 to a client that offers it and 1.2 to one that offers only
+ * 1.2, and then says in its random that it could have done 1.3 (RFC 8446
+ * section 4.1.3). A server chooses its identity, its TLS 1.2 suite and its
+ * signature scheme together, so that the suite names the kind of key the
+ * identity has. TLS 1.2 is ECDHE with
  * an AEAD (::GTLS_ContextConfig::tls12_suites), extended master secret
  * required (RFC 7627), secure renegotiation signalled and renegotiation never
  * done (RFC 5746), under RFC 9325's profile; MD5 and SHA-1 signatures are
@@ -77,7 +82,7 @@ typedef enum GTLS_Role {
 } GTLS_Role;
 
 /** @name Protocol versions, as a mask
- * TLS 1.3 is built for both roles and TLS 1.2 for a client. */
+ * Both are built for both roles. */
 /** @{ */
 #define GTLS_VERSION_TLS13 0x01u
 #define GTLS_VERSION_TLS12 0x02u
@@ -137,7 +142,7 @@ typedef int (*GTLS_AntiReplayFn)(void * user, const unsigned char ticket_id[32],
  */
 typedef struct GTLS_ContextConfig {
   GTLS_Role role;                 ///< ::GTLS_ROLE_CLIENT, the default.
-  unsigned versions;              ///< Mask of ::GTLS_VERSION_TLS13 and ::GTLS_VERSION_TLS12; default TLS 1.3 only. A server's is TLS 1.3 only (TLS 1.2 is ::GTLS_ERR_UNSUPPORTED: not yet built for a server).
+  unsigned versions;              ///< Mask of ::GTLS_VERSION_TLS13 and ::GTLS_VERSION_TLS12, for either role; default TLS 1.3 only.
   /**
    * The anchors the server's chain must end at. Borrowed, and it must
    * outlive the context. Required for a client: there is no mode that
@@ -177,13 +182,16 @@ typedef struct GTLS_ContextConfig {
    * `certificate`'s alone (`signature_algorithms` then speaks for
    * certificates too, which is why it carries PKCS#1). The same codes as
    * @p sig_algs are accepted, at most 16, no repeats. A server context
-   * refuses it (::GTLS_ERR_UNSUPPORTED): not yet built for a server.
+   * refuses it (::GTLS_ERR_UNSUPPORTED): on a server it would name what a
+   * client certificate may be signed with, and client authentication is not
+   * built.
    */
   const GCERT_SigScheme * sig_algs_cert;
   size_t sig_alg_cert_count;      ///< Length of @p sig_algs_cert.
   /**
    * The TLS 1.2 suites a client offers, in preference order, after the TLS
-   * 1.3 ones. Default: ECDHE-ECDSA-AES128-GCM-SHA256 (C02B),
+   * 1.3 ones; or a server accepts, in its own preference order, which wins.
+   * Default: ECDHE-ECDSA-AES128-GCM-SHA256 (C02B),
    * ECDHE-RSA-AES128-GCM-SHA256 (C02F), ECDHE-ECDSA-CHACHA20-POLY1305
    * (CCA9), ECDHE-RSA-CHACHA20-POLY1305 (CCA8), ECDHE-ECDSA-AES256-GCM-SHA384
    * (C02C), ECDHE-RSA-AES256-GCM-SHA384 (C030). At most 6, no repeats, only
@@ -192,7 +200,8 @@ typedef struct GTLS_ContextConfig {
    * ignoring it. With TLS 1.2 alone, some suite must pair with
    * ::sig_algs: an ECDHE_ECDSA suite with a scheme an ECDSA or Ed25519 key
    * can make, an ECDHE_RSA suite with one an RSA key can make
-   * (::GTLS_ERR_INVALID otherwise, since no server could complete).
+   * (::GTLS_ERR_INVALID otherwise, since no server could complete); and on a
+   * server, with the key of one of its identities as well.
    */
   const GTLS_Tls12Suite * tls12_suites;
   size_t tls12_suite_count;       ///< Length of @p tls12_suites.
@@ -305,12 +314,13 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   a replay callback on a client,
  *   a TLS 1.2 suite list that is too long, repeats a suite or names another,
  *   or is given to a context without TLS 1.2, a TLS 1.2-only context whose
- *   suites and signature schemes cannot pair, a signature list that names an unknown scheme or
+ *   suites and signature schemes cannot pair (on a server, for the key of
+ *   any of its identities), a signature list that names an unknown scheme or
  *   one ::GTLS_ContextConfig::sig_algs describes as needing a TLS 1.2-only
  *   context in another, a client signature list with no scheme usable for a handshake
  *   signature under the versions enabled, or TLS 1.2 with
  *   ::GTLS_ContextConfig::omit_end_of_early_data;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field, TLS 1.2 on a server, or
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or
  *   ::GTLS_ContextConfig::sig_algs_cert on a server; ::GTLS_ERR_LIMIT for an ALPN list that does not fit in the
  *   extension, a chain too large to send within ::GTLS_Limits::max_output_bytes,
  *   or a ticket key list with ::GTLS_Limits::max_ticket_bytes too small for

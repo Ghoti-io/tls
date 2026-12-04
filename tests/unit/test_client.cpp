@@ -104,7 +104,7 @@ TEST(Context12, AClientMayEnableTls12AloneOrBesideTls13) {
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
 }
 
-TEST(Context12, AServerWithTls12OrSignatureAlgorithmsCertIsNotYetBuilt) {
+TEST(Context12, AServerMayEnableTls12AndSignatureAlgorithmsCertIsStillRefused) {
   World w;
   GTLS_Context * ctx = nullptr;
   GTLS_ContextConfig c;
@@ -118,21 +118,147 @@ TEST(Context12, AServerWithTls12OrSignatureAlgorithmsCertIsNotYetBuilt) {
   c.chain_count = 2;
   c.key = cred->key;
   ASSERT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: this server is otherwise good";
+  /* Flipped from the client stage, which refused TLS 1.2 on a server. */
   c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
   c.versions = GTLS_VERSION_TLS12;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
-  c.versions = GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+  /* signature_algorithms_cert would name what a client certificate may be
+   * signed with, and client authentication is not built: still refused,
+   * under every version. */
   const GCERT_SigScheme cert[1] = {GCERT_SIG_ED25519};
-  c.sig_algs_cert = cert;
-  c.sig_alg_cert_count = 1;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  for (unsigned v : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    c.versions = v;
+    c.sig_algs_cert = cert;
+    c.sig_alg_cert_count = 1;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED) << v;
+  }
   c.sig_algs_cert = nullptr;
   c.sig_alg_cert_count = 0;
+  c.versions = GTLS_VERSION_TLS13;
   const GTLS_Tls12Suite one[1] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
   c.tls12_suites = one;
   c.tls12_suite_count = 1;
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "TLS 1.2 suites on a 1.3 server are refused, not ignored";
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "and taken by a 1.2 one";
+}
+
+namespace {
+
+/** A server context of one identity for @p cred, with @p versions and the lists given (NULL: defaults). */
+GTLS_Result server_ctx(Cred & cred, unsigned versions, const GTLS_Tls12Suite * suites, size_t n,
+    const GCERT_SigScheme * schemes, size_t m, Cred * second = nullptr) {
+  std::vector<const void *> chain1, chain2;
+  std::vector<size_t> lens1, lens2;
+  for (const Bytes & d : cred.chain) {
+    chain1.push_back(d.data());
+    lens1.push_back(d.size());
+  }
+  GTLS_Identity ids[2];
+  std::memset(ids, 0, sizeof ids);
+  ids[0].chain = chain1.data();
+  ids[0].chain_lens = lens1.data();
+  ids[0].chain_count = chain1.size();
+  ids[0].key = cred.key;
+  if (second != nullptr) {
+    for (const Bytes & d : second->chain) {
+      chain2.push_back(d.data());
+      lens2.push_back(d.size());
+    }
+    ids[1].chain = chain2.data();
+    ids[1].chain_lens = lens2.data();
+    ids[1].chain_count = chain2.size();
+    ids[1].key = second->key;
+  }
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.role = GTLS_ROLE_SERVER;
+  c.versions = versions;
+  c.identities = ids;
+  c.identity_count = second != nullptr ? 2 : 1;
+  c.tls12_suites = suites;
+  c.tls12_suite_count = n;
+  c.sig_algs = schemes;
+  c.sig_alg_count = m;
+  GTLS_Context * ctx = nullptr;
+  return make_ctx(c, &ctx);
+}
+
+}  // namespace
+
+TEST(Context12, ATls12OnlyServerNeedsASuiteThatOneOfItsIdentitiesCanServe) {
+  std::unique_ptr<Cred> ed = ed_cred();
+  std::unique_ptr<Cred> rsa = file_cred("rsa");
+  const GTLS_Tls12Suite ecdsa[1] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
+  const GTLS_Tls12Suite rsa_suites[1] = {GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
+  const GCERT_SigScheme both[2] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_ED25519};
+  const GCERT_SigScheme pss[1] = {GCERT_SIG_RSA_PSS_SHA256};
+  /* The suites and the schemes pair for some key kind (the client's check),
+   * but not for this server's key. */
+  EXPECT_EQ(server_ctx(*ed, GTLS_VERSION_TLS12, rsa_suites, 1, both, 2), GTLS_ERR_INVALID)
+      << "an Ed25519 identity and only ECDHE_RSA suites";
+  EXPECT_EQ(server_ctx(*rsa, GTLS_VERSION_TLS12, ecdsa, 1, both, 2), GTLS_ERR_INVALID)
+      << "an RSA identity and only ECDHE_ECDSA suites";
+  EXPECT_EQ(server_ctx(*ed, GTLS_VERSION_TLS12, nullptr, 0, pss, 1), GTLS_ERR_INVALID)
+      << "an Ed25519 identity and only RSA schemes, whatever the suites";
+  /* Controls: the same lists with a key they serve. */
+  EXPECT_EQ(server_ctx(*ed, GTLS_VERSION_TLS12, ecdsa, 1, both, 2), GTLS_OK);
+  EXPECT_EQ(server_ctx(*rsa, GTLS_VERSION_TLS12, rsa_suites, 1, both, 2), GTLS_OK);
+  EXPECT_EQ(server_ctx(*rsa, GTLS_VERSION_TLS12, nullptr, 0, pss, 1), GTLS_OK);
+  /* One identity that can serve is enough, whichever it is. */
+  EXPECT_EQ(server_ctx(*ed, GTLS_VERSION_TLS12, rsa_suites, 1, both, 2, rsa.get()), GTLS_OK);
+  EXPECT_EQ(server_ctx(*rsa, GTLS_VERSION_TLS12, ecdsa, 1, both, 2, ed.get()), GTLS_OK);
+  /* With 1.3 as well, 1.3 can still complete. */
+  EXPECT_EQ(server_ctx(*ed, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12, rsa_suites, 1, both, 2), GTLS_OK);
+}
+
+TEST(Context12, EcdsaWithSha512OnAServerFollowsTheClientsRule) {
+  std::unique_ptr<Cred> p256 = file_cred("p256");
+  const GCERT_SigScheme e512[2] = {GCERT_SIG_ECDSA_SHA512, GCERT_SIG_ECDSA_P256_SHA256};
+  EXPECT_EQ(server_ctx(*p256, GTLS_VERSION_TLS12, nullptr, 0, e512, 2), GTLS_OK);
+  EXPECT_EQ(server_ctx(*p256, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12, nullptr, 0, e512, 2),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(server_ctx(*p256, GTLS_VERSION_TLS13, nullptr, 0, e512, 2), GTLS_ERR_INVALID);
+}
+
+TEST(Context12, ATls12ServerRefusesTheMessageInterface) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  for (unsigned v : {GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    Pair p(*cred);
+    p.scfg.versions = v;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    const unsigned char * data = nullptr;
+    size_t len = 0;
+    unsigned char out[64];
+    unsigned char byte = 1;
+    EXPECT_EQ(gtls_conn_feed(p.s.conn, GTLS_EPOCH_INITIAL, &byte, 1, kNow), GTLS_ERR_INVALID) << v;
+    EXPECT_EQ(gtls_conn_pending_output(p.s.conn, GTLS_EPOCH_INITIAL, &data, &len), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_conn_consume_output(p.s.conn, GTLS_EPOCH_INITIAL, 0), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_conn_secret(p.s.conn, GTLS_EPOCH_HANDSHAKE, GTLS_DIR_WRITE, out, sizeof out, &len),
+        GTLS_ERR_INVALID);
+    EXPECT_FALSE(gtls_conn_is_failed(p.s.conn)) << "refused, and the connection is untouched";
+  }
+}
+
+TEST(Context12, Http2NeedsAndHasC02fAndP256AmongTheDefaults) {
+  /* RFC 9113 section 9.2.2: an HTTP/2 deployment must support
+   * TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 with P-256. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  p.scfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  const GTLS_Context * x = p.s.ctx;
+  bool c02f = false;
+  bool p256 = false;
+  for (size_t i = 0; i < x->tls12_suite_count; i++) {
+    c02f = c02f || x->tls12_suites[i] == GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+  }
+  for (size_t i = 0; i < x->group_count; i++) {
+    p256 = p256 || x->groups[i] == GTLS_GROUP_SECP256R1;
+  }
+  EXPECT_TRUE(c02f);
+  EXPECT_TRUE(p256);
 }
 
 TEST(Context12, TheTls12SuiteListIsCheckedAndBelongsOnlyToATls12Context) {

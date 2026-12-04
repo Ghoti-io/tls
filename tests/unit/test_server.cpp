@@ -1081,6 +1081,35 @@ TEST(ServerRetry, ARetryWithTheSameSuiteLaterIsStillTheServersChoice) {
 
 /* --------------------------------------------------------------- state table */
 
+TEST(ServerSeam, TheSignerReadsTheVersionItSignsFor) {
+  /* The signing seam's contract: the version is settled before the server
+   * signs, so a signer tells a TLS 1.3 CertificateVerify from a TLS 1.2
+   * ServerKeyExchange by gtls_conn_version. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  struct Signer {
+    const GCERT_Key * key;
+    uint16_t seen = 0;
+    int calls = 0;
+    static GTLS_Result fn(void * user, const GTLS_Conn * conn, unsigned scheme,
+        const unsigned char * content, size_t n, unsigned char * out, size_t cap, size_t * len) {
+      Signer * self = static_cast<Signer *>(user);
+      self->seen = gtls_conn_version(conn);
+      self->calls++;
+      return gcert_key_sign(self->key, static_cast<GCERT_SigScheme>(scheme), content, n, out, cap,
+                 len) == GCERT_OK ? GTLS_OK : GTLS_ERR_INTERNAL;
+    }
+  };
+  Srv srv(*cred);
+  ASSERT_EQ(srv.build(), GTLS_OK);
+  Signer signer;
+  signer.key = cred->key;
+  gtls_conn_set_server_hooks(srv.conn, Signer::fn, &signer, nullptr, nullptr, 0, 0, nullptr, 0);
+  EXPECT_EQ(gtls_conn_version(srv.conn), 0u) << "nothing is settled before the ClientHello";
+  ASSERT_EQ(srv.hello(HelloSpec().build()), GTLS_OK);
+  EXPECT_EQ(signer.calls, 1);
+  EXPECT_EQ(signer.seen, 0x0304u);
+}
+
 TEST(ServerState, EveryMessageTypeInEveryWaitingStateAtEveryEpoch) {
   const unsigned types[] = {0, GTLS_HS_CLIENT_HELLO, GTLS_HS_SERVER_HELLO, 3,
       GTLS_HS_NEW_SESSION_TICKET, GTLS_HS_END_OF_EARLY_DATA, GTLS_HS_ENCRYPTED_EXTENSIONS,

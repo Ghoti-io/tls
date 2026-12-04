@@ -278,6 +278,34 @@ static GTLS_Result build_identities(GTLS_Context * x, const GTLS_Identity * list
   return result;
 }
 
+/**
+ * 1 when some TLS 1.2 suite of @p x can be served by some identity: one whose
+ * key is of the suite's kind and can make one of the context's schemes. A
+ * 1.2-only server with none could never complete a handshake, so it is refused
+ * here rather than failing every one of them.
+ */
+static int identities_can_serve_tls12(const GTLS_Context * x) {
+  size_t i;
+  size_t j;
+  size_t k;
+
+  for (i = 0; i < x->tls12_suite_count; i++) {
+    for (j = 0; j < x->identity_count; j++) {
+      uint32_t kind = x->identities[j].key_kind;
+
+      if (!gtls_tls12_key_fits_suite((uint32_t)x->tls12_suites[i], kind)) {
+        continue;
+      }
+      for (k = 0; k < x->sig_alg_count; k++) {
+        if (gcert_key_scheme_fits_tls12(x->sig_algs[k], kind)) {
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
 GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     const GTLS_ContextConfig * config, GTLS_Context ** out) {
   GTLS_Context * c;
@@ -298,9 +326,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     return GTLS_ERR_INVALID;
   }
   if (config->role == GTLS_ROLE_SERVER &&
-      (config->versions != GTLS_VERSION_TLS13 || config->sig_algs_cert != NULL ||
-          config->sig_alg_cert_count != 0)) {
-    return GTLS_ERR_UNSUPPORTED; /* TLS 1.2 and signature_algorithms_cert are not yet built for a server */
+      (config->sig_algs_cert != NULL || config->sig_alg_cert_count != 0)) {
+    /* On a server the list would say what it accepts in a client's
+     * certificate, and client authentication is not built. */
+    return GTLS_ERR_UNSUPPORTED;
   }
   if ((config->versions & GTLS_VERSION_TLS12) != 0 && config->omit_end_of_early_data) {
     return GTLS_ERR_INVALID; /* QUIC is TLS 1.3 only, and TLS 1.2 is the stream interface's only */
@@ -569,6 +598,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     if (result != GTLS_OK) {
       gtls_context_free(c);
       return result;
+    }
+    if (c->versions == GTLS_VERSION_TLS12 && !identities_can_serve_tls12(c)) {
+      gtls_context_free(c);
+      return GTLS_ERR_INVALID;
     }
   }
   *out = c;

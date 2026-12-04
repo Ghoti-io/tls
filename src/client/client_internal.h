@@ -216,7 +216,21 @@ typedef struct GTLS_Scratch {
 typedef GTLS_Result (*GTLS_RandomFn)(void * user, void * out, size_t n);
 typedef GTLS_Result (*GTLS_ChainFn)(void * user, const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time);
-/** A signature over @p content for CertificateVerify, in place of the identity's key. */
+/**
+ * A server's handshake signature, in place of the identity's key, with
+ * @p scheme over @p content into @p out (at most @p cap bytes, the length in
+ * @p out_len). Which signature it is, it reads from ::gtls_conn_version(conn),
+ * which is settled before the server signs:
+ *
+ * - 0x0304: a TLS 1.3 CertificateVerify. @p content is what RFC 8446 section
+ *   4.4.3 signs (the padding, the server's context string, the transcript
+ *   hash), and @p scheme is read as TLS 1.3 reads it (::gcert_key_sign).
+ * - 0x0303: a TLS 1.2 ServerKeyExchange. @p content is ClientHello.random,
+ *   ServerHello.random and the ServerECDHParams (RFC 5246 section 7.4.3, RFC
+ *   8422 section 5.4), and @p scheme is read as TLS 1.2 reads it: an ECDSA
+ *   code names the hash and the key's own curve signs
+ *   (::gcert_key_sign_tls12).
+ */
 typedef GTLS_Result (*GTLS_SignFn)(void * user, const GTLS_Conn * conn,
     unsigned scheme, const unsigned char * content, size_t content_len,
     unsigned char * out, size_t cap, size_t * out_len);
