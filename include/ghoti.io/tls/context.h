@@ -187,8 +187,12 @@ typedef struct GTLS_ContextConfig {
    * ECDHE-RSA-AES128-GCM-SHA256 (C02F), ECDHE-ECDSA-CHACHA20-POLY1305
    * (CCA9), ECDHE-RSA-CHACHA20-POLY1305 (CCA8), ECDHE-ECDSA-AES256-GCM-SHA384
    * (C02C), ECDHE-RSA-AES256-GCM-SHA384 (C030). At most 6, no repeats, only
-   * those six (::GTLS_ERR_INVALID otherwise). Ignored, and not checked,
-   * unless TLS 1.2 is enabled.
+   * those six (::GTLS_ERR_INVALID otherwise). A context without TLS 1.2, a
+   * server's included, refuses a list (::GTLS_ERR_INVALID) rather than
+   * ignoring it. With TLS 1.2 alone, some suite must pair with
+   * ::sig_algs: an ECDHE_ECDSA suite with a scheme an ECDSA or Ed25519 key
+   * can make, an ECDHE_RSA suite with one an RSA key can make
+   * (::GTLS_ERR_INVALID otherwise, since no server could complete).
    */
   const GTLS_Tls12Suite * tls12_suites;
   size_t tls12_suite_count;       ///< Length of @p tls12_suites.
@@ -299,8 +303,9 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   that ends before it begins, a ticket count above ::GTLS_Limits::max_tickets,
  *   a lifetime or a window above its maximum, ticket fields on a client,
  *   a replay callback on a client,
- *   a TLS 1.2 suite list that is too long, repeats a suite or names another
- *   (with TLS 1.2 enabled), a signature list that names an unknown scheme or
+ *   a TLS 1.2 suite list that is too long, repeats a suite or names another,
+ *   or is given to a context without TLS 1.2, a TLS 1.2-only context whose
+ *   suites and signature schemes cannot pair, a signature list that names an unknown scheme or
  *   one ::GTLS_ContextConfig::sig_algs describes as needing a TLS 1.2-only
  *   context in another, a client signature list with no scheme usable for a handshake
  *   signature under the versions enabled, or TLS 1.2 with

@@ -127,9 +127,15 @@ TEST(Context12, AServerWithTls12OrSignatureAlgorithmsCertIsNotYetBuilt) {
   c.sig_algs_cert = cert;
   c.sig_alg_cert_count = 1;
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  c.sig_algs_cert = nullptr;
+  c.sig_alg_cert_count = 0;
+  const GTLS_Tls12Suite one[1] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
+  c.tls12_suites = one;
+  c.tls12_suite_count = 1;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "TLS 1.2 suites on a 1.3 server are refused, not ignored";
 }
 
-TEST(Context12, TheTls12SuiteListIsCheckedOnlyWhenTls12IsOn) {
+TEST(Context12, TheTls12SuiteListIsCheckedAndBelongsOnlyToATls12Context) {
   EmptyTrust trust;
   GTLS_Context * ctx = nullptr;
   GTLS_ContextConfig c;
@@ -164,7 +170,50 @@ TEST(Context12, TheTls12SuiteListIsCheckedOnlyWhenTls12IsOn) {
   c.tls12_suite_count = 1;
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a count with no list";
   c.versions = GTLS_VERSION_TLS13;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "ignored without TLS 1.2";
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a count with no list, without TLS 1.2 too";
+  c.tls12_suites = all;
+  c.tls12_suite_count = 6;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "refused, not ignored, without TLS 1.2";
+  c.tls12_suite_count = 0;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "none: the control";
+}
+
+TEST(Context12, ATls12OnlyContextNeedsASuiteAndASchemeThatPair) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  const GTLS_Tls12Suite ecdsa[2] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256};
+  const GTLS_Tls12Suite rsa[1] = {GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384};
+  const GCERT_SigScheme rsa_schemes[2] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_RSA_PKCS1_SHA256};
+  const GCERT_SigScheme ec_schemes[2] = {GCERT_SIG_ECDSA_P384_SHA384, GCERT_SIG_ED25519};
+  struct Case {
+    const GTLS_Tls12Suite * suites;
+    size_t n;
+    const GCERT_SigScheme * schemes;
+    GTLS_Result want;
+  };
+  for (const Case & k : {Case{ecdsa, 2, rsa_schemes, GTLS_ERR_INVALID}, Case{rsa, 1, ec_schemes, GTLS_ERR_INVALID},
+           Case{ecdsa, 2, ec_schemes, GTLS_OK}, Case{rsa, 1, rsa_schemes, GTLS_OK}}) {
+    c.tls12_suites = k.suites;
+    c.tls12_suite_count = k.n;
+    c.sig_algs = k.schemes;
+    c.sig_alg_count = 2;
+    c.versions = GTLS_VERSION_TLS12;
+    EXPECT_EQ(make_ctx(c, &ctx), k.want) << k.n;
+    c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << k.n << ": with 1.3 as well, 1.3 can complete";
+  }
+  /* The pairing reads each suite: one fitting suite among several is enough. */
+  const GTLS_Tls12Suite mixed[2] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
+  c.versions = GTLS_VERSION_TLS12;
+  c.tls12_suites = mixed;
+  c.tls12_suite_count = 2;
+  c.sig_algs = rsa_schemes;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
 }
 
 TEST(Context12, TheDefaultTls12SuitesAreTheSixInTheirOrder) {

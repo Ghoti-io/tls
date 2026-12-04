@@ -400,6 +400,13 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c);
  * secret is wiped as it is queued). A no-op when they are installed.
  */
 GTLS_Result gtls_stream_pin_early(GTLS_Conn * c);
+/**
+ * 1 when a leaf key of kind @p key (::GCERT_X509_RSA and the like) can
+ * authenticate TLS 1.2 suite @p suite: ECDSA and EdDSA keys for ECDHE_ECDSA,
+ * RSA for ECDHE_RSA. The handshake and the context's checks share it.
+ */
+int gtls_tls12_key_fits_suite(uint32_t suite, uint32_t key);
+
 /** Seal and queue @p alert under the keys in use; for failure, best effort. */
 GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned description);
 /**

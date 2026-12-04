@@ -536,6 +536,10 @@ tls12-quic-refused	src/client/context.c	if ((config->versions \& GTLS_VERSION_TL
 tls12-ecdsa-sha512-gate	src/client/context.c	!(tls12_only \&\& v == GCERT_SIG_ECDSA_SHA512)	!((tls12_only \|\| 1) \&\& v == GCERT_SIG_ECDSA_SHA512)	testClient	Context12.EcdsaWithSha512NeedsATls12OnlyContextAndLegacyHashesAreNeverAccepted
 tls12-ecdsa-sha512-dual	src/client/context.c	c->versions == GTLS_VERSION_TLS12, default_sig_algs	(c->versions \& GTLS_VERSION_TLS12) != 0, default_sig_algs	testClient	Context12.EcdsaWithSha512NeedsATls12OnlyContextAndLegacyHashesAreNeverAccepted
 tls12-ecdsa-sha512-dual-cert	src/client/context.c	c->versions == GTLS_VERSION_TLS12, NULL	(c->versions \& GTLS_VERSION_TLS12) != 0, NULL	testClient	Context12.EcdsaWithSha512NeedsATls12OnlyContextAndLegacyHashesAreNeverAccepted
+tls12-suites-without-tls12	src/client/context.c	if ((config->versions \& GTLS_VERSION_TLS12) == 0 \&\& config->tls12_suite_count != 0) {	if (0) {	testClient	Context12.*
+tls12-suites-pair-schemes	src/client/context.c	    if (!pairs) {	    if (0 \&\& !pairs) {	testClient	Context12.ATls12OnlyContextNeedsASuiteAndASchemeThatPair
+tls12-suites-pair-only-alone	src/client/context.c	if (c->versions == GTLS_VERSION_TLS12) {\n    /* With 1.2 alone	if (c->versions \& GTLS_VERSION_TLS12) {\n    /* With 1.2 alone	testClient	Context12.ATls12OnlyContextNeedsASuiteAndASchemeThatPair
+tls12-suites-pair-each-suite	src/client/context.c	if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[i], kinds[k])) {	if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[0], kinds[k])) {	testClient	Context12.ATls12OnlyContextNeedsASuiteAndASchemeThatPair
 tls12-handshake-scheme-rule	src/client/context.c	if ((versions \& GTLS_VERSION_TLS13) != 0 \&\& gtls_cv_scheme_ok(scheme)) {	if (gtls_cv_scheme_ok(scheme) \|\| 1) {	testClient	Context12.AHandshakeSchemeMustBeUsableUnderAnEnabledVersion
 tls12-no-session-offer	src/session/session.c	if ((c->context->versions \& GTLS_VERSION_TLS13) == 0) {\n    return GTLS_ERR_INVALID; /* a session here	if (0) {\n    return GTLS_ERR_INVALID; /* a session here	testClient	Context12.AOneTwoOnlyConnectionTakesNoSession
 PLANTS

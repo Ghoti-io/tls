@@ -346,10 +346,12 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->sig_alg_cert_count > GTLS_SIG_ALGS_MAX) {
     return GTLS_ERR_INVALID;
   }
-  if ((config->versions & GTLS_VERSION_TLS12) != 0 &&
-      ((config->tls12_suites == NULL && config->tls12_suite_count != 0) ||
-          config->tls12_suite_count > GTLS_TLS12_SUITES_MAX)) {
+  if ((config->tls12_suites == NULL && config->tls12_suite_count != 0) ||
+      config->tls12_suite_count > GTLS_TLS12_SUITES_MAX) {
     return GTLS_ERR_INVALID;
+  }
+  if ((config->versions & GTLS_VERSION_TLS12) == 0 && config->tls12_suite_count != 0) {
+    return GTLS_ERR_INVALID; /* TLS 1.2 suites for a context (client or server) without TLS 1.2 */
   }
   if (config->role == GTLS_ROLE_SERVER && config->limits != NULL &&
       config->limits->max_client_hello > GTLS_HELLO_MAX - 4u) {
@@ -503,6 +505,31 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
         c->tls12_suites[i] = config->tls12_suites[i];
       }
       c->tls12_suite_count = config->tls12_suite_count;
+    }
+  }
+  if (c->versions == GTLS_VERSION_TLS12) {
+    /* With 1.2 alone, some suite must have a key kind that some scheme can
+     * sign with, or no server could ever complete: an ECDSA-suites list and
+     * RSA schemes only, say. With 1.3 as well, 1.3 can still complete. */
+    static const uint32_t kinds[] = {GCERT_X509_RSA, GCERT_X509_P256, GCERT_X509_P384,
+        GCERT_X509_ED25519};
+    int pairs = 0;
+    size_t k;
+
+    for (i = 0; i < c->tls12_suite_count; i++) {
+      for (k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[i], kinds[k])) {
+          continue;
+        }
+        for (j = 0; j < c->sig_alg_count; j++) {
+          if (gcert_key_scheme_fits_tls12(c->sig_algs[j], kinds[k])) {
+            pairs = 1;
+          }
+        }
+      }
+    }
+    if (!pairs) {
+      goto invalid;
     }
   }
   for (i = 0; i < config->alpn_count; i++) {

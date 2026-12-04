@@ -776,6 +776,12 @@ is the stream interface's only: TLS 1.2 has no epochs to hand out, and QUIC is
 carries both lists for both versions, and 1.3 reads that code as ECDSA with a
 P-521 key, which is not built, so a context that also enables 1.3 refuses it
 (`GTLS_ERR_INVALID`).
+A TLS 1.2 suite list on a context without 1.2, a server's included, is
+refused rather than ignored, and so is a 1.2-only context whose suites and
+schemes cannot pair (no suite whose key kind, ECDSA or Ed25519 for
+ECDHE_ECDSA and RSA for ECDHE_RSA, some listed scheme can sign with): no
+server could complete with it. With 1.3 enabled as well, 1.3 still can, and
+the pairing is not asked.
 
 **The hello.** A 1.3-only hello is what it was, byte for byte (a test pins
 it). Offering 1.2 as well adds the 1.2 suites after the 1.3 ones (by default
@@ -974,7 +980,7 @@ key's last number, every one counted and capped), the warning alerts 1.2 ignores
 close (deferred at a full output, sent on a write of nothing, and at a key
 with no number left a limit and a closed end from a write and from a close), the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
 1.3 ECDSA scheme names, over test chains whose curve and hash disagree), and the context's rules (the message interface, a
-server, QUIC, ECDSA with SHA-512, the handshake-scheme rule, a session offer).
+server, QUIC, ECDSA with SHA-512 and only in a 1.2-only context, the handshake-scheme rule, a session offer, 1.2 suites without 1.2, and the suite-scheme pairing).
 A planted copy that does not compile has caught nothing, and `controls.sh` says
 so rather than counting it. The one check on a ticket with no plant is the AEAD
 tag: `security` wipes the plaintext of a ciphertext whose tag fails, so the

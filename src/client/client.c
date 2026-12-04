@@ -1409,11 +1409,15 @@ static GTLS_Hash hash12(const GTLS_Conn * c) {
   return hash;
 }
 
-/** 1 for the ECDHE_ECDSA suites, whose certificate carries an ECDSA or EdDSA key (RFC 8422 section 5.3). */
-static int suite12_ecdsa(GTLS_Tls12Suite suite) {
-  return suite == GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 ||
+int gtls_tls12_key_fits_suite(uint32_t suite, uint32_t key) {
+  /* The ECDHE_ECDSA suites' certificate carries an ECDSA or EdDSA key (RFC
+   * 8422 section 5.3); the ECDHE_RSA ones' an RSA key. */
+  if (suite == GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 ||
       suite == GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 ||
-      suite == GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
+      suite == GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256) {
+    return key == GCERT_X509_P256 || key == GCERT_X509_P384 || key == GCERT_X509_ED25519;
+  }
+  return key == GCERT_X509_RSA;
 }
 
 static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
@@ -1435,12 +1439,7 @@ static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, GTLS_ERR_CERT_INVALID, GTLS_ALERT_BAD_CERTIFICATE);
   }
   /* The suite names the kind of key that signs the ServerKeyExchange. */
-  if (suite12_ecdsa(c->suite12)) {
-    fits = leaf.key == GCERT_X509_P256 || leaf.key == GCERT_X509_P384 ||
-        leaf.key == GCERT_X509_ED25519;
-  } else {
-    fits = leaf.key == GCERT_X509_RSA;
-  }
+  fits = gtls_tls12_key_fits_suite((uint32_t)c->suite12, leaf.key);
   if (!fits) {
     return gtls_conn_fail(c, GTLS_ERR_CERT_INVALID, GTLS_ALERT_UNSUPPORTED_CERTIFICATE);
   }
