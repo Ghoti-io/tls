@@ -1114,6 +1114,243 @@ class Sim12Server {
   }
 };
 
+/**
+ * What a ::Sim12Client sends after the server's first flight, and how. The
+ * defaults are a well-behaved client: ClientKeyExchange with its point, one
+ * ChangeCipherSpec, then its Finished under its keys, one record each.
+ */
+struct Sim12ClientOptions {
+  std::function<void(Bytes &)> mut_point;   /* the point in ClientKeyExchange */
+  bool certificate_first = false;   /* a Certificate (empty) ahead of ClientKeyExchange */
+  bool ccs_first = false;           /* the ChangeCipherSpec ahead of ClientKeyExchange */
+  int ccs_count = 1;                /* ChangeCipherSpec records after ClientKeyExchange */
+  bool flip_finished = false;       /* one byte of verify_data flipped */
+  int finished_len = 12;
+};
+
+/**
+ * A TLS 1.2 client built from this library's own S1 and S2 pieces (each
+ * pinned against an independent oracle), the counterpart of ::Sim12Server:
+ * it reads a server's first flight from the wire, answers it, and checks
+ * the server's ChangeCipherSpec and Finished. It holds a fixed private key
+ * on each group, the ones client_share (hello.h) uses: X25519 0x33...,
+ * P-256 and P-384 0x21....
+ */
+class Sim12Client {
+ public:
+  Sim12ClientOptions o;
+  GTLS_Transcript tr;
+  GTLS_Hash hash = GTLS_HASH_NONE;
+  unsigned suite = 0;
+  unsigned group = 0;
+  Bytes client_random, server_random, server_point, master;
+  Bytes sh_msg, cert_msg, ske_msg, shd_msg;
+  GTLS_RecordKeys rd, wr;
+  bool flight_ok = false;           /* the server's first flight was whole and in order */
+  bool server_finished_ok = false;
+
+  explicit Sim12Client(const Sim12ClientOptions & opts = Sim12ClientOptions()) : o(opts) {
+    std::memset(&rd, 0, sizeof rd);
+    std::memset(&wr, 0, sizeof wr);
+    gtls_transcript_init(&tr);
+  }
+  ~Sim12Client() {
+    gtls_transcript_wipe(&tr);
+    gsec_wipe(&rd, sizeof rd);
+    gsec_wipe(&wr, sizeof wr);
+  }
+  Sim12Client(const Sim12Client &) = delete;
+  Sim12Client & operator=(const Sim12Client &) = delete;
+
+  /** The ClientHello, in a record that says 1.0. It is kept for the transcript. */
+  Bytes hello(const Bytes & ch) {
+    hello_msg = ch;
+    client_random.assign(ch.begin() + 6, ch.begin() + 38);
+    return plain_record(GTLS_CT_HANDSHAKE, 0x0301, ch);
+  }
+
+  /** The private key this client holds on @p g, and its public half. */
+  static Bytes client_point(unsigned g) {
+    if (g == GTLS_GROUP_X25519) {
+      Bytes pub(32);
+      EXPECT_EQ(gsec_x25519_public(Bytes(32, 0x33).data(), pub.data()), GSEC_OK);
+      return pub;
+    }
+    size_t w = g == GTLS_GROUP_SECP256R1 ? 32 : 48;
+    Bytes raw(2 * w);
+    if (w == 32) {
+      EXPECT_EQ(gsec_ecdh_p256_public(Bytes(32, 0x21).data(), raw.data()), GSEC_OK);
+    } else {
+      EXPECT_EQ(gsec_ecdh_p384_public(Bytes(48, 0x21).data(), raw.data()), GSEC_OK);
+    }
+    Bytes pub{4};
+    pub.insert(pub.end(), raw.begin(), raw.end());
+    return pub;
+  }
+
+  /** The premaster secret with the server's point. */
+  Bytes premaster() const {
+    Bytes out;
+    if (group == GTLS_GROUP_X25519) {
+      out.assign(32, 0);
+      EXPECT_EQ(gsec_x25519(Bytes(32, 0x33).data(), server_point.data(), out.data()), GSEC_OK);
+    } else if (group == GTLS_GROUP_SECP256R1) {
+      out.assign(32, 0);
+      EXPECT_EQ(gsec_ecdh_p256(Bytes(32, 0x21).data(), server_point.data() + 1, out.data()), GSEC_OK);
+    } else {
+      out.assign(48, 0);
+      EXPECT_EQ(gsec_ecdh_p384(Bytes(48, 0x21).data(), server_point.data() + 1, out.data()), GSEC_OK);
+    }
+    return out;
+  }
+
+  Bytes th() {
+    Bytes out(GTLS_HASH_MAX);
+    EXPECT_EQ(gtls_transcript_snapshot(&tr, hash, out.data()), GTLS_OK);
+    out.resize(gtls_hash_len(hash));
+    return out;
+  }
+
+  /**
+   * Read the server's first flight (plaintext records that say 1.2) and
+   * answer it: what this client sends next, by the options.
+   */
+  Bytes answer(const Bytes & wire) {
+    Bytes hs;
+    for (const Record12 & r : split_records(wire)) {
+      EXPECT_EQ(r.type, GTLS_CT_HANDSHAKE);
+      EXPECT_EQ(r.version, 0x0303u);
+      hs.insert(hs.end(), r.body.begin(), r.body.end());
+    }
+    std::vector<Bytes> msgs;
+    size_t at = 0;
+    while (at + 4 <= hs.size()) {
+      size_t n = (static_cast<size_t>(hs[at + 1]) << 16) | (static_cast<size_t>(hs[at + 2]) << 8) | hs[at + 3];
+      if (at + 4 + n > hs.size()) break;
+      msgs.push_back(Bytes(hs.begin() + at, hs.begin() + at + 4 + n));
+      at += 4 + n;
+    }
+    flight_ok = msgs.size() == 4u && at == hs.size() && msgs[0][0] == GTLS_HS_SERVER_HELLO &&
+        msgs[1][0] == GTLS_HS_CERTIFICATE && msgs[2][0] == GTLS_HS_SERVER_KEY_EXCHANGE &&
+        msgs[3][0] == GTLS_HS_SERVER_HELLO_DONE;
+    EXPECT_TRUE(flight_ok) << "ServerHello, Certificate, ServerKeyExchange, ServerHelloDone";
+    if (!flight_ok) return Bytes();
+    sh_msg = msgs[0];
+    cert_msg = msgs[1];
+    ske_msg = msgs[2];
+    shd_msg = msgs[3];
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_ServerHello sh;
+    EXPECT_EQ(gtls_msg_parse_server_hello(sh_msg.data() + 4, sh_msg.size() - 4, &lim, &sh), GTLS_OK);
+    server_random.assign(sh.random, sh.random + 32);
+    suite = sh.suite;
+    EXPECT_TRUE(gtls_tls12_suite_params(suite, &hash, nullptr, nullptr, nullptr));
+    GTLS_ServerKeyExchange ske;
+    EXPECT_EQ(gtls_msg_parse_server_key_exchange(ske_msg.data() + 4, ske_msg.size() - 4, &lim, &ske),
+        GTLS_OK);
+    group = ske.group;
+    server_point.assign(ske.point, ske.point + ske.point_len);
+    EXPECT_EQ(gtls_transcript_select(&tr, hash), GTLS_OK);
+    for (const Bytes * m : {&hello_msg, &sh_msg, &cert_msg, &ske_msg, &shd_msg}) {
+      absorb(*m);
+    }
+
+    Bytes out;
+    if (o.ccs_first) {
+      append_rec(out, plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1}));
+    }
+    if (o.certificate_first) {
+      append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303,
+          SimServer::wrap(GTLS_HS_CERTIFICATE, Bytes{0, 0, 0})));
+    }
+    Bytes point = client_point(group);
+    Bytes pms = premaster();
+    if (o.mut_point) o.mut_point(point);
+    Bytes body{static_cast<unsigned char>(point.size())};
+    body.insert(body.end(), point.begin(), point.end());
+    Bytes cke = SimServer::wrap(GTLS_HS_CLIENT_KEY_EXCHANGE, body);
+    absorb(cke);
+    append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303, cke));
+    Bytes session_hash = th();
+    master.assign(48, 0);
+    EXPECT_EQ(gtls_tls12_master_secret(hash, pms.data(), pms.size(), session_hash.data(),
+                  master.data()), GTLS_OK);
+    GTLS_Tls12Keys keys;
+    EXPECT_EQ(gtls_tls12_traffic_keys(suite, master.data(), client_random.data(),
+                  server_random.data(), &keys), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&wr, suite, &keys, 1, 0), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&rd, suite, &keys, 0, 0), GTLS_OK);
+    gsec_wipe(&keys, sizeof keys);
+    for (int i = 0; i < o.ccs_count; i++) {
+      append_rec(out, plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1}));
+    }
+    Bytes vd(12);
+    Bytes t = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t.data(), vd.data()), GTLS_OK);
+    if (o.flip_finished) vd[5] ^= 1;
+    vd.resize(static_cast<size_t>(o.finished_len), 0x42);
+    Bytes fin = SimServer::wrap(GTLS_HS_FINISHED, vd);
+    absorb(fin);
+    append_rec(out, seal(GTLS_CT_HANDSHAKE, fin));
+    return out;
+  }
+
+  /** Check the server's ChangeCipherSpec and Finished; true when both are right. */
+  bool finish(const Bytes & wire) {
+    std::vector<Record12> recs = split_records(wire);
+    if (recs.size() != 2u || recs[0].type != GTLS_CT_CHANGE_CIPHER_SPEC || recs[0].body != Bytes{1} ||
+        recs[1].type != GTLS_CT_HANDSHAKE) {
+      ADD_FAILURE() << "ChangeCipherSpec, then the Finished";
+      return false;
+    }
+    std::vector<Record12> pt;
+    if (!open(Bytes(wire.begin() + 6, wire.end()), &pt) || pt.size() != 1u) {
+      ADD_FAILURE() << "the Finished does not open";
+      return false;
+    }
+    Bytes want(12);
+    Bytes t = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
+    server_finished_ok = pt[0].body == SimServer::wrap(GTLS_HS_FINISHED, want);
+    absorb(pt[0].body);
+    return server_finished_ok;
+  }
+
+  /** One record under this client's write keys. */
+  Bytes seal(unsigned type, const Bytes & p) {
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    EXPECT_EQ(gtls_record12_seal(&wr, type, p.data(), p.size(), &b), GTLS_OK);
+    Bytes out(b.data, b.data + b.len);
+    gtls_buf_free(&b);
+    return out;
+  }
+
+  /** Open every record the server sent under keys; false on any failure. */
+  bool open(const Bytes & wire, std::vector<Record12> * out) {
+    for (const Record12 & r : split_records(wire)) {
+      Bytes header = plain_record(r.type, r.version, r.body);
+      Bytes p(GTLS_RECORD_CIPHERTEXT_MAX);
+      size_t n = 0;
+      if (r.version != 0x0303u ||
+          gtls_record12_open(&rd, header.data(), header.data() + 5, r.body.size(), p.data(), &n) !=
+              GTLS_OK) {
+        return false;
+      }
+      p.resize(n);
+      out->push_back(Record12{r.type, r.version, p});
+    }
+    return true;
+  }
+
+ private:
+  Bytes hello_msg;
+
+  void absorb(const Bytes & m) { ASSERT_EQ(gtls_transcript_update(&tr, m.data(), m.size()), GTLS_OK); }
+  static void append_rec(Bytes & out, const Bytes & r) { out.insert(out.end(), r.begin(), r.end()); }
+};
+
 /** A real client, driven over the stream interface against a ::Sim12Server. */
 struct Client12 {
   std::unique_ptr<Trust> trust;

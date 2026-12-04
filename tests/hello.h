@@ -378,6 +378,16 @@ struct StreamSrv {
     return result;
   }
 
+  /** What the server sent last, as it came. */
+  Bytes wire() const {
+    Bytes out;
+    for (const Record12 & r : records) {
+      Bytes one = plain_record(r.type, r.version, r.body);
+      out.insert(out.end(), one.begin(), one.end());
+    }
+    return out;
+  }
+
   /** Feed a ClientHello, in a record that says 1.0 as clients' do. */
   GTLS_Result hello(const Bytes & ch) { return feed(plain_record(GTLS_CT_HANDSHAKE, 0x0301, ch)); }
 
