@@ -502,6 +502,43 @@ TEST(Records12, AHelloRequestDuringTheHandshakeIsIgnored) {
   EXPECT_TRUE(t.server->client_finished_ok);
 }
 
+TEST(Records12, AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted) {
+  /* One ahead of the Certificate, one ahead of the server's ChangeCipherSpec,
+   * one under the new keys ahead of its Finished (RFC 5246 section 7.4.1.1:
+   * ignored "while negotiating"), and so the cap of 4 has one left. */
+  const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
+  Run12 t("ed");
+  t.c.limits.max_renegotiations = 4;
+  t.o.hello_request_in_flight = true;
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  t.server.reset(new Sim12Server(t.o));
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_CCS12);
+  ASSERT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_OK);
+  t.server->hold_finished = true;
+  ASSERT_EQ(t.c.feed(t.server->accept_flight(t.c.take())), GTLS_OK);
+  ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_FIN12);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK) << "ignored ahead of the Finished";
+  EXPECT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_FIN12);
+  EXPECT_TRUE(t.c.take().empty()) << "and not answered: nothing renegotiates while negotiating";
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, t.server->finished_msg)), GTLS_OK)
+      << "and left out of the transcript the Finished covers";
+  ASSERT_TRUE(gtls_conn_is_connected(t.c.conn));
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK) << "the fourth";
+  EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_ERR_LIMIT) << "the fifth";
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Records12, ACapOfZeroRefusesTheFirstHelloRequestDuringTheHandshake) {
+  Run12 t("ed");
+  t.c.limits.max_renegotiations = GTLS_LIMIT_ZERO;
+  t.o.hello_request_in_flight = true;
+  EXPECT_EQ(t.go(), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
 TEST(Records12, AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit) {
   Run12 t("ed");
   t.c.limits.max_records_per_key = 4;  /* the Finished, two records of data, the close */

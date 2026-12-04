@@ -529,7 +529,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a ChangeCipherSpec anywhere but after the client's Finished has gone, a second one, one under keys, one whose body is not the single byte 1; anything after ServerHelloDone in its record; a post-handshake message that is not a HelloRequest | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, TLS 1.2) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (client, TLS 1.2) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
-| (client, TLS 1.2) more HelloRequests after the handshake than `max_renegotiations` | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| (client, TLS 1.2) more HelloRequests than `max_renegotiations`, during the handshake and after it together | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
@@ -549,8 +549,9 @@ context is made: `max_record_padding` (a record with any padding is
 received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_empty_records` (the
 first empty application-data record is `GTLS_ERR_LIMIT`, `unexpected_message`),
 `max_warning_alerts` (the first ignored warning is `GTLS_ERR_LIMIT`,
-`unexpected_message`), `max_renegotiations` (the first HelloRequest after a
-TLS 1.2 handshake is `GTLS_ERR_LIMIT`, `unexpected_message`),
+`unexpected_message`), `max_renegotiations` (the first HelloRequest on a
+TLS 1.2 connection, during the handshake or after it, is `GTLS_ERR_LIMIT`,
+`unexpected_message`),
 `max_ticket_bytes` (a client
 keeps no ticket and a server tries no identity; a server with ticket keys is refused
 at the context, as for any size below the largest ticket), `max_cookie_bytes` (a
@@ -801,8 +802,10 @@ Then `WAIT_CCS12` for the server's ChangeCipherSpec, which alone switches the
 read keys, and `WAIT_FIN12` for its Finished. Each waiting state takes one
 message type; anything else is `unexpected_message`, and a ChangeCipherSpec
 anywhere else (before the client's flight is the early-CCS attack,
-CVE-2014-0224) is too. A HelloRequest during the handshake is ignored and
-left out of the transcript (RFC 5246 section 7.4.1.1); a CertificateRequest
+CVE-2014-0224) is too. A HelloRequest during the handshake, in any of these
+states (`WAIT_FIN12` included), is ignored and left out of the transcript
+(RFC 5246 section 7.4.1.1), and counted against `max_renegotiations` like the
+ones after it; a CertificateRequest
 is `GTLS_ERR_UNSUPPORTED`, since this client has no certificate to send.
 `test_state` counts the five states with the rest, and the fuzz-seed
 denominators leave them out until TLS 1.2 seeds exist.
@@ -959,8 +962,8 @@ point formats, the name, the session id), the leaf's fit to the suite, each
 check of the ServerKeyExchange (curve, scheme offered and fitting, the ECDSA
 leaf's curve, the signature and the randoms it covers), the CertificateRequest
 refusal, the session hash, the server's Finished, the ChangeCipherSpec's state
-and its sending, the record version, the HelloRequest rules (ignored during
-the handshake, answered, capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
+and its sending, the record version, the HelloRequest rules (ignored in every
+handshake state, answered, every one counted and capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
 close, the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
 1.3 ECDSA scheme names, over test chains whose curve and hash disagree), and the context's rules (the message interface, a
 server, QUIC, ECDSA with SHA-512, the handshake-scheme rule, a session offer).

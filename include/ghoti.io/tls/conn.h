@@ -62,7 +62,8 @@
  * returns ::GTLS_ERR_LIMIT, and the caller makes a new connection. A
  * HelloRequest from the server is answered with a warning
  * `no_renegotiation` and the connection carries on, up to
- * ::GTLS_Limits::max_renegotiations; nothing renegotiates. TLS 1.2 gives
+ * ::GTLS_Limits::max_renegotiations, which also counts the ones ignored
+ * during the handshake; nothing renegotiates. TLS 1.2 gives
  * alert levels a meaning: a warning whose type may be a warning
  * (`user_canceled`, `unrecognized_name`, the certificate complaints) is
  * ignored, up to ::GTLS_Limits::max_warning_alerts. An always-fatal type

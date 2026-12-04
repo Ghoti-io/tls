@@ -272,13 +272,13 @@ typedef struct GTLS_Limits {
   uint32_t max_warning_alerts;
   /**
    * Most requests to renegotiate one TLS 1.2 connection refuses. Nothing
-   * here renegotiates: a client answers each HelloRequest after the
-   * handshake with a warning-level `no_renegotiation` and carries on
-   * (RFC 5246 section 7.4.1.1; RFC 5746 section 4.2), and each counts
-   * against this cap (a HelloRequest during the handshake is ignored and not
-   * counted). Past the cap the connection fails with ::GTLS_ERR_LIMIT and
-   * `unexpected_message`. Default 4. ::GTLS_LIMIT_ZERO: the first request
-   * after the handshake is ::GTLS_ERR_LIMIT.
+   * here renegotiates: a client ignores a HelloRequest during the handshake,
+   * in every state (RFC 5246 section 7.4.1.1), and answers one after it
+   * with a warning-level `no_renegotiation` and carries on (RFC 5746
+   * section 4.2). Every HelloRequest, during the handshake and after it,
+   * counts against this cap. Past the cap the connection fails with
+   * ::GTLS_ERR_LIMIT and `unexpected_message`. Default 4.
+   * ::GTLS_LIMIT_ZERO: the first HelloRequest is ::GTLS_ERR_LIMIT.
    */
   uint32_t max_renegotiations;
 } GTLS_Limits;

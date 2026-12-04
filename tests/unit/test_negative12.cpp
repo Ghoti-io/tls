@@ -407,8 +407,8 @@ TEST(StateTable12, EveryMessageTypeInEveryWaitingState) {
           w.state == GTLS_STATE_WAIT_CCS12;
       if (type == w.type) {
         EXPECT_EQ(r, w.empty);
-      } else if (type == GTLS_HS_HELLO_REQUEST && before_ccs) {
-        EXPECT_EQ(r, GTLS_OK) << "ignored during the handshake";
+      } else if (type == GTLS_HS_HELLO_REQUEST && (before_ccs || w.state == GTLS_STATE_WAIT_FIN12)) {
+        EXPECT_EQ(r, GTLS_OK) << "ignored in every state of the handshake";
         EXPECT_EQ(gtls_conn_state(d.t.c.conn), w.state);
       } else if (type == GTLS_HS_CERTIFICATE_REQUEST && w.state == GTLS_STATE_WAIT_SHD) {
         EXPECT_EQ(r, GTLS_ERR_UNSUPPORTED);

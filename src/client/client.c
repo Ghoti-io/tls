@@ -1669,6 +1669,17 @@ static GTLS_Result on_finished12(GTLS_Conn * c, const unsigned char * msg,
 }
 
 /**
+ * Count one HelloRequest, during the handshake or after it: each costs its
+ * sender nothing, so only so many are taken.
+ */
+static GTLS_Result count_hello_request(GTLS_Conn * c) {
+  if (++c->renegotiations > c->limits.max_renegotiations) {
+    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  return GTLS_OK;
+}
+
+/**
  * A handshake message on a connected 1.2 connection. Only HelloRequest may
  * come; it is answered with a warning no_renegotiation (RFC 5746 section
  * 4.2, RFC 5246 section 7.2.2), so many times and no more.
@@ -1684,8 +1695,9 @@ static GTLS_Result on_post_handshake12(GTLS_Conn * c, unsigned type,
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
-  if (++c->renegotiations > c->limits.max_renegotiations) {
-    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+  result = count_hello_request(c);
+  if (result != GTLS_OK) {
+    return result;
   }
   if (c->local_closed) {
     return GTLS_OK; /* nothing more is sent after close_notify */
@@ -1702,13 +1714,17 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   unsigned type = msg[0];
 
-  if (type == GTLS_HS_HELLO_REQUEST && c->state != GTLS_STATE_WAIT_FIN12 &&
-      c->state != GTLS_STATE_CONNECTED) {
-    /* During the handshake it is ignored, and is not part of the transcript
-     * (RFC 5246 section 7.4.1.1). */
+  if (type == GTLS_HS_HELLO_REQUEST && c->state != GTLS_STATE_CONNECTED) {
+    /* During the handshake, in every state (the server's Finished still to
+     * come included), it is ignored and is not part of the transcript (RFC
+     * 5246 section 7.4.1.1). Ignoring it costs nothing to send, so it counts
+     * against the same cap as the ones after the handshake. */
     GTLS_Result result = gtls_msg_parse_hello_request(msg + 4, msg_len - 4u);
 
-    return result == GTLS_OK ? GTLS_OK : gtls_conn_fail_parse(c, result);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    return count_hello_request(c);
   }
   switch (c->state) {
     case GTLS_STATE_WAIT_CERT12:
