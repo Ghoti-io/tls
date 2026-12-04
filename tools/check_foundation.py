@@ -8,15 +8,17 @@
 # Ghoti.io TLS is free software: you can redistribute it and/or modify it
 # under the terms of the GNU Lesser General Public License version 3 as
 # published by the Free Software Foundation.
-"""The known answers are RFC 8448's, the pins agree, and the API is tested.
+"""The known answers are RFC 8448's and NIST's, the pins agree, and the API is tested.
 
-No network and no container. Three checks:
+No network and no container. The checks:
 
 1. The RFC 8448 text is the pinned one: its SHA-256 is the one in
    tools/fetch.sh and the one in tools/extract-rfc8448.py, and re-running the
    extractor reproduces every committed vector and the generated header byte
    for byte. A vector that was edited by hand, or an extractor that changed
-   without the vectors, fails here.
+   without the vectors, fails here. The same holds for the NIST TLS 1.2
+   sources in tests/data/nist12 (CAVP's tls.rsp and ACVP's RFC 7627 set) and
+   tools/extract-nist12.py.
 
 2. Every function a public header exports is named in at least one unit test.
    The classifier is run on a planted declaration first. A planted
@@ -41,6 +43,9 @@ TESTS = ROOT / "tests" / "unit"
 RFC = ROOT / "tests" / "data" / "rfc8448" / "rfc8448.txt"
 FETCH = ROOT / "tools" / "fetch.sh"
 EXTRACT = ROOT / "tools" / "extract-rfc8448.py"
+NIST = ROOT / "tests" / "data" / "nist12"
+NIST_SOURCES = (NIST / "tls.rsp", NIST / "rfc7627.json")
+EXTRACT_NIST = ROOT / "tools" / "extract-nist12.py"
 
 DECL = re.compile(r"GTLS_API\b.*?\b(gtls_[a-z0-9_]+)\s*\(", re.S)
 
@@ -79,6 +84,27 @@ def main():
         sys.stderr.write(run.stderr)
         fail("the committed vectors are not what the pinned RFC yields")
 
+    # The NIST TLS 1.2 sources: each committed file's digest is pinned in both
+    # places, and the extractor reproduces the committed vectors from them.
+    for source in NIST_SOURCES:
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        for path in (FETCH, EXTRACT_NIST):
+            pins = re.findall(r"\b[0-9a-f]{64}\b", path.read_text(encoding="utf-8"))
+            if digest not in pins:
+                fail("%s does not pin %s, the digest of the committed %s"
+                     % (path.relative_to(ROOT), digest, source.relative_to(ROOT)))
+    # The archive tls.rsp came from is not committed, so its pin can only be
+    # held to agree between the two files that name it.
+    zip_pin = re.search(r'CAVP_ZIP_PIN = "([0-9a-f]{64})"',
+                        EXTRACT_NIST.read_text(encoding="utf-8"))
+    if zip_pin is None or zip_pin.group(1) not in FETCH.read_text(encoding="utf-8"):
+        fail("tools/fetch.sh and tools/extract-nist12.py disagree on the pin of tls.zip")
+    run = subprocess.run([sys.executable, str(EXTRACT_NIST), "--check"],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        sys.stderr.write(run.stderr)
+        fail("the committed NIST vectors are not what the pinned sources yield")
+
     # The fuzz seeds are generated from the same vectors, when there are any.
     seeds = ROOT / "tools" / "make-fuzz-seeds.py"
     if seeds.is_file():
@@ -109,7 +135,7 @@ def main():
         if needle not in selftest:
             fail("gtls_selftest no longer uses %s" % needle)
 
-    print("check-foundation: RFC 8448 pin, vectors, API coverage and "
+    print("check-foundation: RFC 8448 and NIST pins, vectors, API coverage and "
           "self-test agree (%d exported functions)" % len(functions))
     return 0
 

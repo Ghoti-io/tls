@@ -1,0 +1,4 @@
+# The pinned known-answer sources are hashed byte for byte (tls.rsp has CRLF
+# line ends); a checkout must never convert them.
+tests/data/nist12/tls.rsp -text
+tests/data/nist12/rfc7627.json -text
