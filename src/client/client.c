@@ -984,7 +984,10 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
       return on_server_hello12(c, &sh, msg, msg_len);
     }
     if ((c->context->versions & GTLS_VERSION_TLS13) == 0) {
-      return gtls_conn_illegal(c); /* a 1.2-only hello offers no supported_versions */
+      /* A 1.2-only hello offers no supported_versions, and an answer to an
+       * extension nobody sent is unsupported_extension (RFC 8446 section
+       * 4.2). */
+      return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
     }
   }
   /* Before anything else is believed: a sentinel here means a 1.2 server

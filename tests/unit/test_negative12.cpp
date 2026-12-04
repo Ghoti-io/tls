@@ -32,6 +32,7 @@ std::ostream & operator<<(std::ostream & os, const Case & c) { return os << c.na
 const GCERT_SigScheme kNoEd[] = {GCERT_SIG_ECDSA_P256_SHA256, GCERT_SIG_RSA_PSS_SHA256};
 const GTLS_Group kX25519Only[] = {GTLS_GROUP_X25519};
 const GTLS_Group kNoP384[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1};
+const GTLS_Group kNoP256[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP384R1};
 const GTLS_Tls12Suite kOnlyC02B[] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
 
 void dual(Run12 & t) { t.c.cfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12; }
@@ -51,7 +52,7 @@ const Case kCases[] = {
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"SupportedVersionsToAClientThatSentNone", "ed",
         [](Run12 & t) { t.o.supported_version = 0x0304; },
-        GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
     {"Tls12SentinelToADualClient", "ed", [](Run12 & t) { dual(t); t.o.sentinel = 2; },
         GTLS_ERR_DOWNGRADE, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"Tls11SentinelToADualClient", "ed", [](Run12 & t) { dual(t); t.o.sentinel = 3; },
@@ -88,6 +89,10 @@ const Case kCases[] = {
           t.c.alpn = {"http/1.1"};
           t.o.alpn = Bytes{'h', '2'};
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"ServerNameNotOffered", "ed", [](Run12 & t) {
+          t.c.host = "192.0.2.1";  /* an address: no server_name is sent for one (RFC 6066 section 3) */
+          t.o.ack_sni = true;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
     {"ServerNameNotEmpty", "ed", [](Run12 & t) {
           t.o.sh_extras = {SimServer::ext(GTLS_EXT_SERVER_NAME, Bytes{0})};
         }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
@@ -160,6 +165,10 @@ const Case kCases[] = {
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"EcdsaKeyOnACurveNotOffered", "p384", [](Run12 & t) {
           t.c.cfg.groups = kNoP384;
+          t.c.cfg.group_count = 2;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"P256KeyOnACurveNotOffered", "p256", [](Run12 & t) {
+          t.c.cfg.groups = kNoP256;
           t.c.cfg.group_count = 2;
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"SignatureFlipped", "p256", [](Run12 & t) { t.o.flip_signature = true; },

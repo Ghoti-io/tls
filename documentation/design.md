@@ -515,9 +515,9 @@ header as additional data, and the outer type says application data
 | (server) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (client, TLS 1.2) a ServerHello below TLS 1.2 | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
 | (client, TLS 1.2) the TLS 1.1 sentinel in the server's random, or the TLS 1.2 one from a client that offered 1.3 | `GTLS_ERR_DOWNGRADE` | `illegal_parameter` |
-| (client, TLS 1.2) a legacy version above 1.2, `supported_versions` to a client that offered only 1.2 or naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (client, TLS 1.2) a legacy version above 1.2, `supported_versions` naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (client, TLS 1.2) early data was sent and the server chose 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
-| (client, TLS 1.2) a 1.3 extension in the ServerHello (`key_share`, `pre_shared_key`, `cookie` and the like), `session_ticket`, or ALPN or `server_name` not offered; and under 1.3, any of the 1.2-only extensions | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
+| (client, TLS 1.2) a 1.3 extension in the ServerHello (`key_share`, `pre_shared_key`, `cookie` and the like), `session_ticket`, ALPN or `server_name` not offered, or `supported_versions` to a client that offered only 1.2 (RFC 8446 section 4.2: an answer to an extension never sent); and under 1.3, any of the 1.2-only extensions | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (client, TLS 1.2) no `extended_master_secret` or no `renegotiation_info` | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |
 | (client, TLS 1.2) a `renegotiation_info` that is not empty | `GTLS_ERR_PROTOCOL` | `handshake_failure` |
 | (client, TLS 1.2) `extended_master_secret` or `server_name` with a body, `ec_point_formats` that does not parse, a ServerHelloDone or HelloRequest with a body, a Finished of another length than 12 | `GTLS_ERR_CORRUPT` | `decode_error` |
@@ -871,10 +871,11 @@ for what it tests: the pieces it is built from are each pinned against
 independent references, and the state machine against OpenSSL in the interop
 population.
 
-One check has no plant, because a later check refuses the same input
-whether it is there or not: the point form in a ServerKeyExchange
-(`security` refuses a point that is not uncompressed when the shared secret
-is made).
+The point checks of the ServerKeyExchange refuse what the key agreement
+would refuse anyway, with the same alert; what they add is the order. They
+come before the signature is verified, so a malformed point under a bad
+signature is `illegal_parameter`, not `decrypt_error`, and that is what
+their plants are seen to fail on.
 
 ## Known answers and the seams
 
@@ -967,20 +968,31 @@ Certificate; no signature scheme needed), the number and the nonce of the
 tickets, the client's binder (first hello and retry), the age it reports, the hash
 it drops an offer for, what it takes of a ServerHello's PSK, what a session is
 bound to, and every check of a session blob and of a ticket configuration;
-and for the TLS 1.2 client, each check of the ServerHello (version, sentinels,
-early data, a ChangeCipherSpec ahead of it, suite, compression, the extension
-set, both halves of the extended master secret and of `renegotiation_info`,
-point formats, the name, the session id), the leaf's fit to the suite, each
-check of the ServerKeyExchange (curve, scheme offered and fitting, the ECDSA
-leaf's curve, the signature and the randoms it covers), the CertificateRequest
-refusal, the session hash, the server's Finished, the ChangeCipherSpec's state
-and its sending, the record version, the HelloRequest rules (ignored in every
-handshake state, answered, deferred at a full output and kept off the
-key's last number, every one counted and capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
-close (deferred at a full output, sent on a write of nothing, and at a key
-with no number left a limit and a closed end from a write and from a close), the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
-1.3 ECDSA scheme names, over test chains whose curve and hash disagree), and the context's rules (the message interface, a
-server, QUIC, ECDSA with SHA-512 and only in a 1.2-only context, the handshake-scheme rule, a session offer, 1.2 suites without 1.2, and the suite-scheme pairing).
+and for the TLS 1.2 client, each check of the ServerHello (its legacy
+version below 1.2 and above it, both sentinels, early data, a
+ChangeCipherSpec ahead of it, suite, compression, the extension set,
+ALPN and `server_name` not offered, `supported_versions` to a 1.2-only
+client, both halves of the extended master secret and of
+`renegotiation_info`, point formats, the name's empty body, the session id),
+the 1.2-only extensions on the 1.3 path, the leaf's fit to the suite, each
+check of the ServerKeyExchange (the curve offered, the point's length and
+form on each of the three curves, the scheme offered and fitting, both
+halves of the ECDSA leaf's curve, the signature and the randoms it covers),
+the CertificateRequest refusal, the end of the record that carries
+ServerHelloDone, the session hash, the wipes of the premaster and master
+secrets, the server's Finished, the ChangeCipherSpec's state and its sending,
+the record version, the HelloRequest rules (ignored in every handshake state,
+answered, deferred at a full output and kept off the key's last number, every
+one counted and capped), the warning alerts 1.2 ignores and the ones it does
+not (their level, their types, before the ServerHello and not after a
+retry, their cap), the key-usage close (deferred at a full output, sent on a
+write of nothing, and at a key with no number left a limit and a closed end
+from a write and from a close), the 1.2 seal, `signature_algorithms_cert`
+(and the issuer curve each 1.3 ECDSA scheme names, over test chains whose
+curve and hash disagree), and the context's rules (the message interface, a
+server, QUIC, ECDSA with SHA-512 and only in a 1.2-only context, the
+handshake-scheme rule, a session offer, 1.2 suites without 1.2, and the
+suite-scheme pairing).
 A planted copy that does not compile has caught nothing, and `controls.sh` says
 so rather than counting it. The one check on a ticket with no plant is the AEAD
 tag: `security` wipes the plaintext of a ciphertext whose tag fails, so the

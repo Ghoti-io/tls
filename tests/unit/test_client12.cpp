@@ -202,6 +202,60 @@ TEST(Handshake12, EverySuiteGroupAndFittingSchemeOverEveryKeyKind) {
   EXPECT_EQ(runs, 3 * 3 * 6 + 2 * 3 * 3 * 2 + 3 * 3 + 3 * 3);
 }
 
+TEST(Handshake12, AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeItsSignatureIsRead) {
+  /* The key agreement would refuse these points too, with the same alert,
+   * but only after the signature: the point's length and form are checked
+   * first, so a bad point under a bad signature is illegal_parameter and not
+   * decrypt_error, and nothing is verified or agreed on a malformed key. */
+  struct Case {
+    const char * name;
+    GTLS_Group group;
+    std::function<void(Bytes &)> mut;
+  };
+  const Case cases[] = {
+      {"x25519 short", GTLS_GROUP_X25519, [](Bytes & p) { p.pop_back(); }},
+      {"x25519 long", GTLS_GROUP_X25519, [](Bytes & p) { p.push_back(9); }},
+      {"p256 compressed", GTLS_GROUP_SECP256R1, [](Bytes & p) { p.resize(33); p[0] = 2; }},
+      {"p256 form", GTLS_GROUP_SECP256R1, [](Bytes & p) { p[0] = 6; }},
+      {"p384 with a p256 point", GTLS_GROUP_SECP384R1, [](Bytes & p) { p.resize(65); }},
+      {"p384 form", GTLS_GROUP_SECP384R1, [](Bytes & p) { p[0] = 7; }},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.name);
+    Run12 t("ed");
+    t.o.group = k.group;
+    t.o.mut_point = k.mut;
+    t.o.flip_signature = true;
+    EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_ILLEGAL_PARAMETER);
+  }
+  {
+    Run12 t("ed");  /* the control: a good point under a bad signature */
+    t.o.flip_signature = true;
+    EXPECT_EQ(t.go(), GTLS_ERR_SIGNATURE);
+    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_DECRYPT_ERROR);
+  }
+}
+
+TEST(Handshake12, ThePremasterSecretIsWipedOnceTheMasterSecretIsMade) {
+  Run12 t("ed");
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  t.server.reset(new Sim12Server(t.o));
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_CCS12);
+  const unsigned char zero[sizeof t.c.conn->sec.pms12] = {0};
+  EXPECT_EQ(std::memcmp(t.c.conn->sec.pms12, zero, sizeof zero), 0) << "the premaster secret is gone";
+  EXPECT_EQ(t.c.conn->sec.pms12_len, 0u);
+  EXPECT_NE(std::memcmp(t.c.conn->sec.master12, zero, sizeof t.c.conn->sec.master12), 0)
+      << "the control: the master secret is still needed for the server's Finished";
+  ASSERT_EQ(t.c.feed(t.server->accept_flight(t.c.take())), GTLS_OK);
+  ASSERT_TRUE(gtls_conn_is_connected(t.c.conn));
+  EXPECT_EQ(std::memcmp(t.c.conn->sec.master12, zero, sizeof t.c.conn->sec.master12), 0)
+      << "and the master secret once it has verified";
+}
+
 TEST(Handshake12, ADualClientTakesTls12FromATls12OnlyServer) {
   Run12 t("p256");
   t.c.cfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
