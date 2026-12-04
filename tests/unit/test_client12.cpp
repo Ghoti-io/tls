@@ -26,27 +26,6 @@ std::vector<unsigned> schemes_for(const std::string & kind) {
   return {0x0403, 0x0503};  /* either hash on either curve, under 1.2 */
 }
 
-/** A client of @p cred's CA and a server presenting @p cred. */
-struct Run12 {
-  std::unique_ptr<Cred> cred;
-  Client12 c;
-  Sim12Options o;
-  explicit Run12(const std::string & kind)
-      : cred(kind == "mem" ? ed_cred() : file_cred(kind)), c(cred->root, cred->name) {
-    o.chain = cred->chain;
-    o.key = cred->key;
-    o.suite = kind == "rsa" ? 0xC02F : 0xC02B;
-    o.scheme = kind == "rsa" ? 0x0804 : (kind == "ed" || kind == "mem" ? 0x0807 : 0x0403);
-  }
-  GTLS_Result go(size_t chunk = 0) {
-    GTLS_Result r = c.build();
-    if (r != GTLS_OK) return r;
-    server.reset(new Sim12Server(o));
-    return c.handshake(*server, chunk);
-  }
-  std::unique_ptr<Sim12Server> server;
-};
-
 /** Application data both ways and close_notify both ways, on a connected pair. */
 void exchange_and_close(Run12 & t) {
   Sim12Server & s = *t.server;

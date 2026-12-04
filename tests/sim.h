@@ -775,6 +775,8 @@ class Sim12Server {
   GTLS_RecordKeys rd, wr;
   bool keyed = false;
   bool client_finished_ok = false;
+  bool hold_finished = false; /* accept_flight returns the ChangeCipherSpec alone; the Finished is kept unsealed */
+  Bytes finished_msg;         /* the server's Finished, as sent or held */
   Bytes flight1;              /* the first flight's records */
   Bytes sh_msg, cert_msg, ske_msg, shd_msg;
   std::vector<Record12> client_plain;   /* what the client sent, opened */
@@ -840,8 +842,9 @@ class Sim12Server {
   void accept_hello(const Bytes & wire) {
     Bytes ch;
     for (const Record12 & r : split_records(wire)) {
-      ASSERT_EQ(r.type, GTLS_CT_HANDSHAKE);
-      ch.insert(ch.end(), r.body.begin(), r.body.end());
+      if (r.type == GTLS_CT_HANDSHAKE) {  /* a 1.3 client's CCS and early records are not */
+        ch.insert(ch.end(), r.body.begin(), r.body.end());
+      }
     }
     GTLS_Limits lim;
     gtls_limits_default(&lim);
@@ -1061,10 +1064,14 @@ class Sim12Server {
     sf.resize(static_cast<size_t>(o.finished_len), 0x42);
     Bytes fin_msg = SimServer::wrap(GTLS_HS_FINISHED, sf);
     if (o.mut_fin) o.mut_fin(fin_msg);
+    finished_msg = fin_msg;
     Bytes out = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
     if (o.second_ccs) {
       Bytes again = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
       out.insert(out.end(), again.begin(), again.end());
+    }
+    if (hold_finished) {
+      return out;
     }
     Bytes sealed = seal(GTLS_CT_HANDSHAKE, fin_msg);
     out.insert(out.end(), sealed.begin(), sealed.end());

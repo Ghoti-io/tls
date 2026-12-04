@@ -346,6 +346,30 @@ struct MessagePair : Pair {
   }
 };
 
+/**
+ * A TLS 1.2 client of @p kind's CA (rsa, p256, p384, ed, or mem for the
+ * in-memory Ed25519 chain) and a scripted 1.2 server presenting that chain.
+ */
+struct Run12 {
+  std::unique_ptr<Cred> cred;
+  Client12 c;
+  Sim12Options o;
+  explicit Run12(const std::string & kind)
+      : cred(kind == "mem" ? ed_cred() : file_cred(kind)), c(cred->root, cred->name) {
+    o.chain = cred->chain;
+    o.key = cred->key;
+    o.suite = kind == "rsa" ? 0xC02F : 0xC02B;
+    o.scheme = kind == "rsa" ? 0x0804 : (kind == "ed" || kind == "mem" ? 0x0807 : 0x0403);
+  }
+  GTLS_Result go(size_t chunk = 0) {
+    GTLS_Result r = c.build();
+    if (r != GTLS_OK) return r;
+    server.reset(new Sim12Server(o));
+    return c.handshake(*server, chunk);
+  }
+  std::unique_ptr<Sim12Server> server;
+};
+
 inline Bytes pattern(size_t n, unsigned seed = 1) {
   Bytes b(n);
   for (size_t i = 0; i < n; i++) {
