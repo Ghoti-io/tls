@@ -350,6 +350,45 @@ TEST(Records12, AnAlertBeforeTheChangeCipherSpecEndsTheHandshakeAndIsNotAClose) 
   EXPECT_FALSE(gtls_conn_peer_closed(t.c.conn));
 }
 
+/* A record header alone, of @p type, saying 1.2 and @p len bytes follow. */
+static Bytes header12(unsigned type, size_t len) {
+  return Bytes{static_cast<unsigned char>(type), 3, 3, static_cast<unsigned char>(len >> 8),
+      static_cast<unsigned char>(len)};
+}
+
+TEST(Records12, ARecordPastItsSizeIsAnOverflowFromItsHeader) {
+  /* In the clear, before the ChangeCipherSpec, a record carries at most
+   * 2^14 bytes; under the keys, at most the ciphertext cap. Each is refused
+   * from its header, before its body has come. */
+  for (size_t len : {size_t{16384}, size_t{16385}}) {
+    Run12 t("ed");
+    ASSERT_EQ(t.c.build(), GTLS_OK);
+    t.server.reset(new Sim12Server(t.o));
+    ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+    t.server->accept_hello(t.c.take());
+    ASSERT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, t.server->sh_msg)), GTLS_OK);
+    ASSERT_EQ(gtls_conn_version(t.c.conn), 0x0303u);
+    GTLS_Result r = t.c.feed(header12(GTLS_CT_HANDSHAKE, len));
+    if (len == 16384) {
+      EXPECT_EQ(r, GTLS_OK) << "2^14 is allowed: the body is awaited";
+    } else {
+      EXPECT_EQ(r, GTLS_ERR_LIMIT) << len;
+      EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_RECORD_OVERFLOW);
+    }
+  }
+  for (size_t len : {size_t{GTLS_RECORD_CIPHERTEXT_MAX}, size_t{GTLS_RECORD_CIPHERTEXT_MAX + 1u}}) {
+    Run12 t("ed");
+    ASSERT_EQ(t.go(), GTLS_OK);
+    GTLS_Result r = t.c.feed(header12(GTLS_CT_APPLICATION_DATA, len));
+    if (len == GTLS_RECORD_CIPHERTEXT_MAX) {
+      EXPECT_EQ(r, GTLS_OK) << "under the keys the ciphertext cap, which is above 2^14";
+    } else {
+      EXPECT_EQ(r, GTLS_ERR_LIMIT) << len;
+      EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_RECORD_OVERFLOW);
+    }
+  }
+}
+
 TEST(Records12, AlertsUnderKeysFollowTheLevelRules) {
   /* A warning of a type RFC 5246 section 7.2.2 or RFC 6066 leaves to the
    * warning level is ignored, and every one counts against the cap. */
