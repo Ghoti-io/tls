@@ -137,6 +137,8 @@ typedef enum GTLS_State {
   /* A TLS 1.2 server's states, entered from S_WAIT_CH by a ClientHello that
    * settled on 1.2; they end in CONNECTED or FAILED. */
   GTLS_STATE_S_WAIT_CKE,    /* flight through ServerHelloDone sent; wants ClientKeyExchange */
+  GTLS_STATE_S_WAIT_CCS12,  /* keys made; wants the client's ChangeCipherSpec */
+  GTLS_STATE_S_WAIT_FIN12,  /* reading under the client's keys; wants its Finished */
   GTLS_STATE_COUNT
 } GTLS_State;
 

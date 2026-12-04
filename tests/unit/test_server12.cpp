@@ -589,6 +589,458 @@ TEST(Server12Flight, NothingButAClientKeyExchangeMayFollowTheFlight) {
   }
 }
 
+/* ----------------------------------------------- loopback: the whole handshake */
+
+namespace {
+
+/** A record under @p conn's own write keys, as if that end had sent it. */
+Bytes seal_as(GTLS_Conn * conn, unsigned type, const Bytes & pt) {
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1u << 20);
+  EXPECT_EQ(gtls_record12_seal(&conn->sec.wr, type, pt.data(), pt.size(), &b), GTLS_OK);
+  Bytes out(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  return out;
+}
+
+/** Feed @p wire to @p e whole; the result. */
+GTLS_Result give(Pair & p, Endpoint & e, const Bytes & wire) {
+  size_t used = 0;
+  GTLS_Result r = GTLS_OK;
+  size_t at = 0;
+  while (at < wire.size()) {
+    r = gtls_conn_stream_feed(e.conn, wire.data() + at, wire.size() - at, p.now, &used);
+    EXPECT_SCRATCH_WIPED(e.conn);
+    if (r != GTLS_OK || used == 0) break;
+    at += used;
+  }
+  return r;
+}
+
+/** Data both ways, close_notify both ways, on a connected pair. */
+void exchange_and_close(Pair & p, size_t len, size_t chunk) {
+  Bytes up = pattern(len, 1);
+  Bytes down = pattern(len + 7, 2);
+  p.send_all(p.c, p.s, up, chunk);
+  p.send_all(p.s, p.c, down, chunk);
+  p.run(chunk);
+  EXPECT_EQ(p.s.got, up);
+  EXPECT_EQ(p.c.got, down);
+  ASSERT_EQ(gtls_conn_close(p.c.conn), GTLS_OK);
+  p.run(chunk);
+  EXPECT_TRUE(gtls_conn_peer_closed(p.s.conn));
+  drain_reads(p.s);
+  EXPECT_EQ(p.s.read_end, GTLS_ERR_CLOSED);
+  ASSERT_EQ(gtls_conn_close(p.s.conn), GTLS_OK);
+  p.run(chunk);
+  drain_reads(p.c);
+  EXPECT_EQ(p.c.read_end, GTLS_ERR_CLOSED);
+  EXPECT_EQ(gtls_conn_stream_eof(p.c.conn), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_eof(p.s.conn), GTLS_OK);
+}
+
+const unsigned kBoth = GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13;
+
+}  // namespace
+
+TEST(Server12Loopback, EverySuiteGroupSchemeAndKeyKind) {
+  /* Our client against our server, 1.2-only and dual at either end except
+   * both dual (which is 1.3): each suite of the key's kind, each group, and
+   * each scheme the key can make under 1.2. */
+  struct Kind {
+    const char * kind;
+    std::vector<unsigned> suites;
+    std::vector<unsigned> schemes;
+  };
+  const Kind kinds[] = {
+      {"rsa", {0xC02F, 0xC030, 0xCCA8}, {0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601}},
+      {"p256", {0xC02B, 0xC02C, 0xCCA9}, {0x0403, 0x0503, 0x0603}},
+      {"p384", {0xC02B, 0xC02C, 0xCCA9}, {0x0403, 0x0503, 0x0603}},
+      {"ed", {0xC02B, 0xC02C, 0xCCA9}, {0x0807}},
+  };
+  const GTLS_Group groups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+  const std::pair<unsigned, unsigned> ends[] = {
+      {GTLS_VERSION_TLS12, GTLS_VERSION_TLS12}, {GTLS_VERSION_TLS12, kBoth}, {kBoth, GTLS_VERSION_TLS12}};
+  int runs = 0;
+  for (const Kind & k : kinds) {
+    std::unique_ptr<Cred> cred = file_cred(k.kind);
+    for (unsigned suite : k.suites) {
+      for (GTLS_Group group : groups) {
+        for (unsigned scheme : k.schemes) {
+          for (const auto & e : ends) {
+            /* ecdsa_sha512 is for a 1.2-only context alone. */
+            if (scheme == 0x0603 && (e.first != GTLS_VERSION_TLS12 || e.second != GTLS_VERSION_TLS12)) {
+              continue;
+            }
+            SCOPED_TRACE(std::string(k.kind) + " suite " + std::to_string(suite) + " group " +
+                         std::to_string(group) + " scheme " + std::to_string(scheme) + " ends " +
+                         std::to_string(e.first) + "/" + std::to_string(e.second));
+            GTLS_Tls12Suite s12 = static_cast<GTLS_Tls12Suite>(suite);
+            GCERT_SigScheme sig = static_cast<GCERT_SigScheme>(scheme);
+            Pair p(*cred);
+            p.ccfg.versions = e.first;
+            p.scfg.versions = e.second;
+            p.ccfg.tls12_suites = &s12;
+            p.ccfg.tls12_suite_count = 1;
+            p.scfg.groups = &group;
+            p.scfg.group_count = 1;
+            p.scfg.sig_algs = &sig;
+            p.scfg.sig_alg_count = 1;
+            /* The client's defaults leave ecdsa_sha512 out; it adds it, and keeps
+             * the rest for the chain's own signature. */
+            const GCERT_SigScheme with512[] = {GCERT_SIG_ECDSA_SHA512, GCERT_SIG_ECDSA_P256_SHA256,
+                GCERT_SIG_ECDSA_P384_SHA384, GCERT_SIG_RSA_PKCS1_SHA256};
+            if (scheme == 0x0603) {
+              p.ccfg.sig_algs = with512;
+              p.ccfg.sig_alg_count = 4;
+            }
+            ASSERT_EQ(p.build(), GTLS_OK);
+            p.run();
+            ASSERT_TRUE(p.connected()) << p.c.feed_result << " " << p.s.feed_result;
+            EXPECT_EQ(gtls_conn_version(p.c.conn), 0x0303u);
+            EXPECT_EQ(gtls_conn_version(p.s.conn), 0x0303u);
+            EXPECT_EQ(gtls_conn_suite(p.c.conn), suite);
+            EXPECT_EQ(gtls_conn_suite(p.s.conn), suite);
+            EXPECT_EQ(gtls_conn_group(p.c.conn), group);
+            EXPECT_EQ(gtls_conn_group(p.s.conn), group);
+            EXPECT_TRUE(all_zero(p.s.conn->sec.master12, sizeof p.s.conn->sec.master12));
+            EXPECT_TRUE(all_zero(p.s.conn->sec.pms12, sizeof p.s.conn->sec.pms12));
+            exchange_and_close(p, 300, 0);
+            runs++;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_EQ(runs, 3 * 3 * (6 * 3 + 2 * (2 * 3 + 1) + 1 * 3));
+}
+
+TEST(Server12Loopback, DataInPiecesAndRecordsOfEverySize) {
+  std::unique_ptr<Cred> cred = file_cred("rsa");
+  for (size_t chunk : {static_cast<size_t>(0), static_cast<size_t>(1), static_cast<size_t>(7),
+           static_cast<size_t>(4096)}) {
+    SCOPED_TRACE(chunk);
+    Pair p(*cred);
+    p.ccfg.versions = GTLS_VERSION_TLS12;
+    p.scfg.versions = kBoth;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run(chunk);
+    ASSERT_TRUE(p.connected());
+    exchange_and_close(p, chunk == 1 ? 3000 : 70000, chunk);
+  }
+}
+
+TEST(Server12Loopback, TheAccessorsReportTheTls12Choice) {
+  std::unique_ptr<Cred> rsa = file_cred("rsa");
+  std::unique_ptr<Cred> p256 = file_cred("p256");
+  Pair p(std::vector<Cred *>{rsa.get(), p256.get()});
+  p.host = p256->name;
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.calpn = {"h2", "http/1.1"};
+  p.salpn = {"http/1.1"};
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  size_t index = 9;
+  EXPECT_EQ(gtls_conn_identity(p.s.conn, &index), GTLS_OK);
+  EXPECT_EQ(index, 1u);
+  const unsigned char * name = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(gtls_conn_server_name(p.s.conn, &name, &len), GTLS_OK);
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(name), len), p256->name);
+  for (GTLS_Conn * conn : {p.c.conn, p.s.conn}) {
+    const unsigned char * proto = nullptr;
+    size_t plen = 0;
+    ASSERT_EQ(gtls_conn_alpn(conn, &proto, &plen), GTLS_OK);
+    EXPECT_EQ(std::string(reinterpret_cast<const char *>(proto), plen), "http/1.1");
+    EXPECT_EQ(gtls_conn_suite(conn), 0xC02Bu);
+  }
+  EXPECT_EQ(sni_ack(p.c.conn), 1);
+  EXPECT_EQ(gtls_server_issue_tickets(p.s.conn, p.now), GTLS_ERR_INVALID)
+      << "no ticket on a 1.2 connection";
+  EXPECT_TRUE(gtls_conn_is_connected(p.s.conn)) << "and the refusal costs the connection nothing";
+  exchange_and_close(p, 1000, 0);
+}
+
+TEST(Server12Loopback, TicketKeysSendNoTicketOnTls12) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = kBoth;
+  GTLS_TicketKey key;
+  std::memset(&key, 0, sizeof key);
+  std::memset(key.name, 0x11, sizeof key.name);
+  std::memset(key.key, 0x22, sizeof key.key);
+  key.not_before = p.now - 10;
+  key.not_after = p.now + 1000;
+  p.keys.push_back(key);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.carry(p.c, p.s, 0);
+  p.carry(p.s, p.c, 0);
+  p.carry(p.c, p.s, 0);
+  ASSERT_TRUE(gtls_conn_is_connected(p.s.conn));
+  std::vector<Record12> recs = split_records(stream_out(p.s.conn));
+  ASSERT_EQ(recs.size(), 2u) << "ChangeCipherSpec and Finished, and nothing after";
+  EXPECT_EQ(recs[0].type, GTLS_CT_CHANGE_CIPHER_SPEC);
+  EXPECT_EQ(recs[1].type, GTLS_CT_HANDSHAKE);
+  EXPECT_EQ(recs[1].body.size(), 8u + 16u + 16u) << "explicit nonce or none, the Finished, the tag";
+  p.run();
+  EXPECT_TRUE(p.connected());
+}
+
+/* ------------------------------------------------------- the client's flight */
+
+namespace {
+
+/** A pair whose server has sent its flight and whose client has answered it, unsent. */
+struct Answered {
+  std::unique_ptr<Cred> cred;
+  Pair p;
+  std::vector<Record12> client;   /* the client's flight: CKE, CCS, Finished */
+  explicit Answered(const char * kind = "p256", GTLS_Group group = GTLS_GROUP_X25519)
+      : cred(file_cred(kind)), p(*cred) {
+    p.ccfg.versions = GTLS_VERSION_TLS12;
+    p.scfg.versions = GTLS_VERSION_TLS12;
+    static GTLS_Group g;
+    g = group;
+    p.scfg.groups = &g;
+    p.scfg.group_count = 1;
+    EXPECT_EQ(p.build(), GTLS_OK);
+    p.carry(p.c, p.s, 0);
+    p.carry(p.s, p.c, 0);
+    Bytes out = stream_out(p.c.conn);
+    EXPECT_EQ(gtls_conn_stream_consume(p.c.conn, out.size()), GTLS_OK);
+    client = split_records(out);
+    EXPECT_EQ(client.size(), 3u);
+  }
+  Bytes rec(size_t i) const { return plain_record(client[i].type, client[i].version, client[i].body); }
+  Bytes cke() const { return rec(0); }
+  Bytes ccs() const { return rec(1); }
+  Bytes fin() const { return rec(2); }
+};
+
+}  // namespace
+
+TEST(Server12ClientFlight, TheClientsFlightRecordByRecord) {
+  Answered a;
+  ASSERT_EQ(a.client.size(), 3u);
+  EXPECT_EQ(a.client[0].type, GTLS_CT_HANDSHAKE);
+  EXPECT_EQ(a.client[1].type, GTLS_CT_CHANGE_CIPHER_SPEC);
+  EXPECT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+  EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_S_WAIT_CCS12);
+  EXPECT_TRUE(all_zero(a.p.s.conn->sec.pms12, sizeof a.p.s.conn->sec.pms12));
+  EXPECT_TRUE(all_zero(a.p.s.conn->sec.x25519, sizeof a.p.s.conn->sec.x25519))
+      << "the ephemeral scalar is gone once used";
+  EXPECT_FALSE(all_zero(a.p.s.conn->sec.master12, sizeof a.p.s.conn->sec.master12));
+  EXPECT_TRUE(stream_out(a.p.s.conn).empty()) << "nothing is said until the client's Finished";
+  EXPECT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+  EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_S_WAIT_FIN12);
+  EXPECT_EQ(give(a.p, a.p.s, a.fin()), GTLS_OK);
+  EXPECT_TRUE(gtls_conn_is_connected(a.p.s.conn));
+  EXPECT_TRUE(all_zero(a.p.s.conn->sec.master12, sizeof a.p.s.conn->sec.master12))
+      << "nothing resumes, so the master secret is not kept";
+  a.p.run();
+  EXPECT_TRUE(a.p.connected());
+}
+
+TEST(Server12ClientFlight, AChangeCipherSpecOutOfPlaceIsUnexpected) {
+  const Bytes ccs = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
+  {
+    Answered a;
+    EXPECT_NE(give(a.p, a.p.s, ccs), GTLS_OK) << "before ClientKeyExchange";
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+    EXPECT_TRUE(all_zero(&a.p.s.conn->sec, sizeof a.p.s.conn->sec));
+  }
+  {
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    ASSERT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+    EXPECT_NE(give(a.p, a.p.s, ccs), GTLS_OK) << "a second one";
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  {
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{2})), GTLS_OK)
+        << "a body other than {1}";
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  {
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    EXPECT_NE(give(a.p, a.p.s, a.fin()), GTLS_OK) << "the Finished without the ChangeCipherSpec";
+    EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+  }
+  {
+    /* Half a ClientKeyExchange, then the ChangeCipherSpec: no message crosses it. */
+    Answered a;
+    const Bytes & body = a.client[0].body;
+    Bytes half(body.begin(), body.begin() + 10);
+    ASSERT_EQ(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, half)), GTLS_OK);
+    EXPECT_NE(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  {
+    /* More handshake bytes after ClientKeyExchange, in its record. */
+    Answered a;
+    Bytes body = a.client[0].body;
+    body.push_back(GTLS_HS_FINISHED);
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, body)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+}
+
+TEST(Server12ClientFlight, APointOfTheWrongShapeIsIllegal) {
+  struct Case {
+    const char * what;
+    GTLS_Group group;
+    Bytes point;
+  };
+  Bytes p256_bad(65, 0x01);
+  p256_bad[0] = 4;
+  const Case cases[] = {
+      {"X25519, 31 bytes", GTLS_GROUP_X25519, Bytes(31, 9)},
+      {"X25519, 33 bytes", GTLS_GROUP_X25519, Bytes(33, 9)},
+      {"X25519, a point of small order", GTLS_GROUP_X25519, Bytes(32, 0)},
+      {"P-256, compressed", GTLS_GROUP_SECP256R1, Bytes(33, 2)},
+      {"P-256, the P-384 length", GTLS_GROUP_SECP256R1, Bytes(97, 4)},
+      {"P-256, not on the curve", GTLS_GROUP_SECP256R1, p256_bad},
+      {"P-384, a prefix other than 4", GTLS_GROUP_SECP384R1, Bytes(97, 6)},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    Answered a("p256", k.group);
+    Bytes body{static_cast<unsigned char>(k.point.size())};
+    body.insert(body.end(), k.point.begin(), k.point.end());
+    Bytes m = SimServer::wrap(GTLS_HS_CLIENT_KEY_EXCHANGE, body);
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, m)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_ILLEGAL_PARAMETER);
+    EXPECT_TRUE(all_zero(&a.p.s.conn->sec, sizeof a.p.s.conn->sec));
+  }
+  {
+    Answered a;
+    Bytes m = SimServer::wrap(GTLS_HS_CLIENT_KEY_EXCHANGE, Bytes{40, 1, 2});
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, m)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_DECODE_ERROR) << "a length that overruns";
+  }
+}
+
+TEST(Server12ClientFlight, AWarningTheServerCanIgnoreIsIgnored) {
+  /* Alert levels mean something under 1.2 at the server too: a warning
+   * user_canceled is counted and passed over, a warning of an always-fatal
+   * type ends the handshake. */
+  {
+    Answered a;
+    EXPECT_EQ(give(a.p, a.p.s, plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 90})), GTLS_OK);
+    EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_S_WAIT_CKE);
+  }
+  {
+    Answered a;
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 10})), GTLS_OK);
+    EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+  }
+}
+
+TEST(Server12State, TheClientsFinishedAloneMayComeUnderItsKeys) {
+  const unsigned types[] = {0, GTLS_HS_CLIENT_HELLO, GTLS_HS_SERVER_HELLO, 4, GTLS_HS_CERTIFICATE,
+      GTLS_HS_SERVER_KEY_EXCHANGE, GTLS_HS_CERTIFICATE_REQUEST, GTLS_HS_SERVER_HELLO_DONE,
+      GTLS_HS_CERTIFICATE_VERIFY, GTLS_HS_CLIENT_KEY_EXCHANGE, GTLS_HS_KEY_UPDATE, 255};
+  for (unsigned type : types) {
+    SCOPED_TRACE(type);
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    ASSERT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+    a.p.c.conn->sec.wr.seq = 0;   /* in place of the Finished the client sealed and we kept */
+    Bytes m = SimServer::wrap(type, Bytes(12, 5));
+    EXPECT_NE(give(a.p, a.p.s, seal_as(a.p.c.conn, GTLS_CT_HANDSHAKE, m)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+    EXPECT_TRUE(all_zero(&a.p.s.conn->sec, sizeof a.p.s.conn->sec));
+  }
+  {
+    /* Application data ahead of the client's Finished. */
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    ASSERT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+    a.p.c.conn->sec.wr.seq = 0;
+    EXPECT_NE(give(a.p, a.p.s, seal_as(a.p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes{'x'})), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+}
+
+/* ------------------------------------------------------ after the handshake */
+
+TEST(Server12After, AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.slimits.max_renegotiations = 2;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  Bytes before(64);
+  size_t tlen = 0;
+  ASSERT_EQ(gtls_conn_debug_transcript(p.s.conn, before.data(), before.size(), &tlen), GTLS_OK);
+  Bytes ch = Hello12().build12();
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_OK);
+    EXPECT_TRUE(gtls_conn_is_connected(p.s.conn));
+    Bytes out = stream_out(p.s.conn);
+    EXPECT_EQ(gtls_conn_stream_consume(p.s.conn, out.size()), GTLS_OK);
+    std::vector<Record12> recs = split_records(out);
+    ASSERT_EQ(recs.size(), 1u);
+    EXPECT_EQ(recs[0].type, GTLS_CT_ALERT);
+    Bytes pt(recs[0].body.size());
+    size_t n = 0;
+    Bytes header{GTLS_CT_ALERT, 3, 3, static_cast<unsigned char>(recs[0].body.size() >> 8),
+        static_cast<unsigned char>(recs[0].body.size())};
+    ASSERT_EQ(gtls_record12_open(&p.c.conn->sec.rd, header.data(), recs[0].body.data(),
+                  recs[0].body.size(), pt.data(), &n), GTLS_OK);
+    EXPECT_EQ(Bytes(pt.begin(), pt.begin() + n), (Bytes{1, GTLS_ALERT_NO_RENEGOTIATION}));
+  }
+  Bytes after(64);
+  ASSERT_EQ(gtls_conn_debug_transcript(p.s.conn, after.data(), after.size(), &tlen), GTLS_OK);
+  EXPECT_EQ(before, after) << "a refused hello is in no transcript";
+  EXPECT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Server12After, AnyOtherHandshakeMessageIsUnexpected) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  for (unsigned type : {0u, 4u, 11u, 15u, 16u, 20u, 24u}) {
+    SCOPED_TRACE(type);
+    Pair p(*cred);
+    p.ccfg.versions = GTLS_VERSION_TLS12;
+    p.scfg.versions = GTLS_VERSION_TLS12;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    Bytes m = SimServer::wrap(type, Bytes(type == 0 ? 0 : 12, 3));
+    EXPECT_NE(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, m)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+}
+
+TEST(Server12After, TheKeyUsageLimitClosesTheServersSide) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.slimits.max_records_per_key = 4;   /* the Finished, two of data, then close_notify */
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  size_t w = 0;
+  EXPECT_EQ(gtls_conn_write(p.s.conn, "a", 1, &w), GTLS_OK);
+  EXPECT_EQ(gtls_conn_write(p.s.conn, "b", 1, &w), GTLS_OK);
+  EXPECT_EQ(gtls_conn_write(p.s.conn, "c", 1, &w), GTLS_ERR_LIMIT);
+  p.run();
+  EXPECT_EQ(p.c.got, (Bytes{'a', 'b'}));
+  EXPECT_TRUE(gtls_conn_peer_closed(p.c.conn)) << "the last record number is close_notify's";
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

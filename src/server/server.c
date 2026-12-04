@@ -1640,6 +1640,9 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   size_t hlen = gtls_hash_len(hash);
   unsigned i;
 
+  if (c->version == 0x0303u) {
+    return GTLS_ERR_INVALID; /* a 1.2 ticket is not built: no NewSessionTicket, ever */
+  }
   if (x->ticket_count == 0 ||
       gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) == NULL) {
     return GTLS_OK;
@@ -1784,6 +1787,164 @@ static GTLS_Result on_client_finished(GTLS_Conn * c, const unsigned char * msg,
   return result;
 }
 
+/* ------------------------------------------------- TLS 1.2: the client's flight */
+
+/**
+ * ClientKeyExchange (RFC 8422 section 5.7): the client's point on the group
+ * of the ServerKeyExchange, whole and uncompressed. Then the premaster
+ * secret, the master secret over the session hash (RFC 7627 section 4), and
+ * the record keys of both directions. The read keys are used once the
+ * client's ChangeCipherSpec has come; the write keys once this server's has
+ * gone, after the client's Finished.
+ */
+static GTLS_Result on_client_key_exchange_inner(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Hash hash = hash12(c);
+  uint32_t suite = (uint32_t)c->suite12;
+  const unsigned char * point = NULL;
+  size_t point_len = 0;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_client_key_exchange(msg + 4, msg_len - 4u, &point, &point_len);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  if ((c->group == GTLS_GROUP_X25519 && point_len != 32u) ||
+      (c->group == GTLS_GROUP_SECP256R1 && (point_len != 65u || point[0] != 4u)) ||
+      (c->group == GTLS_GROUP_SECP384R1 && (point_len != 97u || point[0] != 4u))) {
+    return gtls_conn_illegal(c);
+  }
+  result = gtls_conn_shared_secret(c, c->group, point, point_len, c->sec.pms12,
+      &c->sec.pms12_len);
+  gtls_conn_wipe_kx(c);
+  if (result != GTLS_OK) {
+    return gtls_conn_illegal(c); /* not a point, or one of small order */
+  }
+  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  /* The session hash is the transcript through ClientKeyExchange. */
+  if (result == GTLS_OK) {
+    result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_tls12_master_secret(hash, c->sec.pms12, c->sec.pms12_len, c->scratch.th,
+        c->sec.master12);
+  }
+  (void)gsec_wipe(c->sec.pms12, sizeof c->sec.pms12);
+  c->sec.pms12_len = 0;
+  if (result == GTLS_OK) {
+    result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->client_random,
+        c->server_random, &c->scratch.keys12);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_record12_keys_install(&c->sec.rd, suite, &c->scratch.keys12, 1, 0);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_record12_keys_install(&c->sec.wr, suite, &c->scratch.keys12, 0,
+        c->limits.max_records_per_key);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->state = GTLS_STATE_S_WAIT_CCS12;
+  return GTLS_OK;
+}
+
+static GTLS_Result on_client_key_exchange(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Result result = on_client_key_exchange_inner(c, msg, msg_len);
+
+  /* The one place the temporaries of the handler are wiped, on every path out. */
+  (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  return result;
+}
+
+/**
+ * The client's Finished, read under its keys, then this server's: queued at
+ * the handshake epoch, behind which the stream sends ChangeCipherSpec, and
+ * sealed under the server's keys. The handshake is done; nothing resumes
+ * yet, so the master secret is not kept.
+ */
+static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Hash hash = hash12(c);
+  const unsigned char * verify = NULL;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_finished(msg + 4, msg_len - 4u, GTLS_TLS12_VERIFY_LEN, &verify);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  /* Over the transcript through ClientKeyExchange. */
+  result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  if (result == GTLS_OK) {
+    result = gtls_tls12_finished_check(hash, c->sec.master12, 1, c->scratch.th, verify,
+        GTLS_TLS12_VERIFY_LEN);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
+        ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
+  }
+  /* The server's, over the transcript through the client's Finished. */
+  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  if (result == GTLS_OK) {
+    result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,
+        c->scratch.verify);
+  }
+  (void)gsec_wipe(c->sec.master12, sizeof c->sec.master12);
+  if (result == GTLS_OK) {
+    c->scratch.fin[0] = GTLS_HS_FINISHED;
+    c->scratch.fin[1] = 0;
+    c->scratch.fin[2] = 0;
+    c->scratch.fin[3] = GTLS_TLS12_VERIFY_LEN;
+    memcpy(c->scratch.fin + 4, c->scratch.verify, GTLS_TLS12_VERIFY_LEN);
+    result = gtls_transcript_update(&c->sec.transcript, c->scratch.fin,
+        4u + GTLS_TLS12_VERIFY_LEN);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_conn_queue(c, GTLS_EPOCH_HANDSHAKE, c->scratch.fin, 4u + GTLS_TLS12_VERIFY_LEN);
+    if (result != GTLS_OK) {
+      return result; /* gtls_conn_queue() has already failed the connection */
+    }
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->state = GTLS_STATE_CONNECTED;
+  return GTLS_OK;
+}
+
+static GTLS_Result on_client_finished12(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Result result = on_client_finished12_inner(c, msg, msg_len);
+
+  /* The one place the temporaries of the handler are wiped, on every path out. */
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
+  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+  return result;
+}
+
+/**
+ * A handshake message on a connected 1.2 connection. A ClientHello asks to
+ * renegotiate, which this server never does: it is answered with a warning
+ * no_renegotiation (RFC 5746 section 4.2, RFC 5246 section 7.4.1.2) and
+ * discarded unread, so many times and no more, since each costs its sender
+ * nothing. Anything else is unexpected.
+ */
+static GTLS_Result on_post_handshake12(GTLS_Conn * c, unsigned type) {
+  if (type != GTLS_HS_CLIENT_HELLO) {
+    return gtls_conn_unexpected(c);
+  }
+  if (++c->renegotiations > c->limits.max_renegotiations) {
+    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  return gtls_stream_refuse_renegotiation(c);
+}
+
 GTLS_Result gtls_server_on_message(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   unsigned type = msg[0];
@@ -1810,8 +1971,18 @@ GTLS_Result gtls_server_on_message(GTLS_Conn * c, const unsigned char * msg,
         /* No CertificateRequest was sent, so no Certificate may come. */
         return gtls_conn_unexpected(c);
       }
-      /* The client's flight is not built yet. */
-      return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+      return on_client_key_exchange(c, msg, msg_len);
+    case GTLS_STATE_S_WAIT_FIN12:
+      if (type != GTLS_HS_FINISHED) {
+        return gtls_conn_unexpected(c);
+      }
+      return on_client_finished12(c, msg, msg_len);
+    case GTLS_STATE_CONNECTED:
+      /* Only a 1.2 connection comes here connected; 1.3's are read in client.c. */
+      return on_post_handshake12(c, type);
+    case GTLS_STATE_S_WAIT_CCS12:
+      /* The client's ChangeCipherSpec comes next, not a message. */
+      return gtls_conn_unexpected(c);
     default:
       break;
   }
@@ -1847,7 +2018,8 @@ GTLS_Result gtls_conn_identity(const GTLS_Conn * c, size_t * index) {
     return GTLS_ERR_INVALID;
   }
   if (c->state != GTLS_STATE_S_WAIT_FIN && c->state != GTLS_STATE_S_WAIT_EOED &&
-      c->state != GTLS_STATE_S_WAIT_CKE && c->state != GTLS_STATE_CONNECTED) {
+      c->state != GTLS_STATE_S_WAIT_CKE && c->state != GTLS_STATE_S_WAIT_CCS12 &&
+      c->state != GTLS_STATE_S_WAIT_FIN12 && c->state != GTLS_STATE_CONNECTED) {
     return GTLS_ERR_INVALID; /* not chosen yet */
   }
   *index = c->identity_index;

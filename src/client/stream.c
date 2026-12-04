@@ -400,12 +400,15 @@ static GTLS_Result on_ccs(GTLS_Conn * c, const unsigned char * body, size_t n) {
  * nowhere else; one any earlier (CVE-2014-0224) or a second one is refused.
  */
 static GTLS_Result on_ccs12(GTLS_Conn * c, const unsigned char * body, size_t n) {
-  if (c->state != GTLS_STATE_WAIT_CCS12 || c->in.len != 0 || n != 1u || body[0] != 1u) {
+  const int client = c->role == GTLS_ROLE_CLIENT;
+
+  if (c->state != (client ? GTLS_STATE_WAIT_CCS12 : GTLS_STATE_S_WAIT_CCS12) ||
+      c->in.len != 0 || n != 1u || body[0] != 1u) {
     return gtls_conn_unexpected(c);
   }
   c->ccs_seen++;
   c->rd_epoch = GTLS_EPOCH_HANDSHAKE;
-  c->state = GTLS_STATE_WAIT_FIN12;
+  c->state = client ? GTLS_STATE_WAIT_FIN12 : GTLS_STATE_S_WAIT_FIN12;
   return GTLS_OK;
 }
 
@@ -414,7 +417,8 @@ static GTLS_Result on_ccs12(GTLS_Conn * c, const unsigned char * body, size_t n)
  * after: the certificate complaints and user_canceled (RFC 5246 section
  * 7.2.2) and unrecognized_name (RFC 6066 section 3). Every type those RFCs
  * call always fatal, every type they do not name, and no_renegotiation (this
- * client never asks, so it can only be an answer to nothing) are not.
+ * library never asks to renegotiate, as client or server, so it can only be
+ * an answer to nothing) are not.
  */
 static int tls12_warning_ignorable(unsigned type) {
   switch (type) {
@@ -440,14 +444,15 @@ static GTLS_Result ignore_warning(GTLS_Conn * c) {
 }
 
 /**
- * 1 when alert levels mean something: under TLS 1.2, and on a client that
- * offered 1.2 before the server has chosen (a server warns while it reads
- * the ClientHello, ahead of its ServerHello). A retry means 1.3.
+ * 1 when alert levels mean something: under TLS 1.2, at either end, and on a
+ * client that offered 1.2 before the server has chosen (a server warns while
+ * it reads the ClientHello, ahead of its ServerHello). A retry means 1.3. A
+ * server has chosen before its peer has anything to warn about.
  */
 static int tls12_alert_levels(const GTLS_Conn * c) {
-  return c->role == GTLS_ROLE_CLIENT &&
-      (c->version == 0x0303u ||
-          (c->version == 0u && !c->retried && (c->context->versions & GTLS_VERSION_TLS12) != 0));
+  return c->version == 0x0303u ||
+      (c->role == GTLS_ROLE_CLIENT && c->version == 0u && !c->retried &&
+          (c->context->versions & GTLS_VERSION_TLS12) != 0);
 }
 
 static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
@@ -483,7 +488,7 @@ static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
   }
   /* Every other alert is fatal, whatever its level says (section 6). Under
    * 1.2 that includes an always-fatal type sent as a warning, and a warning
-   * no_renegotiation: this client never asks. */
+   * no_renegotiation: this end never asks. */
   c->peer_alert = body[1];
   return gtls_conn_fail(c, GTLS_ERR_ALERT, GTLS_ALERT_NONE);
 }

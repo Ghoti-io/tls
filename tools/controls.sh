@@ -341,7 +341,7 @@ early-resend-overrun	src/client/stream.c	c->early_sent.len < cap ? c->early_sent
 early-read-wipe	src/client/stream.c	    (void)gsec_wipe(c->early_in.data + keep, take);\n	    (void)keep;\n	testEarly	EarlyRead.*
 early-resend-wipe	src/client/stream.c	    (void)gsec_wipe(c->early_sent.data + keep, take); /* the stale copy the move left */\n	    (void)keep;\n	testEarly	EarlyRead.*
 early-write-zero	src/client/stream.c	  if (len == 0) {\n    return GTLS_OK;\n  }\n  /* The ClientHello goes first, and the dummy record after it. */	  /* The ClientHello goes first, and the dummy record after it. */	testEarly	Early.*
-early-eoed-in-handshake	src/server/server.c	      if (type != GTLS_HS_FINISHED) {	      if (type != GTLS_HS_FINISHED \&\& type != GTLS_HS_END_OF_EARLY_DATA) {	testEarly	EarlyEnd.*
+early-eoed-in-handshake	src/server/server.c	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED) {	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED \&\& type != GTLS_HS_END_OF_EARLY_DATA) {	testEarly	EarlyEnd.*
 early-feed-ends-epoch	src/client/client.c	if (len > 0 \&\& (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) \|\|	if (len > 0 \&\& (0 \|\|	testEarly	EarlyEnd.EndOfEarlyDataAndFinishedInOneEarlyRecord*
 early-reject-wr	src/client/client.c	    (void)gsec_wipe(\&c->sec.wr, sizeof c->sec.wr);\n    (void)gsec_wipe(c->sec.wr_secret	    (void)gsec_wipe(c->sec.wr_secret	testEarly	EarlyClient.*
 early-reject-wr-secret	src/client/client.c	    (void)gsec_wipe(c->sec.wr_secret, sizeof c->sec.wr_secret);\n    c->wr_epoch = GTLS_EPOCH_INITIAL;	    c->wr_epoch = GTLS_EPOCH_INITIAL;	testEarly	EarlyClient.*
@@ -530,7 +530,7 @@ tls12-hello-request-counted	src/client/client.c	return count_hello_request(c);	r
 tls12-sig-algs-cert	src/client/client.c	    if (result == GTLS_OK \&\& c->context->sig_alg_cert_count != 0) {	    if (0) {	testClient12	SigAlgsCert.ThePathMustMapToAListedSchemeUnderEitherVersion
 tls12-sig-algs-cert-curve-p384	src/client/verify.c	if ((issuer_key == GCERT_X509_P384 \|\| issuer_key == 0) \&\& cert->sig_hash == GSEC_RSA_SHA384) {	if (cert->sig_hash == GSEC_RSA_SHA384) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
 tls12-sig-algs-cert-curve-p256	src/client/verify.c	if ((issuer_key == GCERT_X509_P256 \|\| issuer_key == 0) \&\& cert->sig_hash == GSEC_RSA_SHA256) {	if (cert->sig_hash == GSEC_RSA_SHA256) {	testClient12	SigAlgsCert.AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls12One
-tls12-ccs-state	src/client/stream.c	if (c->state != GTLS_STATE_WAIT_CCS12 \|\| c->in.len != 0 \|\| n != 1u \|\| body[0] != 1u) {	if (n != 1u \|\| body[0] != 1u) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/Ccs*
+tls12-ccs-state	src/client/stream.c	if (c->state != (client ? GTLS_STATE_WAIT_CCS12 : GTLS_STATE_S_WAIT_CCS12) \|\|\n      c->in.len != 0 \|\| n != 1u \|\| body[0] != 1u) {	if (n != 1u \|\| body[0] != 1u) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/Ccs*
 tls12-record-version	src/client/stream.c	if (h[1] != 3u \|\| (c->version == 0x0303u \&\& h[2] != 3u)) {	if (h[1] != 3u) {	testClient12	Records12.AfterTheServerHelloEveryRecordSaysTls12
 tls12-ccs-sent	src/client/stream.c	result = put_plain(c, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, \&one, 1);\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	result = GTLS_OK; (void)one;\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	testClient12	Records12.TheClientsFlightIsPlainKeyExchangeThenChangeCipherSpecThenSealedFinished
 tls12-user-canceled-level	src/client/stream.c	body[1] == GTLS_ALERT_USER_CANCELED \&\& c->version != 0x0303u) {	body[1] == GTLS_ALERT_USER_CANCELED) {	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
@@ -538,8 +538,8 @@ tls12-warning-level	src/client/stream.c	if (tls12_alert_levels(c) \&\& body[0] =
 tls12-warning-types	src/client/stream.c	tls12_warning_ignorable(body[1])) {	(tls12_warning_ignorable(body[1]) \|\| 1)) {	testClient12	Records12.A*
 tls12-warning-unrecognized-name	src/client/stream.c	case 112u: /* unrecognized_name */	/* planted */	testClient12	Records12.A*
 tls12-warning-certificate	src/client/stream.c	case 45u: /* certificate_expired */	/* planted */	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
-tls12-warning-before-hello	src/client/stream.c	(c->version == 0u \&\& !c->retried \&\& (c->context->versions \& GTLS_VERSION_TLS12) != 0));	0);	testClient12	Records12.AWarning*
-tls12-warning-not-after-retry	src/client/stream.c	(c->version == 0u \&\& !c->retried \&\&	(c->version == 0u \&\&	testClient12	Records12.AWarning*
+tls12-warning-before-hello	src/client/stream.c	(c->role == GTLS_ROLE_CLIENT \&\& c->version == 0u \&\& !c->retried \&\&\n          (c->context->versions \& GTLS_VERSION_TLS12) != 0);	0;	testClient12	Records12.AWarning*
+tls12-warning-not-after-retry	src/client/stream.c	c->version == 0u \&\& !c->retried \&\&	c->version == 0u \&\&	testClient12	Records12.AWarning*
 tls12-warning-cap	src/client/stream.c	if (++c->warnings > c->limits.max_warning_alerts) {	if (0) {	testClient12	Records12.A*
 tls12-record-size-cap	src/client/stream.c	    if (len > cap) {	    if (0 \&\& len > cap) {	testClient12	Records12.ARecordPastItsSizeIsAnOverflowFromItsHeader
 tls12-record-size-cap-plain	src/client/stream.c	size_t cap = c->rd_epoch == GTLS_EPOCH_INITIAL ? GTLS_RECORD_PLAIN_MAX	size_t cap = c->rd_epoch == GTLS_EPOCH_INITIAL ? GTLS_RECORD_CIPHERTEXT_MAX	testClient12	Records12.ARecordPastItsSizeIsAnOverflowFromItsHeader

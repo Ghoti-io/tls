@@ -1901,6 +1901,8 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
     case GTLS_STATE_S_WAIT_CKE:
+    case GTLS_STATE_S_WAIT_CCS12:
+    case GTLS_STATE_S_WAIT_FIN12:
     case GTLS_STATE_COUNT:
       break;
   }
@@ -1915,6 +1917,7 @@ GTLS_Epoch gtls_conn_expected_epoch(GTLS_State state) {
     case GTLS_STATE_WAIT_FIN:
     case GTLS_STATE_S_WAIT_FIN:
     case GTLS_STATE_WAIT_FIN12:   /* TLS 1.2: the handshake's end, under the new keys */
+    case GTLS_STATE_S_WAIT_FIN12:
       return GTLS_EPOCH_HANDSHAKE;
     case GTLS_STATE_S_WAIT_EOED:
       return GTLS_EPOCH_EARLY;
@@ -2006,7 +2009,7 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
      * after the ChangeCipherSpec. */
     if (len > 0 && (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) ||
         (before == GTLS_STATE_WAIT_SH && c->version != 0x0303u) || before == GTLS_STATE_WAIT_SH2 ||
-        c->state == GTLS_STATE_WAIT_CCS12 ||
+        c->state == GTLS_STATE_WAIT_CCS12 || c->state == GTLS_STATE_S_WAIT_CCS12 ||
         before == GTLS_STATE_S_WAIT_CH || before == GTLS_STATE_S_WAIT_CH2 ||
         (was_key_update && c->mode == GTLS_MODE_STREAM))) {
       return gtls_conn_unexpected(c);
@@ -2141,6 +2144,8 @@ static int negotiated(const GTLS_Conn * c) {
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
     case GTLS_STATE_S_WAIT_CKE:
+    case GTLS_STATE_S_WAIT_CCS12:
+    case GTLS_STATE_S_WAIT_FIN12:
       return 1;
     default:
       return 0;
