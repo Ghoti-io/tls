@@ -27,6 +27,15 @@ each direction, and a set of cases that must be refused (an old version, no
 common scheme, a name that does not match, no ALPN overlap). A refusal is
 counted in the denominator with the reason it was given.
 
+TLS 1.2 is in the population for this library's client, against
+`s_server -tls1_2`: each of the six suites, each group, each signature scheme
+on the key kind it needs, a client with both versions enabled meeting a
+server with 1.2 alone, ALPN and the server_name acknowledgement; and the
+refusals: a server without extended master secret (-no_ems), a server with
+TLS 1.1 at most, a server that renegotiates, no common scheme or suite, a
+name that does not match and an unknown anchor. A client with TLS 1.3 alone
+still refuses a 1.2 server (refuse-tls12-only).
+
 Resumption is in the population in both roles. This library's server issues
 tickets and a first `s_client` saves its session (-sess_out); a second connection
 offers it (-sess_in) and must reuse it. This library's client keeps the tickets
@@ -70,8 +79,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 118   # cases a full run must have run
-PASS_FLOOR = 109         # and how many of them must have interoperated
+POPULATION_FLOOR = 160   # cases a full run must have run
+PASS_FLOOR = 143         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -99,6 +108,27 @@ SCHEMES = {  # ours -> (OpenSSL name, key kind)
     "p384": ("ecdsa_secp384r1_sha384", "p384"),
     "ed25519": ("ed25519", "ed"),
 }
+# TLS 1.2, this library's client against `s_server -tls1_2`.
+SUITES12 = {  # ours -> (OpenSSL name, wire code, the key kind it needs)
+    "ecdsa-aes128": ("ECDHE-ECDSA-AES128-GCM-SHA256", "c02b", "p256"),
+    "ecdsa-aes256": ("ECDHE-ECDSA-AES256-GCM-SHA384", "c02c", "p256"),
+    "ecdsa-chacha": ("ECDHE-ECDSA-CHACHA20-POLY1305", "cca9", "p256"),
+    "rsa-aes128": ("ECDHE-RSA-AES128-GCM-SHA256", "c02f", "rsa"),
+    "rsa-aes256": ("ECDHE-RSA-AES256-GCM-SHA384", "c030", "rsa"),
+    "rsa-chacha": ("ECDHE-RSA-CHACHA20-POLY1305", "cca8", "rsa"),
+}
+SCHEMES12 = {  # ours -> (OpenSSL name, key kind); under 1.2 an ECDSA code names the hash only
+    "pkcs256": ("rsa_pkcs1_sha256", "rsa"),
+    "pkcs384": ("rsa_pkcs1_sha384", "rsa"),
+    "pkcs512": ("rsa_pkcs1_sha512", "rsa"),
+    "pss256": ("rsa_pss_rsae_sha256", "rsa"),
+    "pss384": ("rsa_pss_rsae_sha384", "rsa"),
+    "pss512": ("rsa_pss_rsae_sha512", "rsa"),
+    "p256": ("ECDSA+SHA256", "p256"),
+    "p384": ("ECDSA+SHA384", "p384"),
+    "ecdsa512": ("ECDSA+SHA512", "p256"),
+    "ed25519": ("ed25519", "ed"),
+}
 
 
 class Case:
@@ -111,7 +141,8 @@ class Case:
                  theirs_has=(), identities=None, resume=None, theirs_lacks=(), psk_count=1,
                  resumption=None, expect_resumed=True, advance=0, second_alpn=None, second_name=None,
                  rekey=False, new_server=False, rename=False, unplanted=None,
-                 early=None, replay=False, hits=None):
+                 early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
+                 expect_sni=None):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
@@ -175,6 +206,13 @@ class Case:
         self.early = early
         self.replay = replay
         self.hits = hits                # the session cache hits OpenSSL's s_server must count, when not the default
+        # The versions this library's client enables ("12", "13,12"; None for its default, 1.3 alone),
+        # the TLS 1.2 suite it offers alone, what is typed into s_server once the handshake is done
+        # (each a line, after a pause), and whether the server must have acknowledged the name.
+        self.versions = versions
+        self.suite12 = suite12
+        self.theirs_input = list(theirs_input)
+        self.expect_sni = expect_sni
 
 
 def population():
@@ -221,6 +259,7 @@ def population():
             cases.append(Case(role, "refuse-tls12-only", tls12=True, expect="refuse", our_alert=70))
             cases.append(Case(role, "refuse-no-common-scheme", theirs_sigalgs="rsa_pss_rsae_sha256",
                               ours_sigalgs="ed25519", kind="ed", expect="refuse", our_alert=40))
+    cases += population12()
     cases.append(Case("client", "refuse-wrong-name", server_name="other.example.com", expect="refuse",
                       our_alert=42))
     cases.append(Case("client", "refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48))
@@ -326,6 +365,58 @@ def population():
     return cases
 
 
+def population12():
+    """This library's client with TLS 1.2 enabled, against `s_server -tls1_2`."""
+    cases = []
+
+    def c12(name, **kw):
+        kw.setdefault("versions", "12")
+        kw.setdefault("tls12", True)   # s_server -tls1_2
+        cases.append(Case("client", "tls12-" + name, **kw))
+    for kind in KINDS:
+        c12("default-%s" % kind, kind=kind)
+        # Both versions enabled, a server that has only 1.2: the case refuse-tls12-only refuses
+        # for a client with 1.3 alone, and this one completes in 1.2.
+        c12("dual-%s" % kind, kind=kind, versions="13,12")
+    for s, (_, _, kind) in SUITES12.items():
+        c12("suite-%s" % s, kind=kind, suite12=s)
+    for g in GROUPS:
+        c12("group-%s" % g, group=g)
+    for s, (ossl, kind) in SCHEMES12.items():
+        c12("scheme-%s" % s, kind=kind, scheme=s, theirs_sigalgs=ossl)
+    # Under 1.2 the ECDSA code is the hash alone, so a P-384 key signs with ecdsa_secp256r1_sha256.
+    c12("scheme-p256-on-p384-key", kind="p384", scheme="p256", theirs_sigalgs="ECDSA+SHA256")
+    c12("alpn-h2", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2")
+    c12("alpn-server-order", alpn_ours=["http/1.1", "h2"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2")
+    c12("alpn-silent-server", alpn_ours=["h2"], expect_alpn="")
+    c12("everything-rsa-chacha-p384", kind="rsa", suite12="rsa-chacha", group="p384", scheme="pss384",
+        theirs_sigalgs="rsa_pss_rsae_sha384", alpn_ours=["h2"], alpn_theirs=["h2"], expect_alpn="h2")
+    # The name: s_server acknowledges it only when it has a second identity to choose by it.
+    c12("sni-silent", kind="rsa", expect_sni=0)
+    c12("sni-acknowledged", kind="rsa", expect_sni=1,
+        theirs_extra=["-servername", KINDS["rsa"], "-cert2", "/pki/rsa-leaf.pem", "-key2", "/pki/rsa-key.pem"])
+    # The refusals, each with the alert this side sent or was sent.
+    c12("refuse-no-ems", theirs_extra=["-no_ems"], expect="refuse", our_alert=40)
+    # A server with TLS 1.1 at most. It refuses first, so no 1.1 ServerHello reaches the client (its
+    # refusal of one is in the unit tests): a 1.2-only hello offers no suite 1.1 can use, and a hello
+    # that also offers 1.3 lists no version the server has.
+    c12("refuse-tls11-server", tls12=False, theirs_extra=["-tls1_1", "-cipher", "DEFAULT@SECLEVEL=0"],
+        expect="refuse", peer_alert=40, theirs_has=["no shared cipher"])
+    c12("refuse-tls11-server-dual", versions="13,12", tls12=False,
+        theirs_extra=["-tls1_1", "-cipher", "DEFAULT@SECLEVEL=0"], expect="refuse", peer_alert=70,
+        theirs_has=["unsupported protocol"])
+    # A server that renegotiates ("r" typed into s_server sends a HelloRequest): the client answers with
+    # a warning no_renegotiation (RFC 5246 section 7.2.2), which OpenSSL reports, and OpenSSL then ends
+    # the connection with handshake_failure, which RFC 5246 section 7.4.1.1 leaves to the server.
+    c12("refuse-renegotiation", theirs_input=["r", "olleh"], expect="refuse", our_alert=0, peer_alert=40,
+        theirs_has=["no renegotiation"])
+    c12("refuse-no-common-scheme", kind="rsa", scheme="ed25519", expect="refuse", peer_alert=40)
+    c12("refuse-no-common-suite", kind="rsa", suite12="ecdsa-aes128", expect="refuse", peer_alert=40)
+    c12("refuse-wrong-name", server_name="other.example.com", expect="refuse", our_alert=42)
+    c12("refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48)
+    return cases
+
+
 # ----------------------------------------------------------------------------- environment
 
 def engine_ok():
@@ -421,6 +512,10 @@ def echo_args(case, echo_role, port):
         a += ["--alpn", p]
     if case.compat:
         a += ["--compat"]
+    if case.versions:
+        a += ["--versions", case.versions]
+    if case.suite12:
+        a += ["--suites12", case.suite12]
     return a
 
 
@@ -439,7 +534,8 @@ def parse_ours(text, which=0):
     """The result line of the connection `which` (0 the first, -1 the last)."""
     found = re.findall(r"ok suite=([0-9a-f]{4}) group=([0-9a-f]{4}) alpn=(\S*) retried=(\d)"
                        r"(?: resumed=(\d) sessions=(\d+) offered=(\d))?"
-                       r"(?: early=(\d) early_len=(\d+) replay=(\d+) resent=(\d+) early_hex=([0-9a-f]*))?", text)
+                       r"(?: early=(\d) early_len=(\d+) replay=(\d+) resent=(\d+) early_hex=([0-9a-f]*))?"
+                       r"(?: sni=(\d) version=([0-9a-f]{4}))?", text)
     if not found:
         return None
     m = found[which]
@@ -449,6 +545,8 @@ def parse_ours(text, which=0):
     if m[7] != "":
         out.update({"early": int(m[7]), "early_len": int(m[8]), "replay": int(m[9]), "resent": int(m[10]),
                     "early_hex": m[11]})
+    if m[12] != "":
+        out.update({"sni": int(m[12]), "version": m[13]})
     return out
 
 
@@ -480,7 +578,9 @@ def check_negotiated(case, ours, theirs_text, errors):
         want = GROUPS[case.group]
         if ours["group"] != want[1]:
             errors.append("group %s, wanted %s" % (ours["group"], want[1]))
-        if not group_matches(theirs_text, case.group):
+        # s_server's TLS 1.2 report does not name the group it chose; it was given that one alone
+        # (-groups), so a completed handshake on it is the evidence.
+        if not (case.tls12 and case.versions) and not group_matches(theirs_text, case.group):
             errors.append("OpenSSL did not report group %s" % case.group)
     if ours["retried"] != case.retried:
         errors.append("retried=%d, wanted %d" % (ours["retried"], case.retried))
@@ -495,6 +595,26 @@ def check_negotiated(case, ours, theirs_text, errors):
             said = mm.group(1)
     if said != case.expect_alpn:
         errors.append("OpenSSL says it selected ALPN %r, wanted %r" % (said, case.expect_alpn))
+    if "version" in ours:
+        want = "0303" if case.versions and case.tls12 else "0304"
+        if ours["version"] != want:
+            errors.append("version %s, wanted %s" % (ours["version"], want))
+        # s_server names the version in its -rev report; the mode early data needs prints none, and
+        # those cases are TLS 1.3 by what they resume.
+        said = re.findall(r"^Protocol version: (\S+)", theirs_text, re.M)
+        if case.role == "client" and (said or want == "0303") and \
+                said != ["TLSv1.2" if want == "0303" else "TLSv1.3"] * max(1, len(said)):
+            errors.append("OpenSSL reported version %s, wanted %s" % (said, want))
+        if want == "0303":
+            named = [n for n, (_, code, _) in SUITES12.items() if code == ours["suite"]]
+            if not named:
+                errors.append("TLS 1.2 suite %s is not one of the six" % ours["suite"])
+            elif ("Ciphersuite: %s" % SUITES12[named[0]][0]) not in theirs_text:
+                errors.append("we chose %s and OpenSSL did not report it" % SUITES12[named[0]][0])
+            if case.suite12 and ours["suite"] != SUITES12[case.suite12][1]:
+                errors.append("suite %s, wanted %s" % (ours["suite"], SUITES12[case.suite12][1]))
+    if case.expect_sni is not None and ours.get("sni") != case.expect_sni:
+        errors.append("server_name acknowledged=%s, wanted %d" % (ours.get("sni"), case.expect_sni))
     scheme = case.scheme
     if scheme and case.role == "server":
         # s_client names the scheme the server signed with, in the registry's words.
@@ -633,11 +753,18 @@ def run_case(case, echo, pems, tmp):
             srv += ["-alpn", ",".join(case.alpn_theirs)]
         if case.tls12:
             srv += ["-tls1_2"]
+        if case.suite12:
+            srv += ["-cipher", SUITES12[case.suite12][0]]
+        if case.theirs_input:
+            srv.remove("-rev")   # s_server reads what is typed only when it is not reversing lines
         srv += case.theirs_extra
-        cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE] + srv
+        typed = bool(case.theirs_input)
+        cmd = [ENGINE, "run"] + (["-i"] if typed else []) + ["--rm", "--name", name, "--network", "host", "-v",
+                                                            mount, IMAGE] + srv
         theirs_out = os.path.join(tmp, "theirs.out")
         with open(theirs_out, "w") as to:
-            proc = subprocess.Popen(cmd, stdout=to, stderr=subprocess.STDOUT)
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if typed else None, stdout=to,
+                                    stderr=subprocess.STDOUT, text=True)
         try:
             if not wait_listening(port, proc):
                 return Outcome(False, "OpenSSL s_server did not start listening")
@@ -649,7 +776,29 @@ def run_case(case, echo, pems, tmp):
             if case.key_update:
                 ours_cmd += ["--key-update"]
             ours_cmd += echo_args(case, "client", port) + case.ours_extra + ["127.0.0.1", str(port)]
-            r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+            if typed:
+                # Typed into s_server once the handshake has had time to finish, a line at a time.
+                ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for line in case.theirs_input:
+                    time.sleep(1.0)
+                    try:
+                        proc.stdin.write(line + "\n")
+                        proc.stdin.flush()
+                    except BrokenPipeError:
+                        break   # s_server has gone; what it said is in its output
+                try:
+                    out, err = ours_proc.communicate(timeout=CASE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    ours_proc.kill()
+                    out, err = ours_proc.communicate()
+                    err += "\n(our client was still waiting)"
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+                r = subprocess.CompletedProcess(ours_cmd, ours_proc.returncode, out, err)
+            else:
+                r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -971,6 +1120,9 @@ def judge(case, outcome):
             return "fail", "this side was sent alert %s, wanted %s: %s" % (got, case.peer_alert, outcome.detail[:200])
         if case.our_alert is None and case.peer_alert is None:
             return "fail", "a refusal with no alert declared for it"
+        for text in case.theirs_has:
+            if text not in outcome.theirs:
+                return "fail", "OpenSSL's output does not contain %r: %s" % (text, outcome.detail[:200])
         return "refused", "alert sent %s, received %s" % (sent, got)
     if not outcome.ok:
         return "fail", outcome.detail[:400]

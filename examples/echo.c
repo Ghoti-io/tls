@@ -45,7 +45,14 @@
  *   --alpn NAME      a protocol to offer (client) or accept (server)
  *   --suites LIST    comma-separated: aes128, aes256, chacha
  *   --groups LIST    comma-separated: x25519, p256, p384
- *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519
+ *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519,
+ *                    and with TLS 1.2 enabled pkcs256, pkcs384, pkcs512,
+ *                    ecdsa512
+ *   --suites12 LIST  the TLS 1.2 suites a client offers, comma-separated:
+ *                    ecdsa-aes128, ecdsa-aes256, ecdsa-chacha, rsa-aes128,
+ *                    rsa-aes256, rsa-chacha
+ *   --versions LIST  the protocol versions a client offers: 13, 12, or 13,12
+ *                    (default 13); TLS 1.2 is built for a client only
  *   --message TEXT   the line the client sends, default "hello"
  *   --expect TEXT    what the client expects back, default the message
  *   --key-update     the client updates its key and asks the server to
@@ -82,7 +89,8 @@
  *                    connection; if the server refuses them it sends them
  *                    again as ordinary data (client)
  *
- * On success it prints one line, `ok`, then what was negotiated, and exits 0
+ * On success it prints one line, `ok`, then what was negotiated (the version
+ * last, as its code point: 0304 or 0303), and exits 0
  * (one line for each connection, when there are several). On failure it
  * prints `failed`, the reason, and the alerts, and exits 1.
  */
@@ -168,10 +176,13 @@ typedef struct Options {
   size_t alpn_count;
   GTLS_Suite suites[3];
   size_t suite_count;
+  GTLS_Tls12Suite suites12[6];
+  size_t suite12_count;
   GTLS_Group groups[3];
   size_t group_count;
   GCERT_SigScheme sigs[9];
   size_t sig_count;
+  unsigned versions;   /* a GTLS_VERSION_* mask; 0 for the library's default */
   const char * message;
   const char * expect;
   int key_update;
@@ -294,10 +305,18 @@ static int parse_options(int argc, char ** argv, Options * o) {
       GTLS_SUITE_CHACHA20_POLY1305_SHA256};
   static const char * const group_names[] = {"x25519", "p256", "p384"};
   static const int group_values[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
-  static const char * const sig_names[] = {"pss256", "pss384", "pss512", "p256", "p384", "ed25519"};
+  static const char * const sig_names[] = {"pss256", "pss384", "pss512", "p256", "p384", "ed25519",
+      "pkcs256", "pkcs384", "pkcs512", "ecdsa512"};
   static const int sig_values[] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_RSA_PSS_SHA384,
       GCERT_SIG_RSA_PSS_SHA512, GCERT_SIG_ECDSA_P256_SHA256, GCERT_SIG_ECDSA_P384_SHA384,
-      GCERT_SIG_ED25519};
+      GCERT_SIG_ED25519, GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384,
+      GCERT_SIG_RSA_PKCS1_SHA512, GCERT_SIG_ECDSA_SHA512};
+  static const char * const suite12_names[] = {"ecdsa-aes128", "ecdsa-aes256", "ecdsa-chacha",
+      "rsa-aes128", "rsa-aes256", "rsa-chacha"};
+  static const int suite12_values[] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256, GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+      GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256};
   int i;
   int positional = 0;
 
@@ -422,10 +441,31 @@ static int parse_options(int argc, char ** argv, Options * o) {
       for (size_t k = 0; k < o->group_count; k++) {
         o->groups[k] = (GTLS_Group)tmp[k];
       }
+    } else if (word_is(a, "--suites12")) {
+      int tmp[6];
+
+      if (parse_list(v, suite12_names, suite12_values, 6, tmp, &o->suite12_count, 6) != 0) {
+        return -1;
+      }
+      for (size_t k = 0; k < o->suite12_count; k++) {
+        o->suites12[k] = (GTLS_Tls12Suite)tmp[k];
+      }
+    } else if (word_is(a, "--versions")) {
+      static const char * const version_names[] = {"13", "12"};
+      static const int version_values[] = {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12};
+      int tmp[2];
+      size_t count = 0;
+
+      if (parse_list(v, version_names, version_values, 2, tmp, &count, 2) != 0) {
+        return -1;
+      }
+      for (size_t k = 0; k < count; k++) {
+        o->versions |= (unsigned)tmp[k];
+      }
     } else if (word_is(a, "--sigalgs")) {
       int tmp[9];
 
-      if (parse_list(v, sig_names, sig_values, 6, tmp, &o->sig_count, 9) != 0) {
+      if (parse_list(v, sig_names, sig_values, 10, tmp, &o->sig_count, 9) != 0) {
         return -1;
       }
       for (size_t k = 0; k < o->sig_count; k++) {
@@ -651,6 +691,11 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
   config.sig_algs = o->sig_count != 0 ? o->sigs : NULL;
   config.sig_alg_count = o->sig_count;
   config.middlebox_compat = o->compat;
+  if (o->versions != 0) {
+    config.versions = o->versions;
+  }
+  config.tls12_suites = o->suite12_count != 0 ? o->suites12 : NULL;
+  config.tls12_suite_count = o->suite12_count;
   config.max_early_data = o->early;
   if (o->server && o->early != 0) {
     g_replay.mode = o->replay;
@@ -924,7 +969,12 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
     for (at = 0; at < early_len; at++) {
       say_out("%02x", early_got[at]);
     }
-    say_out("\n");
+    {
+      int sni = 0;
+
+      (void)gtls_conn_server_name_acknowledged(conn, &sni);
+      say_out(" sni=%d version=%04x\n", sni, (unsigned)gtls_conn_version(conn));
+    }
     fflush(stdout);
   }
   status = 0;
