@@ -887,8 +887,8 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
      * not offered (session_ticket is not, before resumption exists). */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
-  /* RFC 7627 section 5.3: a client that requires the extension aborts a
-   * full handshake without it. */
+  /* RFC 7627 section 5.2: a client that requires the extension aborts a
+   * full handshake without it, with a fatal handshake_failure. */
   if ((sh->flags & GTLS_SH_FLAG_EMS) == 0) {
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
   }

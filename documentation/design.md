@@ -857,10 +857,14 @@ the server gives is kept for resumption, which is not built.
 
 **Where these choices are not the RFC's words.** An extension that appears
 twice in a ServerHello is `illegal_parameter` under 1.2, as under 1.3: it is
-the parser's rule for both. A missing `extended_master_secret` or
-`renegotiation_info` is `GTLS_ERR_UNSUPPORTED` with `handshake_failure` (the
-server lacks something this client requires), and a non-empty
-`extended_master_secret` is a `decode_error`.
+the parser's rule for both. A missing `renegotiation_info` is
+`GTLS_ERR_UNSUPPORTED` with `handshake_failure` (RFC 5746 section 3.4 leaves
+ending the handshake to the client and names no alert; the server lacks
+something this client requires), and a non-empty `extended_master_secret` is
+a `decode_error` (RFC 7627 section 5.1 says it is empty and names no alert).
+A missing `extended_master_secret` is the RFC's own words: RFC 7627 section
+5.2 says to abort the handshake, which it defines as a fatal
+`handshake_failure`; it is `GTLS_ERR_UNSUPPORTED`.
 
 **The scripted server.** `tests/sim.h` has a TLS 1.2 server built from this
 library's own key schedule, record functions and `certificate`'s signing, with
