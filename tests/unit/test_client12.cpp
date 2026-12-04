@@ -559,6 +559,126 @@ TEST(Records12, AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit) 
   EXPECT_TRUE(t.c.take().empty()) << "closed once";
 }
 
+/* The output's room, shrunk by hand to @p room bytes past what it holds, as
+ * a caller who never drains it would leave it. */
+static void squeeze_output(GTLS_Conn * c, size_t room) { c->wire.max = c->wire.len + room; }
+
+TEST(Records12, ANoRenegotiationTheOutputHasNoRoomForWaitsForTheNextFlush) {
+  Run12 t("ed");
+  ASSERT_EQ(t.go(), GTLS_OK);
+  size_t w = 0;
+  Bytes one(10, 'a');
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  size_t keep = t.c.conn->wire.max;
+  squeeze_output(t.c.conn, 10);  /* an alert record is 31 bytes */
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, Bytes{GTLS_HS_HELLO_REQUEST, 0, 0, 0})), GTLS_OK)
+      << "a full output is not an internal error";
+  EXPECT_TRUE(gtls_conn_is_connected(t.c.conn));
+  std::vector<Record12> recs;
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 1u) << "the data alone: the warning did not fit";
+  EXPECT_EQ(recs[0].type, GTLS_CT_APPLICATION_DATA);
+  t.c.conn->wire.max = keep;
+  recs.clear();
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 1u) << "the next flush sends it";
+  EXPECT_EQ(recs[0].type, GTLS_CT_ALERT);
+  EXPECT_EQ(recs[0].body, (Bytes{1, GTLS_ALERT_NO_RENEGOTIATION}));
+  EXPECT_TRUE(t.c.take().empty()) << "once";
+}
+
+TEST(Records12, NoNoRenegotiationTakesTheKeysLastRecordNumber) {
+  /* The Finished is record 0 and two writes are 1 and 2: 3 is the last a
+   * key of 4 may use, and it is close_notify's. */
+  Run12 t("ed");
+  t.c.limits.max_records_per_key = 4;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  size_t w = 0;
+  Bytes one(10, 'a');
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, Bytes{GTLS_HS_HELLO_REQUEST, 0, 0, 0})), GTLS_OK);
+  std::vector<Record12> recs;
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 2u) << "the two records of data, and no warning";
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_ERR_LIMIT);
+  recs.clear();
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs)) << "close_notify under the last number";
+  ASSERT_EQ(recs.size(), 1u);
+  EXPECT_EQ(recs[0].body, (Bytes{1, 0}));
+}
+
+TEST(Records12, ACloseNotifyTheOutputHasNoRoomForGoesOnTheNextWriteEvenOfNothing) {
+  Run12 t("ed");
+  t.c.limits.max_records_per_key = 4;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  size_t w = 0;
+  Bytes one(10, 'a');
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  size_t keep = t.c.conn->wire.max;
+  squeeze_output(t.c.conn, 10);
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK) << "the close did not fit";
+  EXPECT_EQ(w, 0u);
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), 0, &w), GTLS_OK) << "nor does it now";
+  std::vector<Record12> recs;
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 2u) << "the data, and no close yet";
+  t.c.conn->wire.max = keep;
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), 0, &w), GTLS_ERR_LIMIT)
+      << "a write of nothing sends the close that waited";
+  EXPECT_EQ(w, 0u);
+  recs.clear();
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 1u);
+  EXPECT_EQ(recs[0].body, (Bytes{1, 0}));
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_ERR_CLOSED);
+}
+
+TEST(Records12, AWriteOfNothingAtTheKeysLastNumberSendsTheClose) {
+  Run12 t("ed");
+  t.c.limits.max_records_per_key = 3;  /* the Finished, one record of data, the close */
+  ASSERT_EQ(t.go(), GTLS_OK);
+  size_t w = 0;
+  Bytes one(10, 'a');
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, one.size());
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), 0, &w), GTLS_ERR_LIMIT);
+  std::vector<Record12> recs;
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 2u);
+  EXPECT_EQ(recs[1].body, (Bytes{1, 0}));
+}
+
+TEST(Records12, AKeyWithNoNumberLeftIsALimitAndAClosedEndNeverOkForEver) {
+  /* Nothing in the library spends the last number on anything but
+   * close_notify, so a key with none left is reached here by hand. */
+  {
+    Run12 t("ed");
+    ASSERT_EQ(t.go(), GTLS_OK);
+    size_t w = 0;
+    Bytes one(10, 'a');
+    ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+    t.c.conn->sec.wr.seq = t.c.conn->sec.wr.limit;
+    EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_ERR_LIMIT)
+        << "not a full output, with output waiting";
+    EXPECT_EQ(w, 0u);
+    EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_ERR_CLOSED);
+    EXPECT_EQ(gtls_conn_failure(t.c.conn), GTLS_OK) << "the connection has not failed";
+    EXPECT_EQ(gtls_conn_close(t.c.conn), GTLS_OK);
+  }
+  {
+    Run12 t("ed");
+    ASSERT_EQ(t.go(), GTLS_OK);
+    t.c.conn->sec.wr.seq = t.c.conn->sec.wr.limit;
+    EXPECT_EQ(gtls_conn_close(t.c.conn), GTLS_ERR_LIMIT) << "the close cannot be said";
+    EXPECT_TRUE(t.c.take().empty());
+    EXPECT_EQ(gtls_conn_close(t.c.conn), GTLS_OK) << "and the end is closed, not failing for ever";
+    size_t w = 0;
+    EXPECT_EQ(gtls_conn_write(t.c.conn, "x", 1, &w), GTLS_ERR_CLOSED);
+  }
+}
+
 TEST(Records12, AFailureAfterTheChangeCipherSpecSendsItsAlertUnderTheKeys) {
   Run12 t("ed");
   t.o.bad_finished = true;

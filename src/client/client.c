@@ -1699,14 +1699,7 @@ static GTLS_Result on_post_handshake12(GTLS_Conn * c, unsigned type,
   if (result != GTLS_OK) {
     return result;
   }
-  if (c->local_closed) {
-    return GTLS_OK; /* nothing more is sent after close_notify */
-  }
-  result = gtls_stream_send_alert(c, 1u, GTLS_ALERT_NO_RENEGOTIATION);
-  if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
-  }
-  return GTLS_OK;
+  return gtls_stream_refuse_renegotiation(c);
 }
 
 /** A message in one of the 1.2 states. */

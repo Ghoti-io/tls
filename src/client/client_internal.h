@@ -305,7 +305,7 @@ struct GTLS_Conn {
   unsigned key_updates;             /* KeyUpdates received, in all */
   unsigned ku_run;                  /* ... since application data with content last arrived */
   unsigned empty_run;               /* empty application-data records since one with content */
-  unsigned warnings;                /* user_canceled alerts received, in all */
+  unsigned warnings;                /* warning alerts ignored, in all */
   unsigned ku_queued;               /* KeyUpdate messages queued, not yet sealed */
 
   /* Resumption. */
@@ -322,7 +322,8 @@ struct GTLS_Conn {
   size_t sid12_len;
   unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
   size_t kx12_pub_len;
-  unsigned renegotiations;          /* HelloRequests received after the handshake */
+  unsigned renegotiations;          /* HelloRequests received, during the handshake and after it */
+  unsigned noreneg_owed;            /* warnings no_renegotiation owed, waiting for room in the output */
 
   /* Early data. */
   GTLS_EarlyStatus early_status;    /* none; client: offered, not yet answered; accepted; rejected */
@@ -401,6 +402,12 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c);
 GTLS_Result gtls_stream_pin_early(GTLS_Conn * c);
 /** Seal and queue @p alert under the keys in use; for failure, best effort. */
 GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned description);
+/**
+ * TLS 1.2: answer a HelloRequest after the handshake with a warning
+ * no_renegotiation, now or, when the output is full, at the next flush; and
+ * never under the key's last record number, which is close_notify's.
+ */
+GTLS_Result gtls_stream_refuse_renegotiation(GTLS_Conn * c);
 
 /** Wipe and free the sessions a connection holds and the one it offered. */
 void gtls_conn_drop_sessions(GTLS_Conn * c);

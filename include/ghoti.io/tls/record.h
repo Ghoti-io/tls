@@ -158,10 +158,13 @@ GTLS_API GTLS_Result gtls_conn_stream_consume(GTLS_Conn * conn, size_t n);
  *   ::GTLS_ERR_CLOSED after ::gtls_conn_close; ::GTLS_ERR_FAILED;
  *   ::GTLS_ERR_LIMIT if the key's record limit is below 2, and on a TLS 1.2
  *   connection when the key has reached its limit: `close_notify` has then
- *   been queued under its last record number, nothing more can be written,
- *   and the caller makes a new connection (TLS 1.2 has no KeyUpdate; see
- *   conn.h). When the output is too full for the `close_notify`, the bytes
- *   taken so far are reported with ::GTLS_OK and the next call sends it.
+ *   been queued under its last record number, this end is closed (later
+ *   writes are ::GTLS_ERR_CLOSED), and the caller makes a new connection
+ *   (TLS 1.2 has no KeyUpdate; see conn.h). @p written then still reports
+ *   the bytes this call took before the limit was reached. When the output
+ *   is too full for the `close_notify`, the bytes taken so far are reported
+ *   with ::GTLS_OK and the next call sends it, a call with @p len 0
+ *   included.
  */
 GTLS_API GTLS_Result gtls_conn_write(GTLS_Conn * conn, const void * data,
     size_t len, size_t * written);
@@ -258,7 +261,11 @@ GTLS_API GTLS_Result gtls_conn_early_resend(GTLS_Conn * conn, void * out,
  * @brief Send close_notify: this end will write no more.
  *
  * The peer's own close_notify is still read. Writes after this are
- * ::GTLS_ERR_CLOSED. Calling it again is ::GTLS_OK.
+ * ::GTLS_ERR_CLOSED. Calling it again is ::GTLS_OK. ::GTLS_ERR_LIMIT when the
+ * output has no room for the close_notify: this end is not closed, and the
+ * caller drains the output and calls again. On a TLS 1.2 connection whose
+ * write key has no record number left, which cannot carry close_notify
+ * either, it is ::GTLS_ERR_LIMIT once with this end closed as it is.
  *
  * A client that has written early data and closes before the handshake is
  * complete says nothing: the early key carries application data only (RFC 8446

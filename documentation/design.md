@@ -823,7 +823,13 @@ Before ChangeCipherSpec an alert goes in the clear, after it under the keys.
 There is no KeyUpdate: when the next record would reach
 `max_records_per_key`, a write sends `close_notify` under the last number the
 key may use and returns `GTLS_ERR_LIMIT`, and the caller reconnects. A
-HelloRequest is answered with a warning `no_renegotiation`, up to
+`close_notify` the output has no room for goes on the next write, a write of
+nothing included; a key with no number left at all (nothing here spends the
+last one on anything else) is `GTLS_ERR_LIMIT` with this end closed, from a
+write or from `gtls_conn_close`, never a write that takes nothing for ever. A
+HelloRequest is answered with a warning `no_renegotiation` (owed until the
+next flush when the output has no room for it, never an internal error; and
+never under the key's last number, which is `close_notify`'s), up to
 `max_renegotiations` (default 4); past that the connection fails. Under 1.2
 alert levels mean something, and a server may warn and go on: a warning-level
 alert of a type RFC 5246 section 7.2.2 and RFC 6066 leave to the warning
@@ -963,8 +969,10 @@ check of the ServerKeyExchange (curve, scheme offered and fitting, the ECDSA
 leaf's curve, the signature and the randoms it covers), the CertificateRequest
 refusal, the session hash, the server's Finished, the ChangeCipherSpec's state
 and its sending, the record version, the HelloRequest rules (ignored in every
-handshake state, answered, every one counted and capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
-close, the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
+handshake state, answered, deferred at a full output and kept off the
+key's last number, every one counted and capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
+close (deferred at a full output, sent on a write of nothing, and at a key
+with no number left a limit and a closed end from a write and from a close), the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
 1.3 ECDSA scheme names, over test chains whose curve and hash disagree), and the context's rules (the message interface, a
 server, QUIC, ECDSA with SHA-512, the handshake-scheme rule, a session offer).
 A planted copy that does not compile has caught nothing, and `controls.sh` says

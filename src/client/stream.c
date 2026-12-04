@@ -184,6 +184,37 @@ GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned descr
   return seal(c, GTLS_CT_ALERT, a, 2);
 }
 
+/**
+ * TLS 1.2: the warnings no_renegotiation owed, as many as fit. One that does
+ * not fit waits for the next flush. None is sent after close_notify, or
+ * under the key's last record number, which is close_notify's: from there
+ * they are dropped, and the close that follows says more than they would.
+ */
+static GTLS_Result send_owed12(GTLS_Conn * c) {
+  GTLS_Result result;
+
+  while (c->noreneg_owed > 0) {
+    if (c->local_closed || c->sec.wr.seq + 1u >= c->sec.wr.limit) {
+      c->noreneg_owed = 0;
+      return GTLS_OK;
+    }
+    result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, GTLS_ALERT_NO_RENEGOTIATION);
+    if (result == GTLS_ERR_LIMIT && c->wire.len != 0) {
+      return GTLS_OK; /* the output is full: the next flush sends it */
+    }
+    if (result != GTLS_OK) {
+      return record_failed(c, result);
+    }
+    c->noreneg_owed--;
+  }
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_stream_refuse_renegotiation(GTLS_Conn * c) {
+  c->noreneg_owed++;
+  return send_owed12(c);
+}
+
 GTLS_Result gtls_stream_pin_early(GTLS_Conn * c) {
   if (c->wr_epoch == GTLS_EPOCH_EARLY) {
     return GTLS_OK;
@@ -337,6 +368,9 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
         return result;
       }
     }
+  }
+  if (c->version == 0x0303u && c->state == GTLS_STATE_CONNECTED) {
+    return send_owed12(c);
   }
   return GTLS_OK;
 }
@@ -974,6 +1008,34 @@ GTLS_Result gtls_conn_key_update(GTLS_Conn * c, int request_peer) {
   return queue_key_update(c, request_peer != 0 ? 1u : 0u);
 }
 
+/**
+ * TLS 1.2 has no KeyUpdate: the last number a write key may use carries
+ * close_notify, and the caller reconnects. ::GTLS_ERR_LIMIT once it has gone,
+ * this end then closed; and also for a key with no number left at all, which
+ * can say nothing more, close_notify included, and so is closed as it is.
+ * When the output has no room for the close, @p full is set and ::GTLS_OK
+ * returned: the next write, or ::gtls_conn_close, sends it.
+ */
+static GTLS_Result end_of_key12(GTLS_Conn * c, int * full) {
+  GTLS_Result result;
+
+  *full = 0;
+  if (c->sec.wr.limit <= c->sec.wr.seq) {
+    c->local_closed = 1;
+    return GTLS_ERR_LIMIT;
+  }
+  result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, 0);
+  if (result == GTLS_ERR_LIMIT && c->wire.len != 0) {
+    *full = 1;
+    return GTLS_OK;
+  }
+  if (result != GTLS_OK) {
+    return record_failed(c, result);
+  }
+  c->local_closed = 1;
+  return GTLS_ERR_LIMIT;
+}
+
 GTLS_Result gtls_conn_write(GTLS_Conn * c, const void * data, size_t len,
     size_t * written) {
   const unsigned char * p = data;
@@ -1009,21 +1071,25 @@ GTLS_Result gtls_conn_write(GTLS_Conn * c, const void * data, size_t len,
       return result;
     }
   }
+  if (c->version == 0x0303u && len == 0 && c->sec.wr.seq + 1u >= c->sec.wr.limit) {
+    /* A close the output had no room for goes on the next write, even one
+     * of nothing. */
+    int full = 0;
+
+    result = end_of_key12(c, &full);
+    return full ? GTLS_OK : result;
+  }
   while (len > 0 && c->wire.len < c->limits.max_output_bytes) {
     size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;
 
     if (c->version == 0x0303u && c->sec.wr.seq + 1u >= c->sec.wr.limit) {
-      /* TLS 1.2 has no KeyUpdate. The last number this key may use carries
-       * close_notify, and the caller reconnects. */
-      result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, 0);
-      if (result == GTLS_ERR_LIMIT && c->wire.len != 0) {
+      int full = 0;
+
+      result = end_of_key12(c, &full);
+      if (full) {
         break; /* the output is full: the close goes on the next write */
       }
-      if (result != GTLS_OK) {
-        return record_failed(c, result);
-      }
-      c->local_closed = 1;
-      return GTLS_ERR_LIMIT;
+      return result;
     }
     /* The last number this key may use is for its own replacement. */
     if (c->sec.wr.seq + 1u >= c->sec.wr.limit) {
@@ -1231,6 +1297,12 @@ GTLS_Result gtls_conn_close(GTLS_Conn * c) {
   result = gtls_stream_flush(c);
   if (result != GTLS_OK) {
     return result;
+  }
+  if (c->version == 0x0303u && c->sec.wr.seq >= c->sec.wr.limit) {
+    /* A TLS 1.2 key with no number left cannot carry close_notify either:
+     * this end is closed as it is, and says so once. */
+    c->local_closed = 1;
+    return GTLS_ERR_LIMIT;
   }
   result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, 0);
   if (result != GTLS_OK) {
