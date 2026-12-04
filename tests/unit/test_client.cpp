@@ -257,6 +257,29 @@ TEST(Conn, TheClientHelloAsTheLibraryBuildsIt) {
   EXPECT_EQ(gtls_conn_state(w.conn), GTLS_STATE_WAIT_SH);
 }
 
+/* The TLS 1.3-only ClientHello, byte for byte, as the library built it before
+ * TLS 1.2 was added beside it: the default configuration, the host
+ * example.test, a random of 0x61 bytes and an X25519 scalar of 0x62 bytes.
+ * Enabling 1.2 elsewhere must not change one byte of what a 1.3-only client
+ * sends. */
+static const char kTls13HelloPin[] =
+    "0100009903036161616161616161616161616161616161616161616161616161"
+    "6161616161610000061301130313020100006a00000011000f00000c6578616d"
+    "706c652e74657374000a00080006001d00170018000d00140012080408050806"
+    "040305030807040105010601002b0003020304003300260024001d00204a4f8c"
+    "cde198d66e99b4c014418a3223ce256c98900ae4a6811fd10f7eb84c2c";
+
+TEST(Conn, TheTls13OnlyClientHelloIsPinnedByteForByte) {
+  World w;
+  w.build();
+  ScriptedRandom rnd;
+  rnd.chunks = {Bytes(32, 0x61), Bytes(32, 0x62)};
+  gtls_conn_set_hooks(w.conn, ScriptedRandom::fn, &rnd, nullptr, nullptr);
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  EXPECT_EQ(rnd.draws, 2);
+  EXPECT_EQ(to_hex(w.out(GTLS_EPOCH_INITIAL)), std::string(kTls13HelloPin));
+}
+
 TEST(Conn, AnIpLiteralIsNeverSentAsServerName) {
   for (const char * host : {"192.0.2.7", "2001:db8::1"}) {
     World w;
