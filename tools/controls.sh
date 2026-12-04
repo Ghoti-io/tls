@@ -73,7 +73,7 @@ wipe-on-failure	src/client/client.c	(void)gsec_wipe(\&c->sec, sizeof c->sec);\n}
 epoch-rule	src/client/client.c	if (epoch != gtls_conn_expected_epoch(c->state)) {	if (0) {	testNegative
 share-group	src/client/client.c	if (sh.group != (unsigned)c->share_group) {	if (0) {	testNegative
 scalar-range	src/client/client.c	return (int)(borrow & (((acc | (0u - acc)) >> 31) & 1u));	return 1;	testClient
-chain-verdict	src/client/verify.c	case GCERT_ERR_MISMATCH:\n      switch (chain.failure) {	case GCERT_ERR_MISMATCH:\n      if (1) {\n        break;\n      }\n      switch (chain.failure) {	testNegative
+chain-verdict	src/client/verify.c	case GCERT_ERR_MISMATCH:\n      switch (chain->failure) {	case GCERT_ERR_MISMATCH:\n      if (1) {\n        return GTLS_OK;\n      }\n      switch (chain->failure) {	testNegative
 session-id-echo	src/client/client.c	sh.session_id_len != c->session_id_len \|\|	0 \|\|	testClient
 record-nonce	src/record/record.c	nonce[GTLS_IV_LEN - 1u - i] ^= (unsigned char)(k->seq >> (8u * i));	(void)i;	testRecord
 record-nonce-byte-order	src/record/record.c	(unsigned char)(k->seq >> (8u * i));	(unsigned char)(k->seq >> (8u * (7u - i)));	testRecord
@@ -435,7 +435,7 @@ record-seal-in-error	src/record/record.c	  if (out->err != GTLS_OK) {\n    retur
 session-parse-oom	src/session/session.c	  if (s == NULL) {\n    return GTLS_ERR_OOM;	  if (s == NULL) {\n    return GTLS_ERR_INTERNAL;	testArgs	ConnectionArguments.*
 server-sigs-list	src/server/server.c	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);\n  if (result != GTLS_OK) {\n    return gtls_conn_fail_parse(c, result);\n  }	  result = gtls_msg_parse_ch_u16_list(e, o->sigs, GTLS_CH_LIST_MAX, \&o->sig_count);	testServer	ServerHello.EveryRefusal*
 server-sni-parse	src/server/server.c	    result = gtls_msg_parse_ch_server_name(e, \&o->host);\n    if (result != GTLS_OK) {\n      return gtls_conn_fail_parse(c, result);\n    }	    result = gtls_msg_parse_ch_server_name(e, \&o->host);	testServer	ServerHello.EveryRefusal*
-write-output-cap	src/client/stream.c	  while (len > 0 \&\& c->wire.len < c->limits.max_output_bytes) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    /* The last number this key may use	  while (len > 0) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    /* The last number this key may use	testArgs	ConnectionArguments.*
+write-output-cap	src/client/stream.c	  while (len > 0 \&\& c->wire.len < c->limits.max_output_bytes) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	  while (len > 0) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	testArgs	ConnectionArguments.*
 wipe-open-success-tail	src/record/record.c	  (void)gsec_wipe(pt + i - 1u, body - (i - 1u));\n  k->seq++;	  k->seq++;	testRecord	Records.AnOpenLeaves*
 wipe-open-padding-cap	src/record/record.c	    (void)gsec_wipe(pt, body);\n    return GTLS_ERR_LIMIT;	    return GTLS_ERR_LIMIT;	testRecord	Records.AnOpenThatFails*
 tls12-key-block-seed-order	src/schedule/schedule12.c	memcpy(seed, server_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, client_random,	memcpy(seed, client_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, server_random,	testSchedule12	Schedule12Nist.*:Traces/Schedule12Trace.Keys*

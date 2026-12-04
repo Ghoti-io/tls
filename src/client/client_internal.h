@@ -127,6 +127,13 @@ typedef enum GTLS_State {
   GTLS_STATE_S_WAIT_CH2,    /* HelloRetryRequest sent; wants the second ClientHello */
   GTLS_STATE_S_WAIT_FIN,    /* flight sent; wants the client's Finished */
   GTLS_STATE_S_WAIT_EOED,   /* flight sent with early data accepted; wants early records and EndOfEarlyData */
+  /* A TLS 1.2 client's states (RFC 5246 section 7.3), entered from WAIT_SH by
+   * a ServerHello that chose 1.2; they end in CONNECTED or FAILED as above. */
+  GTLS_STATE_WAIT_CERT12,   /* wants Certificate */
+  GTLS_STATE_WAIT_SKE,      /* wants ServerKeyExchange */
+  GTLS_STATE_WAIT_SHD,      /* wants ServerHelloDone */
+  GTLS_STATE_WAIT_CCS12,    /* ClientKeyExchange and Finished queued; wants the server's ChangeCipherSpec */
+  GTLS_STATE_WAIT_FIN12,    /* reading under the server's keys; wants its Finished */
   GTLS_STATE_COUNT
 } GTLS_State;
 
@@ -143,6 +150,11 @@ typedef struct GTLS_Secrets {
   GTLS_RecordKeys wr;
   unsigned char rd_secret[GTLS_HASH_MAX];
   unsigned char wr_secret[GTLS_HASH_MAX];
+  /* TLS 1.2: the premaster secret, from the ServerKeyExchange until the
+   * client's flight; and the master secret, until the server's Finished. */
+  unsigned char pms12[GTLS_KX_MAX];
+  size_t pms12_len;
+  unsigned char master12[GTLS_TLS12_MASTER_LEN];
 } GTLS_Secrets;
 
 /** The bytes CertificateVerify signs fit this: 64 spaces, a context string, a zero byte and a hash. */
@@ -198,6 +210,7 @@ typedef struct GTLS_Scratch {
   unsigned char iv[GTLS_TICKET_NONCE_LEN];    /* ... its nonce */
   unsigned char age[4];                       /* ... its age_add, as drawn */
   GTLS_FlightScratch flight;                  /* server: the flight */
+  GTLS_Tls12Keys keys12;                      /* TLS 1.2: the key block, split */
 } GTLS_Scratch;
 
 typedef GTLS_Result (*GTLS_RandomFn)(void * user, void * out, size_t n);
@@ -303,6 +316,14 @@ struct GTLS_Conn {
   size_t session_count;
   size_t session_cap;
 
+  /* TLS 1.2. */
+  unsigned char server_random[GTLS_TLS12_RANDOM_LEN];
+  unsigned char sid12[32];          /* the session id the server gave (S5 resumes with it) */
+  size_t sid12_len;
+  unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
+  size_t kx12_pub_len;
+  unsigned renegotiations;          /* HelloRequests received after the handshake */
+
   /* Early data. */
   GTLS_EarlyStatus early_status;    /* none; client: offered, not yet answered; accepted; rejected */
   uint32_t early_max;               /* client: the most it may send; server: the most it takes */
@@ -386,6 +407,21 @@ void gtls_conn_drop_sessions(GTLS_Conn * c);
 
 /** The default chain and name check, which is what ships. */
 GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
+    const GTLS_CertificateMsg * certificate, int64_t unix_time);
+
+/**
+ * The `signature_algorithms_cert` check (RFC 8446 section 4.2.3, and RFC 5246
+ * section 7.4.2 as RFC 8446 updates it): every signature on the validated
+ * path below the anchor maps to a scheme in the context's list. Under TLS 1.3
+ * an ECDSA signature names its curve, which is the issuer key's; under 1.2 it
+ * names the hash only. A signature with no scheme (MD5, SHA-1) maps to none.
+ * Called after ::gtls_verify_chain accepted @p certificate, and only when the
+ * list is configured.
+ *
+ * @return ::GTLS_OK; ::GTLS_ERR_CERT_INVALID when a signature does not map
+ *   (`unsupported_certificate`); or the failure of rebuilding the path.
+ */
+GTLS_Result gtls_verify_chain_schemes(const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time);
 
 /**

@@ -158,9 +158,17 @@ static GTLS_Result put_plain(GTLS_Conn * c, unsigned type, unsigned version,
   return result == GTLS_OK ? GTLS_OK : record_failed(c, result);
 }
 
+/** One record under the write keys, in the form of the version in use. */
+static GTLS_Result seal(GTLS_Conn * c, unsigned type, const void * data, size_t n) {
+  if (c->version == 0x0303u) {
+    return gtls_record12_seal(&c->sec.wr, type, data, n, &c->wire);
+  }
+  return gtls_record_seal(&c->sec.wr, type, data, n, 0, &c->wire);
+}
+
 static GTLS_Result put_sealed(GTLS_Conn * c, unsigned type, const void * data,
     size_t n) {
-  GTLS_Result result = gtls_record_seal(&c->sec.wr, type, data, n, 0, &c->wire);
+  GTLS_Result result = seal(c, type, data, n);
 
   return result == GTLS_OK ? GTLS_OK : record_failed(c, result);
 }
@@ -173,7 +181,7 @@ GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned descr
   if (c->wr_epoch == GTLS_EPOCH_INITIAL) {
     return gtls_record_plain(GTLS_CT_ALERT, 0x0303, a, 2, &c->wire);
   }
-  return gtls_record_seal(&c->sec.wr, GTLS_CT_ALERT, a, 2, 0, &c->wire);
+  return seal(c, GTLS_CT_ALERT, a, 2);
 }
 
 GTLS_Result gtls_stream_pin_early(GTLS_Conn * c) {
@@ -250,6 +258,19 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
     gtls_buf_consume(q, n);
   }
   q = &c->out[GTLS_EPOCH_HANDSHAKE];
+  if (q->len > 0 && c->wr_epoch < GTLS_EPOCH_HANDSHAKE && c->version == 0x0303u) {
+    /* TLS 1.2: the Finished is queued here, and ChangeCipherSpec goes ahead
+     * of it, after ClientKeyExchange. Its keys were installed with the
+     * flight; from here every record this end sends is under them. */
+    static const unsigned char one = 1;
+
+    result = put_plain(c, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, &one, 1);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    c->ccs_sent = 1;
+    c->wr_epoch = GTLS_EPOCH_APPLICATION;
+  }
   if (q->len > 0 && c->wr_epoch < GTLS_EPOCH_HANDSHAKE) {
     if (c->role == GTLS_ROLE_CLIENT && c->context->middlebox_compat) {
       result = put_ccs(c);
@@ -339,6 +360,21 @@ static GTLS_Result on_ccs(GTLS_Conn * c, const unsigned char * body, size_t n) {
   return GTLS_OK;
 }
 
+/**
+ * TLS 1.2's ChangeCipherSpec, which is not a dummy: it switches the read side
+ * to the keys the client's flight installed. Once, after that flight, and
+ * nowhere else; one any earlier (CVE-2014-0224) or a second one is refused.
+ */
+static GTLS_Result on_ccs12(GTLS_Conn * c, const unsigned char * body, size_t n) {
+  if (c->state != GTLS_STATE_WAIT_CCS12 || c->in.len != 0 || n != 1u || body[0] != 1u) {
+    return gtls_conn_unexpected(c);
+  }
+  c->ccs_seen++;
+  c->rd_epoch = GTLS_EPOCH_HANDSHAKE;
+  c->state = GTLS_STATE_WAIT_FIN12;
+  return GTLS_OK;
+}
+
 static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     int authenticated) {
   if (n != 2u) {
@@ -357,15 +393,18 @@ static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     c->peer_closed = 1; /* close_notify */
     return GTLS_OK;
   }
-  if (body[1] == GTLS_ALERT_USER_CANCELED) {
+  if (body[1] == GTLS_ALERT_USER_CANCELED &&
+      (c->version != 0x0303u || body[0] == GTLS_ALERT_WARNING)) {
     /* A warning that closure follows (section 6.1), ignored; but only so
-     * many times, or ignoring it is a loop a peer can drive. */
+     * many times, or ignoring it is a loop a peer can drive. TLS 1.2 has
+     * alert levels that mean something: there only the warning is. */
     if (++c->warnings > c->limits.max_warning_alerts) {
       return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
     }
     return GTLS_OK;
   }
-  /* Every other alert is fatal, whatever its level says (section 6). */
+  /* Every other alert is fatal, whatever its level says (section 6). Under
+   * 1.2 that includes a warning no_renegotiation: this client never asks. */
   c->peer_alert = body[1];
   return gtls_conn_fail(c, GTLS_ERR_ALERT, GTLS_ALERT_NONE);
 }
@@ -463,6 +502,94 @@ static GTLS_Result on_early_data(GTLS_Conn * c, const unsigned char * pt, size_t
   return GTLS_OK;
 }
 
+/** A record of application data, under the application keys. */
+static GTLS_Result on_app_data(GTLS_Conn * c, const unsigned char * pt, size_t pt_len) {
+  GTLS_Result result;
+
+  if (c->state != GTLS_STATE_CONNECTED || c->in.len != 0) {
+    return gtls_conn_unexpected(c);
+  }
+  if (pt_len == 0) {
+    /* Allowed, and worth nothing: a run of them is capped, and it does
+     * not end a run of KeyUpdates, or empty records would launder a
+     * KeyUpdate flood. */
+    if (++c->empty_run > c->limits.max_empty_records) {
+      return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+    }
+    return GTLS_OK;
+  }
+  c->ku_run = 0; /* data between updates: they are not a flood */
+  c->empty_run = 0;
+  result = gtls_buf_append(&c->app_in, pt, pt_len);
+  if (result != GTLS_OK) {
+    /* The room was checked before the record was read. */
+    result = gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return result;
+}
+
+static GTLS_Result ensure_rec_scratch(GTLS_Conn * c) {
+  if (c->rec_scratch == NULL) {
+    c->rec_scratch = gcu_allocator_calloc(c->allocator, 1, GTLS_RECORD_CIPHERTEXT_MAX);
+    if (c->rec_scratch == NULL) {
+      return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+    }
+  }
+  return GTLS_OK;
+}
+
+/**
+ * One whole record of a TLS 1.2 connection is in rbuf. Until the server's
+ * ChangeCipherSpec the records are in the clear; after it every one is
+ * protected, and the type in its header is the real one (RFC 5246 section
+ * 6.2.3.3), which the open authenticates.
+ */
+static GTLS_Result process_record12(GTLS_Conn * c, int64_t now) {
+  const unsigned char * header = c->rbuf.data;
+  const unsigned char * body = header + GTLS_RECORD_HEADER;
+  size_t blen = c->rbuf.len - GTLS_RECORD_HEADER;
+  unsigned type = header[0];
+  int keyed = c->rd_epoch != GTLS_EPOCH_INITIAL;
+  const unsigned char * pt = body;
+  size_t pt_len = blen;
+  GTLS_Result result;
+
+  if (type == GTLS_CT_CHANGE_CIPHER_SPEC) {
+    if (keyed) {
+      return gtls_conn_unexpected(c); /* a second one, protected or not */
+    }
+    return on_ccs12(c, body, blen);
+  }
+  if (keyed) {
+    result = ensure_rec_scratch(c);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    result = gtls_record12_open(&c->sec.rd, header, body, blen, c->rec_scratch, &pt_len);
+    if (result != GTLS_OK) {
+      return open_failed(c, result);
+    }
+    pt = c->rec_scratch;
+  }
+  switch (type) {
+    case GTLS_CT_HANDSHAKE:
+      if (pt_len == 0) {
+        return gtls_conn_unexpected(c);
+      }
+      return gtls_conn_feed_stream(c, gtls_conn_expected_epoch(c->state), pt, pt_len, now);
+    case GTLS_CT_ALERT:
+      if (c->in.len != 0) {
+        return gtls_conn_unexpected(c);
+      }
+      /* Before the ChangeCipherSpec nothing is authenticated, alerts included. */
+      return on_alert(c, pt, pt_len, keyed);
+    case GTLS_CT_APPLICATION_DATA:
+      return on_app_data(c, pt, pt_len);
+    default:
+      return gtls_conn_unexpected(c);
+  }
+}
+
 /** One whole record is in rbuf. */
 static GTLS_Result process_record_inner(GTLS_Conn * c, int64_t now) {
   const unsigned char * header = c->rbuf.data;
@@ -476,6 +603,9 @@ static GTLS_Result process_record_inner(GTLS_Conn * c, int64_t now) {
   unsigned inner;
   GTLS_Result result;
 
+  if (c->version == 0x0303u) {
+    return process_record12(c, now);
+  }
   if (c->in.len != 0 && (type == GTLS_CT_CHANGE_CIPHER_SPEC || type == GTLS_CT_ALERT)) {
     /* A handshake message is in pieces: only its next piece may follow
      * (RFC 8446 section 5.1). */
@@ -507,11 +637,9 @@ static GTLS_Result process_record_inner(GTLS_Conn * c, int64_t now) {
         return result;
       }
     }
-    if (c->rec_scratch == NULL) {
-      c->rec_scratch = gcu_allocator_calloc(c->allocator, 1, GTLS_RECORD_CIPHERTEXT_MAX);
-      if (c->rec_scratch == NULL) {
-        return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
-      }
+    result = ensure_rec_scratch(c);
+    if (result != GTLS_OK) {
+      return result;
     }
     scratch = c->rec_scratch;
     result = gtls_record_open(&c->sec.rd, header, body, blen,
@@ -550,24 +678,8 @@ static GTLS_Result process_record_inner(GTLS_Conn * c, int64_t now) {
     case GTLS_CT_APPLICATION_DATA:
       if (c->state == GTLS_STATE_S_WAIT_EOED) {
         result = on_early_data(c, pt, pt_len);
-      } else if (c->state != GTLS_STATE_CONNECTED || c->in.len != 0) {
-        result = gtls_conn_unexpected(c);
-      } else if (pt_len == 0) {
-        /* Allowed, and worth nothing: a run of them is capped, and it does
-         * not end a run of KeyUpdates, or empty records would launder a
-         * KeyUpdate flood. */
-        result = GTLS_OK;
-        if (++c->empty_run > c->limits.max_empty_records) {
-          result = gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
-        }
       } else {
-        c->ku_run = 0; /* data between updates: they are not a flood */
-        c->empty_run = 0;
-        result = gtls_buf_append(&c->app_in, pt, pt_len);
-        if (result != GTLS_OK) {
-          /* The room was checked before the record was read. */
-          result = gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
-        }
+        result = on_app_data(c, pt, pt_len);
       }
       break;
     default:
@@ -599,8 +711,22 @@ static GTLS_Result check_header(GTLS_Conn * c) {
       type != GTLS_CT_HANDSHAKE && type != GTLS_CT_APPLICATION_DATA) {
     return gtls_conn_unexpected(c);
   }
-  if (h[1] != 3u) {
+  if (h[1] != 3u || (c->version == 0x0303u && h[2] != 3u)) {
+    /* After a 1.2 ServerHello every record says 1.2 (RFC 5246 appendix E.1). */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_PROTOCOL_VERSION);
+  }
+  if (c->version == 0x0303u) {
+    /* The type in the header is the real one, under keys or not. */
+    size_t cap = c->rd_epoch == GTLS_EPOCH_INITIAL ? GTLS_RECORD_PLAIN_MAX
+                                                   : GTLS_RECORD_CIPHERTEXT_MAX;
+
+    if (len > cap) {
+      return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_RECORD_OVERFLOW);
+    }
+    if (type == GTLS_CT_CHANGE_CIPHER_SPEC && len != 1u) {
+      return gtls_conn_unexpected(c); /* a protected one among them */
+    }
+    return GTLS_OK;
   }
   if (len > GTLS_RECORD_CIPHERTEXT_MAX ||
       (epoch == GTLS_EPOCH_INITIAL && len > GTLS_RECORD_PLAIN_MAX &&
@@ -790,8 +916,8 @@ GTLS_Result gtls_conn_key_update(GTLS_Conn * c, int request_peer) {
   if (c->state == GTLS_STATE_FAILED) {
     return GTLS_ERR_FAILED;
   }
-  if (c->state != GTLS_STATE_CONNECTED) {
-    return GTLS_ERR_INVALID;
+  if (c->state != GTLS_STATE_CONNECTED || c->version == 0x0303u) {
+    return GTLS_ERR_INVALID; /* TLS 1.2 has no KeyUpdate */
   }
   if (c->local_closed) {
     return GTLS_ERR_CLOSED;
@@ -842,6 +968,19 @@ GTLS_Result gtls_conn_write(GTLS_Conn * c, const void * data, size_t len,
   while (len > 0 && c->wire.len < c->limits.max_output_bytes) {
     size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;
 
+    if (c->version == 0x0303u && c->sec.wr.seq + 1u >= c->sec.wr.limit) {
+      /* TLS 1.2 has no KeyUpdate. The last number this key may use carries
+       * close_notify, and the caller reconnects. */
+      result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, 0);
+      if (result == GTLS_ERR_LIMIT && c->wire.len != 0) {
+        break; /* the output is full: the close goes on the next write */
+      }
+      if (result != GTLS_OK) {
+        return record_failed(c, result);
+      }
+      c->local_closed = 1;
+      return GTLS_ERR_LIMIT;
+    }
     /* The last number this key may use is for its own replacement. */
     if (c->sec.wr.seq + 1u >= c->sec.wr.limit) {
       result = queue_key_update(c, 0);
@@ -852,7 +991,7 @@ GTLS_Result gtls_conn_write(GTLS_Conn * c, const void * data, size_t len,
         return result;
       }
     }
-    result = gtls_record_seal(&c->sec.wr, GTLS_CT_APPLICATION_DATA, p, n, 0, &c->wire);
+    result = seal(c, GTLS_CT_APPLICATION_DATA, p, n);
     if (result == GTLS_ERR_LIMIT && c->wire.len != 0) {
       break; /* the output is full */
     }
