@@ -1209,11 +1209,13 @@ GTLS_Result gtls_msg_parse_new_session_ticket(const void * body, size_t len,
 
 /* ------------------------------------------- ClientHello, as a server reads it */
 
-GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13) {
+GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13,
+    int * has_tls12) {
   GTLS_Reader r;
   GTLS_Reader list;
   GTLS_Result result;
   int found = 0;
+  int found12 = 0;
 
   gtls_reader_init(&r, e->data, e->len);
   result = gtls_reader_vector(&r, 1, 2, 254, &list);
@@ -1233,8 +1235,14 @@ GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13) {
     if (v == 0x0304u) {
       found = 1;
     }
+    if (v == 0x0303u) {
+      found12 = 1;
+    }
   }
   *has_tls13 = found;
+  if (has_tls12 != NULL) {
+    *has_tls12 = found12;
+  }
   return GTLS_OK;
 }
 
@@ -1513,6 +1521,68 @@ GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e) {
   return e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;
 }
 
+GTLS_Result gtls_msg_parse_renegotiation_info(const unsigned char * data, size_t len,
+    size_t * connection_len) {
+  GTLS_Reader whole;
+  GTLS_Reader conn;
+  GTLS_Result result;
+
+  gtls_reader_init(&whole, data, len);
+  result = gtls_reader_vector(&whole, 1, 0, 255, &conn);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&whole);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  *connection_len = conn.len;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_ch_tls12(const GTLS_ClientHello * ch, GTLS_ClientHello12 * out) {
+  GTLS_ClientHello12 t;
+  const GTLS_Ext * e;
+  size_t i;
+  GTLS_Result result;
+
+  memset(&t, 0, sizeof t);
+  for (i = 0; i < ch->compression_len; i++) {
+    if (ch->compression[i] == 0) {
+      t.null_compression = 1;
+    }
+  }
+  for (i = 0; i + 1u < ch->suites_len; i += 2u) {
+    if (((unsigned)ch->suites[i] << 8 | ch->suites[i + 1u]) == GTLS_SCSV_RENEGOTIATION) {
+      t.renegotiation_scsv = 1;
+    }
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_EXTENDED_MASTER_SECRET);
+  if (e != NULL) {
+    if (e->len != 0) {
+      return GTLS_ERR_CORRUPT; /* RFC 7627 section 5.1: the extension is empty */
+    }
+    t.ems = 1;
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_RENEGOTIATION_INFO);
+  if (e != NULL) {
+    result = gtls_msg_parse_renegotiation_info(e->data, e->len, &t.renegotiation_len);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    t.renegotiation = 1;
+  }
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_EC_POINT_FORMATS);
+  if (e != NULL) {
+    result = gtls_msg_parse_point_formats(e->data, e->len, &t.point_uncompressed);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    t.point_formats = 1;
+  }
+  *out = t;
+  return GTLS_OK;
+}
+
 /* ----------------------------------------------------- what a server sends */
 
 /** Open a handshake message: the type, and a length written by finish_message. */
@@ -1584,6 +1654,56 @@ GTLS_Result gtls_msg_build_server_hello(const GTLS_ServerHelloParams * p,
   ext_begin(out, GTLS_EXT_SUPPORTED_VERSIONS, &at);
   gtls_buf_u16(out, 0x0304);
   gtls_buf_end(out, at, 2);
+  gtls_buf_end(out, ext_at, 2);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_server_hello12(const GTLS_ServerHello12Params * p,
+    GTLS_Buf * out) {
+  size_t start;
+  size_t ext_at;
+  size_t at;
+
+  if (p == NULL || out == NULL || (p->session_id == NULL && p->session_id_len != 0) ||
+      p->session_id_len > 32u || (p->alpn == NULL && p->alpn_len != 0) || p->alpn_len > 255u) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_SERVER_HELLO);
+  gtls_buf_u16(out, 0x0303);
+  (void)gtls_buf_append(out, p->random, 32);
+  gtls_buf_u8(out, (unsigned)p->session_id_len);
+  (void)gtls_buf_append(out, p->session_id, p->session_id_len);
+  gtls_buf_u16(out, p->suite);
+  gtls_buf_u8(out, 0);
+  ext_at = gtls_buf_begin(out, 2);
+  /* RFC 5746 section 3.6: an empty renegotiated_connection on a first
+   * handshake, whether the client asked with the extension or the SCSV. */
+  ext_begin(out, GTLS_EXT_RENEGOTIATION_INFO, &at);
+  gtls_buf_u8(out, 0);
+  gtls_buf_end(out, at, 2);
+  ext_begin(out, GTLS_EXT_EXTENDED_MASTER_SECRET, &at);
+  gtls_buf_end(out, at, 2);
+  if (p->point_formats) {
+    ext_begin(out, GTLS_EXT_EC_POINT_FORMATS, &at);
+    gtls_buf_u8(out, 1);
+    gtls_buf_u8(out, GTLS_POINT_FORMAT_UNCOMPRESSED);
+    gtls_buf_end(out, at, 2);
+  }
+  if (p->alpn_len != 0) {
+    size_t list;
+
+    ext_begin(out, GTLS_EXT_ALPN, &at);
+    list = gtls_buf_begin(out, 2);
+    gtls_buf_u8(out, (unsigned)p->alpn_len);
+    (void)gtls_buf_append(out, p->alpn, p->alpn_len);
+    gtls_buf_end(out, list, 2);
+    gtls_buf_end(out, at, 2);
+  }
+  if (p->ack_server_name) {
+    ext_begin(out, GTLS_EXT_SERVER_NAME, &at);
+    gtls_buf_end(out, at, 2);
+  }
   gtls_buf_end(out, ext_at, 2);
   return finish_message(out, start);
 }

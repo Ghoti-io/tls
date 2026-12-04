@@ -423,7 +423,8 @@ inline int msg_one(const uint8_t * data, size_t size) {
         switch (e->type) {
           case GTLS_EXT_SUPPORTED_VERSIONS: {
             int has = 0;
-            (void)gtls_msg_parse_ch_versions(e, &has);
+            int has12 = 0;
+            (void)gtls_msg_parse_ch_versions(e, &has, &has12);
             break;
           }
           case GTLS_EXT_SUPPORTED_GROUPS:

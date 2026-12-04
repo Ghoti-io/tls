@@ -951,18 +951,29 @@ TEST(ClientHelloParsers, SupportedVersions) {
   Bytes ok = {6, 3, 4, 3, 3, 3, 2};
   int has = -1;
   GTLS_Ext e = mk(GTLS_EXT_SUPPORTED_VERSIONS, ok);
-  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has), GTLS_OK);
+  int has12 = -1;
+  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has, &has12), GTLS_OK);
   EXPECT_EQ(has, 1);
+  EXPECT_EQ(has12, 1);
   Bytes no = {4, 3, 3, 3, 2};
   e = mk(GTLS_EXT_SUPPORTED_VERSIONS, no);
-  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has), GTLS_OK);
+  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has, &has12), GTLS_OK);
   EXPECT_EQ(has, 0);
+  EXPECT_EQ(has12, 1);
+  Bytes only13 = {2, 3, 4};
+  e = mk(GTLS_EXT_SUPPORTED_VERSIONS, only13);
+  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has, &has12), GTLS_OK);
+  EXPECT_EQ(has, 1);
+  EXPECT_EQ(has12, 0);
+  ASSERT_EQ(gtls_msg_parse_ch_versions(&e, &has, nullptr), GTLS_OK) << "the 1.2 answer is optional";
   for (const Bytes & bad : {Bytes{}, Bytes{0}, Bytes{1, 3}, Bytes{3, 3, 4, 3}, Bytes{4, 3, 4},
            Bytes{2, 3, 4, 0}, Bytes{255, 3}}) {
     e = mk(GTLS_EXT_SUPPORTED_VERSIONS, bad);
     has = 5;
-    EXPECT_EQ(gtls_msg_parse_ch_versions(&e, &has), GTLS_ERR_CORRUPT) << to_hex(bad);
+    has12 = 5;
+    EXPECT_EQ(gtls_msg_parse_ch_versions(&e, &has, &has12), GTLS_ERR_CORRUPT) << to_hex(bad);
     EXPECT_EQ(has, 5) << "written only on success";
+    EXPECT_EQ(has12, 5) << "written only on success";
   }
 }
 
@@ -1786,6 +1797,188 @@ TEST(ClientKeyExchange12, ThePointRoundTripsAndAMalformedOneIsRefused) {
   gtls_buf_init(&b, nullptr, 4096);
   EXPECT_EQ(gtls_msg_build_client_key_exchange(point.data(), 0, &b), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_msg_build_client_key_exchange(point.data(), 256, &b), GTLS_ERR_INVALID);
+  gtls_buf_free(&b);
+}
+
+/* ------------------------------------------- what a TLS 1.2 server reads and builds */
+
+namespace {
+
+/** A ClientHello body: version 0x0303, a random of 0x21, no session id, these suites, compression and extensions. */
+Bytes client_hello_body(const std::vector<unsigned> & suites, const Bytes & compression,
+    const std::vector<Bytes> & exts) {
+  Bytes b;
+  put16(b, 0x0303);
+  put(b, Bytes(32, 0x21));
+  b.push_back(0);
+  put16(b, suites.size() * 2);
+  for (unsigned v : suites) put16(b, v);
+  b.push_back(static_cast<unsigned char>(compression.size()));
+  put(b, compression);
+  put(b, ext_block(exts));
+  return b;
+}
+
+GTLS_Result read12(const Bytes & body, GTLS_ClientHello12 * out) {
+  GTLS_Limits l = limits();
+  GTLS_ClientHello h;
+  EXPECT_EQ(gtls_msg_parse_client_hello(body.data(), body.size(), &l, &h), GTLS_OK);
+  return gtls_msg_parse_ch_tls12(&h, out);
+}
+
+}  // namespace
+
+TEST(ClientHelloFor12, ReadsCompressionTheScsvAndTheThreeExtensions) {
+  GTLS_ClientHello12 t;
+  Bytes body = client_hello_body({0xc02b, 0x00ff}, Bytes{1, 0},
+      {ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes()), ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{0}),
+          ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{2, 1, 0})});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.null_compression, 1);
+  EXPECT_EQ(t.renegotiation_scsv, 1);
+  EXPECT_EQ(t.ems, 1);
+  EXPECT_EQ(t.renegotiation, 1);
+  EXPECT_EQ(t.renegotiation_len, 0u);
+  EXPECT_EQ(t.point_formats, 1);
+  EXPECT_EQ(t.point_uncompressed, 1);
+}
+
+TEST(ClientHelloFor12, WhatIsAbsentIsReportedAbsentAndNotRefused) {
+  GTLS_ClientHello12 t;
+  Bytes body = client_hello_body({0xc02b, 0x5600}, Bytes{1}, {});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.null_compression, 0);
+  EXPECT_EQ(t.renegotiation_scsv, 0) << "the fallback SCSV is not the renegotiation one";
+  EXPECT_EQ(t.ems, 0);
+  EXPECT_EQ(t.renegotiation, 0);
+  EXPECT_EQ(t.point_formats, 0);
+  /* A renegotiated_connection that is not empty, and point formats without
+   * uncompressed, are read; refusing them is the server's to say. */
+  body = client_hello_body({0xc02b}, Bytes{0},
+      {ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{2, 7, 7}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{1, 1})});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.renegotiation, 1);
+  EXPECT_EQ(t.renegotiation_len, 2u);
+  EXPECT_EQ(t.point_formats, 1);
+  EXPECT_EQ(t.point_uncompressed, 0);
+}
+
+TEST(ClientHelloFor12, AMalformedExtensionIsADecodeErrorAndWritesNothing) {
+  for (const Bytes & bad : {ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes{0}),
+           ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes()), ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{1}),
+           ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{0, 0}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{0}),
+           ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{2, 0}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes())}) {
+    GTLS_ClientHello12 t;
+    std::memset(&t, 0x5a, sizeof t);
+    Bytes body = client_hello_body({0xc02b}, Bytes{0}, {bad});
+    EXPECT_EQ(read12(body, &t), GTLS_ERR_CORRUPT) << to_hex(bad);
+    EXPECT_EQ(t.ems, 0x5a5a5a5a) << "written only on success";
+  }
+}
+
+TEST(RenegotiationInfo, TheConnectionIsAOneByteVectorWithNothingAfterIt) {
+  size_t n = 99;
+  Bytes ok{3, 1, 2, 3};
+  ASSERT_EQ(gtls_msg_parse_renegotiation_info(ok.data(), ok.size(), &n), GTLS_OK);
+  EXPECT_EQ(n, 3u);
+  Bytes empty{0};
+  ASSERT_EQ(gtls_msg_parse_renegotiation_info(empty.data(), empty.size(), &n), GTLS_OK);
+  EXPECT_EQ(n, 0u);
+  for (const Bytes & bad : {Bytes(), Bytes{1}, Bytes{0, 0}, Bytes{2, 1}}) {
+    n = 99;
+    EXPECT_EQ(gtls_msg_parse_renegotiation_info(bad.data(), bad.size(), &n), GTLS_ERR_CORRUPT)
+        << to_hex(bad);
+    EXPECT_EQ(n, 99u);
+  }
+}
+
+TEST(ServerHello12Builder, TheMinimalHelloCarriesRenegotiationInfoAndEmsAndParsesBack) {
+  GTLS_ServerHello12Params p;
+  std::memset(&p, 0, sizeof p);
+  for (int i = 0; i < 32; i++) p.random[i] = static_cast<unsigned char>(0x60 + i);
+  p.suite = 0xc02f;
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_OK);
+  Bytes m(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  /* type, length; version; random; empty session id; suite; null compression;
+   * extensions: renegotiation_info {0}, extended_master_secret {}. */
+  Bytes want{GTLS_HS_SERVER_HELLO, 0, 0, 0x31, 3, 3};
+  put(want, Bytes(p.random, p.random + 32));
+  put(want, Bytes{0, 0xc0, 0x2f, 0, 0, 9, 0xff, 0x01, 0, 1, 0, 0, 23, 0, 0});
+  EXPECT_EQ(to_hex(m), to_hex(want));
+  GTLS_Limits l = limits();
+  GTLS_ServerHello sh;
+  ASSERT_EQ(gtls_msg_parse_server_hello(m.data() + 4, m.size() - 4, &l, &sh), GTLS_OK);
+  EXPECT_FALSE(sh.is_hrr);
+  EXPECT_EQ(sh.legacy_version, 0x0303u);
+  EXPECT_EQ(sh.session_id_len, 0u);
+  EXPECT_EQ(sh.suite, 0xc02fu);
+  EXPECT_EQ(sh.compression, 0u);
+  EXPECT_EQ(sh.flags, GTLS_SH_FLAG_EMS | GTLS_SH_FLAG_RENEGOTIATION);
+  EXPECT_EQ(gtls_msg_downgrade_sentinel(sh.random), 0);
+}
+
+TEST(ServerHello12Builder, PointFormatsAlpnAndServerNameWhenAsked) {
+  GTLS_ServerHello12Params p;
+  std::memset(&p, 0, sizeof p);
+  Bytes sid(32, 0x44);
+  const unsigned char h2[] = {'h', '2'};
+  p.suite = 0xcca9;
+  p.session_id = sid.data();
+  p.session_id_len = sid.size();
+  p.point_formats = 1;
+  p.alpn = h2;
+  p.alpn_len = 2;
+  p.ack_server_name = 1;
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_OK);
+  GTLS_Limits lim = limits();
+  GTLS_ServerHello sh;
+  ASSERT_EQ(gtls_msg_parse_server_hello(b.data + 4, b.len - 4, &lim, &sh), GTLS_OK);
+  EXPECT_EQ(sh.flags, GTLS_SH_FLAGS_TLS12);
+  EXPECT_EQ(Bytes(sh.session_id, sh.session_id + sh.session_id_len), sid);
+  EXPECT_EQ(Bytes(sh.point_formats, sh.point_formats + sh.point_formats_len), (Bytes{1, 0}));
+  const unsigned char * name = nullptr;
+  size_t name_len = 0;
+  ASSERT_EQ(gtls_msg_parse_alpn_answer(sh.alpn, sh.alpn_len, &name, &name_len), GTLS_OK);
+  EXPECT_EQ(Bytes(name, name + name_len), (Bytes{'h', '2'}));
+  EXPECT_EQ(sh.server_name_len, 0u);
+  EXPECT_EQ(sh.ems_len, 0u);
+  EXPECT_EQ(Bytes(sh.renegotiation, sh.renegotiation + sh.renegotiation_len), (Bytes{0}));
+  /* Cut anywhere, it never parses, except where the extension block begins
+   * (a ServerHello with no extensions is well formed). */
+  const size_t prefix = 2 + 32 + 1 + sid.size() + 2 + 1;
+  for (size_t cut = 0; cut + 4 < b.len; cut++) {
+    if (cut == prefix) continue;
+    EXPECT_NE(gtls_msg_parse_server_hello(b.data + 4, cut, &lim, &sh), GTLS_OK) << cut;
+  }
+  gtls_buf_free(&b);
+}
+
+TEST(ServerHello12Builder, BadParametersAreInvalid) {
+  GTLS_ServerHello12Params p;
+  std::memset(&p, 0, sizeof p);
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  EXPECT_EQ(gtls_msg_build_server_hello12(nullptr, &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_server_hello12(&p, nullptr), GTLS_ERR_INVALID);
+  p.session_id_len = 1;
+  EXPECT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_ERR_INVALID) << "a length with no id";
+  Bytes sid(33, 1);
+  p.session_id = sid.data();
+  p.session_id_len = 33;
+  EXPECT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_ERR_INVALID) << "over 32";
+  p.session_id_len = 0;
+  p.alpn_len = 2;
+  EXPECT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_ERR_INVALID) << "a length with no name";
+  Bytes longname(256, 'a');
+  p.alpn = longname.data();
+  p.alpn_len = 256;
+  EXPECT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_ERR_INVALID) << "over 255";
+  EXPECT_EQ(b.len, 0u) << "nothing written";
   gtls_buf_free(&b);
 }
 

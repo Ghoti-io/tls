@@ -530,10 +530,11 @@ typedef struct GTLS_ClientShare {
 /**
  * supported_versions in a ClientHello (RFC 8446 section 4.2.1): a one-byte
  * length of 2 to 254 and then 16-bit versions. @p has_tls13 is set when
- * 0x0304 is among them. Odd lengths, empty lists and trailing bytes are
- * ::GTLS_ERR_CORRUPT.
+ * 0x0304 is among them, and @p has_tls12 (when not NULL) when 0x0303 is.
+ * Odd lengths, empty lists and trailing bytes are ::GTLS_ERR_CORRUPT.
  */
-GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13);
+GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13,
+    int * has_tls12);
 
 /**
  * A u16-length-prefixed list of 16-bit values: supported_groups (section
@@ -617,6 +618,38 @@ GTLS_Result gtls_msg_parse_ch_psk_offer(const GTLS_Ext * e,
 /** early_data in a ClientHello (section 4.2.10): an empty body, else ::GTLS_ERR_CORRUPT. */
 GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e);
 
+/** TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 section 3.3), a suite value that is a signal. */
+#define GTLS_SCSV_RENEGOTIATION 0x00ffu
+
+/**
+ * renegotiation_info (RFC 5746 section 3.2): a one-byte-length
+ * renegotiated_connection and nothing after it, else ::GTLS_ERR_CORRUPT.
+ * @p connection_len receives its length (0 on a first handshake).
+ */
+GTLS_Result gtls_msg_parse_renegotiation_info(const unsigned char * data, size_t len,
+    size_t * connection_len);
+
+/**
+ * What a ClientHello says to a TLS 1.2 server (RFC 5246 section 7.4.1.2 under
+ * RFC 9325), read and not judged: whether to refuse is the server's to say.
+ */
+typedef struct GTLS_ClientHello12 {
+  int null_compression;             /* 0 (null) is among the compression methods */
+  int renegotiation_scsv;           /* TLS_EMPTY_RENEGOTIATION_INFO_SCSV is among the suites */
+  int ems;                          /* extended_master_secret is present (and empty) */
+  int renegotiation;                /* renegotiation_info is present */
+  size_t renegotiation_len;         /* ... and its renegotiated_connection's length */
+  int point_formats;                /* ec_point_formats is present */
+  int point_uncompressed;           /* ... and lists uncompressed (0) */
+} GTLS_ClientHello12;
+
+/**
+ * Read the TLS 1.2 parts of a parsed ClientHello. An extended_master_secret
+ * with a body (RFC 7627 section 5.1), a renegotiation_info or ec_point_formats
+ * that does not parse, is ::GTLS_ERR_CORRUPT. @p out is written only on success.
+ */
+GTLS_Result gtls_msg_parse_ch_tls12(const GTLS_ClientHello * ch, GTLS_ClientHello12 * out);
+
 /* ----------------------------------------------- what a server sends */
 
 /** Everything a ServerHello or a HelloRetryRequest is built from. */
@@ -637,6 +670,29 @@ typedef struct GTLS_ServerHelloParams {
 
 /** Build a whole ServerHello or HelloRetryRequest, header included. */
 GTLS_Result gtls_msg_build_server_hello(const GTLS_ServerHelloParams * params,
+    GTLS_Buf * out);
+
+/**
+ * Everything a TLS 1.2 ServerHello is built from (RFC 5246 section 7.4.1.3).
+ * It always carries an empty renegotiation_info (RFC 5746 section 3.6) and an
+ * empty extended_master_secret (RFC 7627 section 5.2), then ec_point_formats
+ * {uncompressed} when @p point_formats is set (RFC 8422 section 5.2), ALPN
+ * when a protocol is given, and an empty server_name when @p ack_server_name
+ * is set (RFC 6066 section 3). Compression is null.
+ */
+typedef struct GTLS_ServerHello12Params {
+  unsigned char random[32];
+  const unsigned char * session_id; /* NULL with 0: an empty one */
+  size_t session_id_len;
+  unsigned suite;
+  int point_formats;
+  const unsigned char * alpn;       /* the protocol selected; NULL for none */
+  size_t alpn_len;
+  int ack_server_name;
+} GTLS_ServerHello12Params;
+
+/** Build a whole TLS 1.2 ServerHello, header included. */
+GTLS_Result gtls_msg_build_server_hello12(const GTLS_ServerHello12Params * params,
     GTLS_Buf * out);
 
 /** What an EncryptedExtensions message carries. */

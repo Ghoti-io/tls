@@ -1329,7 +1329,7 @@ PLANTS = {
                      "    if (0) {\n      return gtls_conn_fail(c, GTLS_ERR_ALPN,",
                      ["server/refuse-alpn-no-overlap"]),
     "supported-versions": ("src/server/server.c",
-                           "  if (e == NULL) {\n    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);\n  }\n  result = gtls_msg_parse_ch_versions(e, &tls13);\n  if (result != GTLS_OK) {\n    return gtls_conn_fail_parse(c, result);\n  }\n  if (!tls13) {",
+                           "  if (e == NULL) {\n    return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);\n  }\n  result = gtls_msg_parse_ch_versions(e, &tls13, NULL);\n  if (result != GTLS_OK) {\n    return gtls_conn_fail_parse(c, result);\n  }\n  if (!tls13) {",
                            "  tls13 = 1;\n  if (!tls13) {",
                            ["server/refuse-tls12-only"]),
     "no-common-scheme": ("src/server/server.c",

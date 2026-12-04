@@ -192,7 +192,7 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
   if (e == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);
   }
-  result = gtls_msg_parse_ch_versions(e, &tls13);
+  result = gtls_msg_parse_ch_versions(e, &tls13, NULL);
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
