@@ -20,13 +20,11 @@
  */
 
 #include "test_helpers.h"
+#include "trace12.h"
 
 extern "C" {
 #include "../src/schedule/schedule_internal.h"
 }
-
-#include <ghoti.io/security/aes_gcm.h>
-#include <ghoti.io/security/chacha20_poly1305.h>
 
 using gtlstest::Bytes;
 using gtlstest::Vec;
@@ -51,211 +49,6 @@ GTLS_Hash hash_of(const std::string & name) {
 
 Bytes str(const char * s) {
   return Bytes(s, s + std::strlen(s));
-}
-
-/* ------------------------------------------------------------------ traces */
-
-/** One TLS record as it was on the wire. */
-struct Record {
-  unsigned type;
-  unsigned version;
-  Bytes body;
-};
-
-/** A recorded handshake: tests/data/trace12/<suite>.trace. */
-struct Trace {
-  uint32_t suite = 0;
-  Bytes keylog_random;
-  Bytes master;
-  std::vector<Record> c2s;
-  std::vector<Record> s2c;
-  Bytes app_c2s;
-  Bytes app_s2c;
-};
-
-std::vector<Record> records(const Bytes & stream) {
-  std::vector<Record> out;
-  size_t i = 0;
-  while (i + 5 <= stream.size()) {
-    size_t len = (size_t)stream[i + 3] << 8 | stream[i + 4];
-    EXPECT_LE(i + 5 + len, stream.size()) << "a record runs past the end of the stream";
-    if (i + 5 + len > stream.size()) {
-      break;
-    }
-    Record r;
-    r.type = stream[i];
-    r.version = (unsigned)stream[i + 1] << 8 | stream[i + 2];
-    r.body.assign(stream.begin() + (std::ptrdiff_t)(i + 5),
-        stream.begin() + (std::ptrdiff_t)(i + 5 + len));
-    out.push_back(r);
-    i += 5 + len;
-  }
-  EXPECT_EQ(i, stream.size()) << "bytes after the last whole record";
-  return out;
-}
-
-Trace load_trace(const std::string & code) {
-  Trace t;
-  std::ifstream in(gtlstest::data_dir() + "/trace12/" + code + ".trace");
-  EXPECT_TRUE(in.good()) << code;
-  std::string line;
-  std::map<std::string, std::string> f;
-  while (std::getline(in, line)) {
-    if (line.empty() || line[0] == '#') {
-      continue;
-    }
-    size_t sp = line.find(' ');
-    f[line.substr(0, sp)] = line.substr(sp + 1);
-  }
-  t.suite = (uint32_t)std::stoul(f["suite"], nullptr, 16);
-  std::istringstream kl(f["keylog"]);
-  std::string label, random, master;
-  kl >> label >> random >> master;
-  EXPECT_EQ(label, "CLIENT_RANDOM");
-  t.keylog_random = from_hex(random);
-  t.master = from_hex(master);
-  t.c2s = records(from_hex(f["c2s"]));
-  t.s2c = records(from_hex(f["s2c"]));
-  t.app_c2s = from_hex(f["app.c2s"]);
-  t.app_s2c = from_hex(f["app.s2c"]);
-  return t;
-}
-
-/** The handshake messages in the plaintext records before ChangeCipherSpec. */
-std::vector<Bytes> plain_messages(const std::vector<Record> & recs) {
-  Bytes hs;
-  for (const Record & r : recs) {
-    if (r.type == 20) {
-      break;
-    }
-    if (r.type == 22) {
-      gtlstest::append(hs, r.body.begin(), r.body.end());
-    }
-  }
-  std::vector<Bytes> out;
-  size_t i = 0;
-  while (i + 4 <= hs.size()) {
-    size_t len = (size_t)hs[i + 1] << 16 | (size_t)hs[i + 2] << 8 | hs[i + 3];
-    if (i + 4 + len > hs.size()) {
-      ADD_FAILURE() << "a handshake message runs past its records";
-      break;
-    }
-    out.emplace_back(hs.begin() + (std::ptrdiff_t)i,
-        hs.begin() + (std::ptrdiff_t)(i + 4 + len));
-    i += 4 + len;
-  }
-  EXPECT_EQ(i, hs.size());
-  return out;
-}
-
-/** The records after ChangeCipherSpec: the ones under the new keys. */
-std::vector<Record> protected_records(const std::vector<Record> & recs) {
-  std::vector<Record> out;
-  bool after = false;
-  for (const Record & r : recs) {
-    if (after) {
-      out.push_back(r);
-    } else if (r.type == 20) {
-      after = true;
-    }
-  }
-  return out;
-}
-
-/** ClientHello.random or ServerHello.random: after the type, length and version. */
-Bytes hello_random(const Bytes & msg) {
-  if (msg.size() < 4 + 2 + 32) {
-    ADD_FAILURE() << "a hello too short for its random";
-    return Bytes();
-  }
-  return Bytes(msg.begin() + 6, msg.begin() + 6 + 32);
-}
-
-/** What one direction's protected records hold, once opened. */
-struct Opened {
-  std::vector<Record> plain;   ///< type, version and plaintext of each
-};
-
-/**
- * Open every record of one direction under its AEAD, and seal each plaintext
- * again: it must give the recorded bytes. The additional data is seq_num,
- * type, version and the plaintext's length (RFC 5246 section 6.2.3.3). The
- * nonce is
- * - AES-GCM (an IV of 4 bytes): the 4-byte salt and the record's 8-byte
- *   explicit part (RFC 5288 section 3);
- * - ChaCha20-Poly1305 (an IV of 12 bytes): the IV XORed with the sequence
- *   number, left-padded to 12 bytes; nothing explicit is sent
- *   (RFC 7905 section 2).
- * A failure is reported in @p why rather than as a test failure, so the
- * planted run can expect one.
- */
-bool open_direction(const std::vector<Record> & recs, const GTLS_Tls12Keys & k,
-    bool client, Opened * out, std::string * why) {
-  const unsigned char * key = client ? k.client_key : k.server_key;
-  const unsigned char * iv = client ? k.client_iv : k.server_iv;
-  const bool gcm = k.iv_len == 4;
-  if (!gcm && k.iv_len != 12) {
-    *why = "an IV length of neither AEAD";
-    return false;
-  }
-  const size_t explicit_len = gcm ? 8 : 0;
-  uint64_t seq = 0;
-  for (const Record & r : recs) {
-    if (r.body.size() < explicit_len + 16) {
-      *why = "a protected record shorter than its nonce and tag";
-      return false;
-    }
-    size_t pt_len = r.body.size() - explicit_len - 16;
-    unsigned char nonce[12];
-    if (gcm) {
-      std::memcpy(nonce, iv, 4);
-      std::memcpy(nonce + 4, r.body.data(), 8);
-    } else {
-      std::memcpy(nonce, iv, 12);
-      for (int i = 0; i < 8; i++) {
-        nonce[4 + i] ^= (unsigned char)(seq >> (56 - 8 * i));
-      }
-    }
-    unsigned char aad[13];
-    for (int i = 0; i < 8; i++) {
-      aad[i] = (unsigned char)(seq >> (56 - 8 * i));
-    }
-    aad[8] = (unsigned char)r.type;
-    aad[9] = (unsigned char)(r.version >> 8);
-    aad[10] = (unsigned char)r.version;
-    aad[11] = (unsigned char)(pt_len >> 8);
-    aad[12] = (unsigned char)pt_len;
-    const unsigned char * ct = r.body.data() + explicit_len;
-    const unsigned char * tag = ct + pt_len;
-    Bytes pt(pt_len + 1);
-    GSEC_Result g = gcm
-        ? gsec_aes_gcm_decrypt(key, k.key_len, nonce, 12, aad, 13, ct, pt_len, pt.data(), tag, 16)
-        : gsec_chacha20_poly1305_decrypt(key, nonce, aad, 13, ct, pt_len, pt.data(), tag);
-    if (g != GSEC_OK) {
-      *why = "record " + std::to_string(seq) + " does not open";
-      return false;
-    }
-    pt.resize(pt_len);
-    Bytes again(r.body.size());
-    std::memcpy(again.data(), r.body.data(), explicit_len);
-    unsigned char * act = again.data() + explicit_len;
-    g = gcm
-        ? gsec_aes_gcm_encrypt(key, k.key_len, nonce, 12, aad, 13, pt.data(), pt_len, act,
-              act + pt_len, 16)
-        : gsec_chacha20_poly1305_encrypt(key, nonce, aad, 13, pt.data(), pt_len, act,
-              act + pt_len);
-    if (g != GSEC_OK || again != r.body) {
-      *why = "record " + std::to_string(seq) + " sealed again is not the recorded bytes";
-      return false;
-    }
-    Record p;
-    p.type = r.type;
-    p.version = r.version;
-    p.body = pt;
-    out->plain.push_back(p);
-    seq++;
-  }
-  return true;
 }
 
 /**
@@ -325,6 +118,7 @@ const TraceCase kTraceCases[] = {
 }  // namespace schedule12test
 
 using namespace schedule12test;
+using namespace trace12;
 
 /* ------------------------------------------------------------------- NIST */
 
