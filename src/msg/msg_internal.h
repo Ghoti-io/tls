@@ -44,15 +44,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Handshake message types, RFC 8446 section 4. */
+/* Handshake message types, RFC 8446 section 4, and the TLS 1.2 ones of
+ * RFC 5246 section 7.4. */
+#define GTLS_HS_HELLO_REQUEST 0u
 #define GTLS_HS_CLIENT_HELLO 1u
 #define GTLS_HS_SERVER_HELLO 2u
 #define GTLS_HS_NEW_SESSION_TICKET 4u
 #define GTLS_HS_END_OF_EARLY_DATA 5u
 #define GTLS_HS_ENCRYPTED_EXTENSIONS 8u
 #define GTLS_HS_CERTIFICATE 11u
+#define GTLS_HS_SERVER_KEY_EXCHANGE 12u
 #define GTLS_HS_CERTIFICATE_REQUEST 13u
+#define GTLS_HS_SERVER_HELLO_DONE 14u
 #define GTLS_HS_CERTIFICATE_VERIFY 15u
+#define GTLS_HS_CLIENT_KEY_EXCHANGE 16u
 #define GTLS_HS_FINISHED 20u
 #define GTLS_HS_KEY_UPDATE 24u
 #define GTLS_HS_MESSAGE_HASH 254u
@@ -62,6 +67,7 @@
 #define GTLS_EXT_MAX_FRAGMENT_LENGTH 1u
 #define GTLS_EXT_STATUS_REQUEST 5u
 #define GTLS_EXT_SUPPORTED_GROUPS 10u
+#define GTLS_EXT_EC_POINT_FORMATS 11u
 #define GTLS_EXT_SIGNATURE_ALGORITHMS 13u
 #define GTLS_EXT_USE_SRTP 14u
 #define GTLS_EXT_HEARTBEAT 15u
@@ -69,13 +75,21 @@
 #define GTLS_EXT_CLIENT_CERT_TYPE 19u
 #define GTLS_EXT_SERVER_CERT_TYPE 20u
 #define GTLS_EXT_PADDING 21u
+#define GTLS_EXT_EXTENDED_MASTER_SECRET 23u
 #define GTLS_EXT_RECORD_SIZE_LIMIT 28u
 #define GTLS_EXT_PRE_SHARED_KEY 41u
 #define GTLS_EXT_EARLY_DATA 42u
 #define GTLS_EXT_SUPPORTED_VERSIONS 43u
 #define GTLS_EXT_COOKIE 44u
 #define GTLS_EXT_PSK_KEY_EXCHANGE_MODES 45u
+#define GTLS_EXT_SIGNATURE_ALGORITHMS_CERT 50u
 #define GTLS_EXT_KEY_SHARE 51u
+#define GTLS_EXT_RENEGOTIATION_INFO 0xff01u
+
+/** ECCurveType named_curve (RFC 8422 section 5.4), the only one built. */
+#define GTLS_CURVE_TYPE_NAMED 3u
+/** ECPointFormat uncompressed (RFC 8422 section 5.1.2), the only one built. */
+#define GTLS_POINT_FORMAT_UNCOMPRESSED 0u
 
 /** The most extensions one message is parsed with, whatever the limit says. */
 #define GTLS_EXT_MAX 64u
@@ -207,13 +221,33 @@ typedef struct GTLS_PskParams {
 /** Bytes at the end of a ClientHello that offered a PSK and are not truncated away: the binders list's length (2) and the binder's (1), plus the binder itself. */
 #define GTLS_PSK_BINDERS_TAIL(binder_len) (2u + 1u + (size_t)(binder_len))
 
-/** Everything a first ClientHello is built from. */
+/**
+ * Everything a first ClientHello is built from. Its shape follows
+ * @p versions:
+ *
+ * - TLS 1.3 only: the TLS 1.3 suites, supported_versions {0x0304} and the
+ *   key share;
+ * - TLS 1.3 and 1.2: the same, with the TLS 1.2 suites after the 1.3 ones,
+ *   supported_versions {0x0304, 0x0303}, and ec_point_formats
+ *   {uncompressed}, an empty extended_master_secret and an empty
+ *   renegotiation_info after the key share;
+ * - TLS 1.2 only: the TLS 1.2 suites and those three extensions, with no
+ *   supported_versions, key share, PSK or early data (a PSK or early data is
+ *   ::GTLS_ERR_INVALID).
+ *
+ * signature_algorithms_cert follows signature_algorithms when
+ * @p sig_alg_cert_count is not 0. Padding and then pre_shared_key end every
+ * shape.
+ */
 typedef struct GTLS_HelloParams {
+  unsigned versions;                /* GTLS_VERSION_* mask, not 0 */
   unsigned char random[32];
   unsigned char session_id[32];
   size_t session_id_len;            /* 0 or 32 */
-  const GTLS_Suite * suites;
+  const GTLS_Suite * suites;        /* TLS 1.3; needed when 1.3 is offered */
   size_t suite_count;
+  const GTLS_Tls12Suite * tls12_suites; /* needed when 1.2 is offered */
+  size_t tls12_suite_count;
   const char * host;                /* SNI; NULL for none */
   size_t host_len;
   const unsigned char * alpn;       /* ProtocolNameList contents */
@@ -222,7 +256,9 @@ typedef struct GTLS_HelloParams {
   size_t group_count;
   const GCERT_SigScheme * sig_algs;
   size_t sig_alg_count;
-  GTLS_KeyShare share;
+  const GCERT_SigScheme * sig_algs_cert; /* signature_algorithms_cert; NULL with 0: not sent */
+  size_t sig_alg_cert_count;
+  GTLS_KeyShare share;              /* TLS 1.3 only */
   const GTLS_PskParams * psk;       /* a session to resume, or NULL */
   int early_data;                   /* offer early_data (section 4.2.10); needs a psk */
 } GTLS_HelloParams;
@@ -265,6 +301,17 @@ GTLS_Result gtls_msg_retry_client_hello(const void * hello1, size_t hello1_len,
 #define GTLS_SH_FLAG_COOKIE 0x04u
 #define GTLS_SH_FLAG_PSK 0x08u
 #define GTLS_SH_FLAG_UNKNOWN 0x10u
+/* Extensions a TLS 1.2 ServerHello may carry. The parser records them and
+ * their bodies and judges nothing: which are allowed, and in what form, is
+ * the version's to say. */
+#define GTLS_SH_FLAG_EMS 0x20u
+#define GTLS_SH_FLAG_RENEGOTIATION 0x40u
+#define GTLS_SH_FLAG_POINT_FORMATS 0x80u
+#define GTLS_SH_FLAG_ALPN 0x100u
+#define GTLS_SH_FLAG_SERVER_NAME 0x200u
+/** The flags of extensions that only a TLS 1.2 ServerHello may carry; under 1.3 they are unsupported_extension. */
+#define GTLS_SH_FLAGS_TLS12 (GTLS_SH_FLAG_EMS | GTLS_SH_FLAG_RENEGOTIATION | \
+    GTLS_SH_FLAG_POINT_FORMATS | GTLS_SH_FLAG_ALPN | GTLS_SH_FLAG_SERVER_NAME)
 
 /** A ServerHello or a HelloRetryRequest; @p is_hrr says which. */
 typedef struct GTLS_ServerHello {
@@ -284,6 +331,17 @@ typedef struct GTLS_ServerHello {
   size_t cookie_len;
   unsigned unknown_ext;             /* first extension type not understood */
   unsigned psk_identity;            /* pre_shared_key: the identity selected */
+  /* The bodies of the TLS 1.2 extensions, as received, for the flags above. */
+  const unsigned char * ems;
+  size_t ems_len;
+  const unsigned char * renegotiation;
+  size_t renegotiation_len;
+  const unsigned char * point_formats;
+  size_t point_formats_len;
+  const unsigned char * alpn;
+  size_t alpn_len;
+  const unsigned char * server_name;
+  size_t server_name_len;
 } GTLS_ServerHello;
 
 /** 1 when @p random is the fixed value that marks a HelloRetryRequest. */
@@ -310,6 +368,22 @@ typedef struct GTLS_EncryptedExtensions {
 GTLS_Result gtls_msg_parse_encrypted_extensions(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_EncryptedExtensions * out);
 
+/**
+ * An ALPN extension body as a server answers it (RFC 7301 section 3.1): a
+ * ProtocolNameList holding exactly one name of 1 to 255 bytes, else
+ * ::GTLS_ERR_CORRUPT. The name is a view into @p data.
+ */
+GTLS_Result gtls_msg_parse_alpn_answer(const unsigned char * data, size_t len,
+    const unsigned char ** name, size_t * name_len);
+
+/**
+ * ec_point_formats (RFC 8422 section 5.1.2): a one-byte-length list of 1 to
+ * 255 formats, else ::GTLS_ERR_CORRUPT. @p has_uncompressed is set when
+ * uncompressed (0) is in it.
+ */
+GTLS_Result gtls_msg_parse_point_formats(const unsigned char * data,
+    size_t len, int * has_uncompressed);
+
 typedef struct GTLS_CertificateMsg {
   const unsigned char * context;
   size_t context_len;
@@ -321,6 +395,83 @@ typedef struct GTLS_CertificateMsg {
 
 GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_CertificateMsg * out);
+
+/**
+ * A TLS 1.2 Certificate (RFC 5246 section 7.4.2): a u24 list of u24
+ * ASN.1Cert, with no request context and no entry extensions (@p out has
+ * neither). An empty list, an empty certificate, a length that does not
+ * add up or trailing bytes is ::GTLS_ERR_CORRUPT; more certificates than
+ * ::GTLS_Limits::max_certificates (or ::GTLS_CERT_MAX), or one longer than
+ * ::GTLS_Limits::max_certificate_bytes, is ::GTLS_ERR_LIMIT.
+ */
+GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertificateMsg * out);
+
+/** A whole TLS 1.2 Certificate message, @p count of 1 to ::GTLS_CERT_MAX DER certificates. */
+GTLS_Result gtls_msg_build_certificate12(const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out);
+
+/**
+ * A TLS 1.2 ServerKeyExchange for ECDHE (RFC 8422 section 5.4), as views
+ * into the message: the ServerECDHParams (@p params, what the signature
+ * covers after the two randoms), the point in it, and the signature.
+ */
+typedef struct GTLS_ServerKeyExchange {
+  unsigned group;                   /* NamedCurve */
+  const unsigned char * point;      /* ECPoint, 1 to 255 bytes */
+  size_t point_len;
+  const unsigned char * params;     /* curve_type through the point */
+  size_t params_len;
+  unsigned scheme;                  /* SignatureAndHashAlgorithm */
+  const unsigned char * signature;  /* 1 to 65535 bytes */
+  size_t signature_len;
+} GTLS_ServerKeyExchange;
+
+/**
+ * Parse a ServerKeyExchange body. A curve type other than named_curve is
+ * ::GTLS_ERR_PROTOCOL (illegal_parameter: nothing after it can be read).
+ * An empty point or signature, a length that does not add up or trailing
+ * bytes is ::GTLS_ERR_CORRUPT. A signature longer than
+ * ::GTLS_Limits::max_signature_bytes is ::GTLS_ERR_LIMIT. The group, the
+ * point's form and the scheme are the caller's to judge.
+ */
+GTLS_Result gtls_msg_parse_server_key_exchange(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_ServerKeyExchange * out);
+
+/**
+ * Write ServerECDHParams (named_curve, @p group, @p point) into @p out: what a
+ * server signs and the first part of its ServerKeyExchange.
+ */
+GTLS_Result gtls_msg_build_ecdh_params(unsigned group, const void * point,
+    size_t point_len, GTLS_Buf * out);
+
+/** A whole ServerKeyExchange from @p params (see ::gtls_msg_build_ecdh_params) and a signature. */
+GTLS_Result gtls_msg_build_server_key_exchange(const void * params,
+    size_t params_len, unsigned scheme, const void * signature,
+    size_t signature_len, GTLS_Buf * out);
+
+/** ServerHelloDone (RFC 5246 section 7.4.5): the four bytes of a message with no body. */
+GTLS_Result gtls_msg_build_server_hello_done(GTLS_Buf * out);
+
+/** The body of a ServerHelloDone: empty, else ::GTLS_ERR_CORRUPT. */
+GTLS_Result gtls_msg_parse_server_hello_done(const void * body, size_t len);
+
+/** HelloRequest (RFC 5246 section 7.4.1.1): the four bytes of a message with no body. */
+GTLS_Result gtls_msg_build_hello_request(GTLS_Buf * out);
+
+/** The body of a HelloRequest: empty, else ::GTLS_ERR_CORRUPT. */
+GTLS_Result gtls_msg_parse_hello_request(const void * body, size_t len);
+
+/**
+ * ClientKeyExchange for ECDHE (RFC 8422 section 5.7): the client's point as
+ * a one-byte-length ECPoint of 1 to 255 bytes.
+ */
+GTLS_Result gtls_msg_build_client_key_exchange(const void * point,
+    size_t point_len, GTLS_Buf * out);
+
+/** Parse a ClientKeyExchange body; an empty point, a wrong length or trailing bytes is ::GTLS_ERR_CORRUPT. */
+GTLS_Result gtls_msg_parse_client_key_exchange(const void * body, size_t len,
+    const unsigned char ** point, size_t * point_len);
 
 typedef struct GTLS_CertificateVerifyMsg {
   unsigned scheme;

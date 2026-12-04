@@ -10,6 +10,8 @@
 
 #include "test_helpers.h"
 
+#include <algorithm>
+
 using namespace gtlstest;
 
 namespace {
@@ -51,6 +53,7 @@ GTLS_HelloParams params() {
   static const GCERT_SigScheme sigs[] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_ED25519};
   GTLS_HelloParams p;
   std::memset(&p, 0, sizeof p);
+  p.versions = GTLS_VERSION_TLS13;
   for (int i = 0; i < 32; i++) {
     p.random[i] = static_cast<unsigned char>(i);
   }
@@ -1346,6 +1349,435 @@ TEST(ServerBuilders, ABuiltMessageIsCutAtEveryLengthAndNeverParsesShort) {
     }
     EXPECT_NE(gtls_msg_parse_server_hello(b.data + 4, n, &l, &sh), GTLS_OK) << n;
   }
+  gtls_buf_free(&b);
+}
+
+/* ------------------------------------------------------------- TLS 1.2 */
+
+namespace {
+
+const GTLS_Tls12Suite kTls12Suites[] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384};
+
+GTLS_HelloParams params12(unsigned versions) {
+  GTLS_HelloParams p = params();
+  p.versions = versions;
+  p.tls12_suites = kTls12Suites;
+  p.tls12_suite_count = 2;
+  return p;
+}
+
+/** The extension types of a hello, in order. */
+std::vector<unsigned> ext_order(const GTLS_ClientHello & h) {
+  std::vector<unsigned> out;
+  for (size_t i = 0; i < h.ext_count; i++) {
+    out.push_back(h.exts[i].type);
+  }
+  return out;
+}
+
+Bytes ext_data(const GTLS_ClientHello & h, unsigned type) {
+  const GTLS_Ext * e = gtls_msg_find_ext(h.exts, h.ext_count, type);
+  return e == nullptr ? Bytes{0xde, 0xad} : Bytes(e->data, e->data + e->len);
+}
+
+GTLS_Result build_into(const GTLS_HelloParams & p) {
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1 << 20);
+  GTLS_Result r = gtls_msg_build_client_hello(&p, &b);
+  gtls_buf_free(&b);
+  return r;
+}
+
+}  // namespace
+
+TEST(ClientHello12, BothVersionsOfferBothAndPutTheThreeExtensionsAfterTheKeyShare) {
+  Bytes m = build(params12(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12));
+  GTLS_ClientHello h;
+  ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+  EXPECT_EQ(h.legacy_version, 0x0303u);
+  EXPECT_EQ(Bytes(h.suites, h.suites + h.suites_len),
+      (Bytes{0x13, 0x01, 0x13, 0x03, 0x13, 0x02, 0xc0, 0x2b, 0xc0, 0x30}))
+      << "the 1.2 suites follow the 1.3 ones";
+  EXPECT_EQ(ext_data(h, GTLS_EXT_SUPPORTED_VERSIONS), (Bytes{4, 3, 4, 3, 3}));
+  EXPECT_EQ(ext_data(h, GTLS_EXT_EC_POINT_FORMATS), (Bytes{1, 0}));
+  EXPECT_EQ(ext_data(h, GTLS_EXT_EXTENDED_MASTER_SECRET), Bytes());
+  EXPECT_EQ(ext_data(h, GTLS_EXT_RENEGOTIATION_INFO), (Bytes{0}));
+  std::vector<unsigned> order = ext_order(h);
+  EXPECT_EQ(order, (std::vector<unsigned>{GTLS_EXT_SERVER_NAME, GTLS_EXT_SUPPORTED_GROUPS,
+      GTLS_EXT_SIGNATURE_ALGORITHMS, GTLS_EXT_SUPPORTED_VERSIONS, GTLS_EXT_KEY_SHARE,
+      GTLS_EXT_EC_POINT_FORMATS, GTLS_EXT_EXTENDED_MASTER_SECRET,
+      GTLS_EXT_RENEGOTIATION_INFO}));
+}
+
+TEST(ClientHello12, WithAPskThePskStaysLastAndPaddingBeforeIt) {
+  GTLS_HelloParams p = params12(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12);
+  Bytes id(150, 0x44);
+  GTLS_PskParams psk;
+  std::memset(&psk, 0, sizeof psk);
+  psk.identity = id.data();
+  psk.identity_len = id.size();
+  psk.binder_len = 32;
+  p.psk = &psk;
+  p.early_data = 1;
+  Bytes m = build(p);
+  GTLS_ClientHello h;
+  ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+  std::vector<unsigned> order = ext_order(h);
+  ASSERT_GE(order.size(), 4u);
+  EXPECT_EQ(order.back(), GTLS_EXT_PRE_SHARED_KEY);
+  auto at = [&](unsigned t) {
+    return std::find(order.begin(), order.end(), t) - order.begin();
+  };
+  EXPECT_LT(at(GTLS_EXT_KEY_SHARE), at(GTLS_EXT_EC_POINT_FORMATS));
+  EXPECT_LT(at(GTLS_EXT_RENEGOTIATION_INFO), at(GTLS_EXT_PSK_KEY_EXCHANGE_MODES));
+  if (at(GTLS_EXT_PADDING) < static_cast<long>(order.size())) {
+    EXPECT_EQ(at(GTLS_EXT_PADDING) + 1, at(GTLS_EXT_PRE_SHARED_KEY));
+  }
+}
+
+TEST(ClientHello12, OneTwoOnlyHasNoSupportedVersionsKeyShareOrPsk) {
+  Bytes m = build(params12(GTLS_VERSION_TLS12));
+  GTLS_ClientHello h;
+  ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+  EXPECT_EQ(h.legacy_version, 0x0303u);
+  EXPECT_EQ(Bytes(h.suites, h.suites + h.suites_len), (Bytes{0xc0, 0x2b, 0xc0, 0x30}));
+  EXPECT_EQ(ext_order(h), (std::vector<unsigned>{GTLS_EXT_SERVER_NAME,
+      GTLS_EXT_SUPPORTED_GROUPS, GTLS_EXT_SIGNATURE_ALGORITHMS, GTLS_EXT_EC_POINT_FORMATS,
+      GTLS_EXT_EXTENDED_MASTER_SECRET, GTLS_EXT_RENEGOTIATION_INFO}));
+  /* ALPN and padding as for 1.3. */
+  GTLS_HelloParams p = params12(GTLS_VERSION_TLS12);
+  const unsigned char alpn[] = {2, 'h', '2'};
+  p.alpn = alpn;
+  p.alpn_len = 3;
+  ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+  EXPECT_EQ(ext_data(h, GTLS_EXT_ALPN), (Bytes{0, 3, 2, 'h', '2'}));
+}
+
+TEST(ClientHello12, OneTwoOnlyCannotOfferAPskOrEarlyData) {
+  GTLS_HelloParams p = params12(GTLS_VERSION_TLS12);
+  Bytes id(8, 1);
+  GTLS_PskParams psk;
+  std::memset(&psk, 0, sizeof psk);
+  psk.identity = id.data();
+  psk.identity_len = id.size();
+  psk.binder_len = 32;
+  p.psk = &psk;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID);
+  p.early_data = 1;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID);
+}
+
+TEST(ClientHello12, TheVersionMaskAndEachFamilysSuitesAreChecked) {
+  GTLS_HelloParams p = params12(0);
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "no version";
+  p = params12(GTLS_VERSION_TLS13 | 0x80u);
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "an unknown version bit";
+  p = params12(GTLS_VERSION_TLS12);
+  p.tls12_suite_count = 0;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID);
+  p = params12(GTLS_VERSION_TLS12);
+  p.tls12_suites = nullptr;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID);
+  p = params12(GTLS_VERSION_TLS12);
+  p.suites = nullptr;
+  p.suite_count = 0;
+  EXPECT_EQ(build_into(p), GTLS_OK) << "1.3 suites are not needed without 1.3";
+  p = params12(GTLS_VERSION_TLS13);
+  p.tls12_suites = nullptr;
+  p.tls12_suite_count = 0;
+  EXPECT_EQ(build_into(p), GTLS_OK) << "nor 1.2 suites without 1.2";
+}
+
+TEST(ClientHello12, SignatureAlgorithmsCertFollowsSignatureAlgorithmsWhenConfigured) {
+  const GCERT_SigScheme cert[] = {GCERT_SIG_ED25519, GCERT_SIG_RSA_PKCS1_SHA256};
+  for (unsigned v : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12,
+           GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    GTLS_HelloParams p = params12(v);
+    GTLS_ClientHello h;
+    ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+    EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT),
+        nullptr) << "not sent unless configured";
+    p.sig_algs_cert = cert;
+    p.sig_alg_cert_count = 2;
+    ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+    EXPECT_EQ(ext_data(h, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT),
+        (Bytes{0, 4, 0x08, 0x07, 0x04, 0x01}));
+    std::vector<unsigned> order = ext_order(h);
+    auto sa = std::find(order.begin(), order.end(), GTLS_EXT_SIGNATURE_ALGORITHMS);
+    ASSERT_NE(sa, order.end());
+    ASSERT_NE(sa + 1, order.end());
+    EXPECT_EQ(*(sa + 1), GTLS_EXT_SIGNATURE_ALGORITHMS_CERT);
+  }
+  GTLS_HelloParams p = params12(GTLS_VERSION_TLS13);
+  p.sig_alg_cert_count = 1;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a count with no list";
+}
+
+TEST(ServerHello12, RecordsTheFiveExtensionsAndTheirBodiesWithoutJudging) {
+  GTLS_Limits l = limits();
+  Bytes body = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes{9}),
+      ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{1, 7}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{1, 2}),
+      ext(GTLS_EXT_ALPN, Bytes{0, 3, 2, 'h', '2'}), ext(GTLS_EXT_SERVER_NAME, Bytes{5})},
+      true, 0xc02b);
+  GTLS_ServerHello s;
+  ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &s), GTLS_OK);
+  EXPECT_EQ(s.flags, GTLS_SH_FLAGS_TLS12);
+  EXPECT_EQ(Bytes(s.ems, s.ems + s.ems_len), (Bytes{9}));
+  EXPECT_EQ(Bytes(s.renegotiation, s.renegotiation + s.renegotiation_len), (Bytes{1, 7}));
+  EXPECT_EQ(Bytes(s.point_formats, s.point_formats + s.point_formats_len), (Bytes{1, 2}));
+  EXPECT_EQ(Bytes(s.alpn, s.alpn + s.alpn_len), (Bytes{0, 3, 2, 'h', '2'}));
+  EXPECT_EQ(Bytes(s.server_name, s.server_name + s.server_name_len), (Bytes{5}));
+  EXPECT_EQ(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
+  Bytes dup = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes()),
+      ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes())}, true, 0xc02b);
+  EXPECT_EQ(gtls_msg_parse_server_hello(dup.data(), dup.size(), &l, &s), GTLS_ERR_PROTOCOL);
+}
+
+TEST(Alpn12, AnAnswerNamesExactlyOneProtocol) {
+  const unsigned char * n = nullptr;
+  size_t len = 0;
+  Bytes one{0, 3, 2, 'h', '2'};
+  ASSERT_EQ(gtls_msg_parse_alpn_answer(one.data(), one.size(), &n, &len), GTLS_OK);
+  EXPECT_EQ(Bytes(n, n + len), (Bytes{'h', '2'}));
+  for (const Bytes & bad : {Bytes{0, 6, 2, 'h', '2', 2, 'h', '3'}, Bytes{0, 1, 0}, Bytes{0, 0},
+           Bytes{0, 3, 2, 'h', '2', 0}, Bytes{0, 4, 2, 'h', '2'}, Bytes()}) {
+    EXPECT_EQ(gtls_msg_parse_alpn_answer(bad.data(), bad.size(), &n, &len), GTLS_ERR_CORRUPT)
+        << to_hex(bad);
+  }
+}
+
+TEST(PointFormats, UncompressedIsFoundAndAMalformedListRefused) {
+  int has = -1;
+  Bytes good{2, 1, 0};
+  ASSERT_EQ(gtls_msg_parse_point_formats(good.data(), good.size(), &has), GTLS_OK);
+  EXPECT_EQ(has, 1);
+  Bytes without{1, 1};
+  ASSERT_EQ(gtls_msg_parse_point_formats(without.data(), without.size(), &has), GTLS_OK);
+  EXPECT_EQ(has, 0);
+  for (const Bytes & bad : {Bytes(), Bytes{0}, Bytes{2, 0}, Bytes{1, 0, 0}}) {
+    EXPECT_EQ(gtls_msg_parse_point_formats(bad.data(), bad.size(), &has), GTLS_ERR_CORRUPT)
+        << to_hex(bad);
+  }
+}
+
+namespace {
+
+Bytes certificate12_body(const std::vector<Bytes> & certs) {
+  Bytes list;
+  for (const Bytes & c : certs) {
+    put24(list, c.size());
+    put(list, c);
+  }
+  Bytes b;
+  put24(b, list.size());
+  put(b, list);
+  return b;
+}
+
+}  // namespace
+
+TEST(Certificate12, ParsesAChainWithNoContextAndNoEntryExtensions) {
+  GTLS_Limits l = limits();
+  Bytes body = certificate12_body({Bytes(10, 1), Bytes(20, 2)});
+  GTLS_CertificateMsg c;
+  ASSERT_EQ(gtls_msg_parse_certificate12(body.data(), body.size(), &l, &c), GTLS_OK);
+  ASSERT_EQ(c.count, 2u);
+  EXPECT_EQ(c.der_len[1], 20u);
+  EXPECT_EQ(c.der[1][0], 2);
+  EXPECT_EQ(c.context_len, 0u);
+  EXPECT_FALSE(c.has_entry_extensions);
+}
+
+TEST(Certificate12, AnEmptyListAnEmptyCertificateAndEveryTruncationAreDecodeErrors) {
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  Bytes none = certificate12_body({});
+  EXPECT_EQ(gtls_msg_parse_certificate12(none.data(), none.size(), &l, &c), GTLS_ERR_CORRUPT);
+  Bytes zero = certificate12_body({Bytes()});
+  EXPECT_EQ(gtls_msg_parse_certificate12(zero.data(), zero.size(), &l, &c), GTLS_ERR_CORRUPT);
+  Bytes body = certificate12_body({Bytes(10, 1), Bytes(12, 2)});
+  for (size_t n = 0; n < body.size(); n++) {
+    EXPECT_EQ(gtls_msg_parse_certificate12(body.data(), n, &l, &c), GTLS_ERR_CORRUPT) << n;
+  }
+  body.push_back(0);
+  EXPECT_EQ(gtls_msg_parse_certificate12(body.data(), body.size(), &l, &c), GTLS_ERR_CORRUPT);
+}
+
+TEST(Certificate12, CountAndSizeCapsAreLimitsAtTheirEdges) {
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  l.max_certificates = 2;
+  Bytes three = certificate12_body({Bytes(4, 1), Bytes(4, 1), Bytes(4, 1)});
+  EXPECT_EQ(gtls_msg_parse_certificate12(three.data(), three.size(), &l, &c), GTLS_ERR_LIMIT);
+  Bytes two = certificate12_body({Bytes(4, 1), Bytes(4, 1)});
+  EXPECT_EQ(gtls_msg_parse_certificate12(two.data(), two.size(), &l, &c), GTLS_OK);
+  l.max_certificate_bytes = 50;
+  Bytes big = certificate12_body({Bytes(51, 1)});
+  EXPECT_EQ(gtls_msg_parse_certificate12(big.data(), big.size(), &l, &c), GTLS_ERR_LIMIT);
+  Bytes edge = certificate12_body({Bytes(50, 1)});
+  EXPECT_EQ(gtls_msg_parse_certificate12(edge.data(), edge.size(), &l, &c), GTLS_OK);
+  l = limits();
+  l.max_certificates = 1000;
+  std::vector<Bytes> many(GTLS_CERT_MAX + 1, Bytes(4, 1));
+  Bytes lots = certificate12_body(many);
+  EXPECT_EQ(gtls_msg_parse_certificate12(lots.data(), lots.size(), &l, &c), GTLS_ERR_LIMIT);
+}
+
+TEST(Certificate12, TheBuilderWritesWhatTheParserReads) {
+  Bytes a(7, 0xaa);
+  Bytes b2(9, 0xbb);
+  const unsigned char * der[2] = {a.data(), b2.data()};
+  size_t lens[2] = {a.size(), b2.size()};
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_certificate12(der, lens, 2, &b), GTLS_OK);
+  Bytes m(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  EXPECT_EQ(m[0], GTLS_HS_CERTIFICATE);
+  EXPECT_EQ(Bytes(m.begin() + 4, m.end()), certificate12_body({a, b2}));
+  gtls_buf_init(&b, nullptr, 4096);
+  EXPECT_EQ(gtls_msg_build_certificate12(der, lens, 0, &b), GTLS_ERR_INVALID);
+  lens[1] = 0;
+  EXPECT_EQ(gtls_msg_build_certificate12(der, lens, 2, &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(b.len, 0u) << "nothing is written for a refused chain";
+  gtls_buf_free(&b);
+}
+
+namespace {
+
+Bytes ske_body(unsigned type, unsigned group, const Bytes & point, unsigned scheme,
+    const Bytes & sig) {
+  Bytes b{static_cast<unsigned char>(type)};
+  put16(b, group);
+  b.push_back(point.size());
+  put(b, point);
+  put16(b, scheme);
+  put16(b, sig.size());
+  put(b, sig);
+  return b;
+}
+
+}  // namespace
+
+TEST(ServerKeyExchange12, ParsesTheParamsThePointAndTheSignature) {
+  GTLS_Limits l = limits();
+  Bytes point(32, 0x42);
+  Bytes body = ske_body(3, 0x1d, point, 0x0403, Bytes(70, 0x55));
+  GTLS_ServerKeyExchange k;
+  ASSERT_EQ(gtls_msg_parse_server_key_exchange(body.data(), body.size(), &l, &k), GTLS_OK);
+  EXPECT_EQ(k.group, 0x1du);
+  EXPECT_EQ(Bytes(k.point, k.point + k.point_len), point);
+  EXPECT_EQ(k.params, body.data());
+  EXPECT_EQ(k.params_len, 1u + 2u + 1u + 32u) << "what the signature covers after the randoms";
+  EXPECT_EQ(k.scheme, 0x0403u);
+  EXPECT_EQ(k.signature_len, 70u);
+  EXPECT_EQ(k.signature, body.data() + k.params_len + 4);
+}
+
+TEST(ServerKeyExchange12, OnlyANamedCurveIsRead) {
+  GTLS_Limits l = limits();
+  GTLS_ServerKeyExchange k;
+  for (unsigned type : {0u, 1u, 2u, 4u, 255u}) {
+    Bytes body = ske_body(type, 0x1d, Bytes(32, 1), 0x0403, Bytes(8, 1));
+    EXPECT_EQ(gtls_msg_parse_server_key_exchange(body.data(), body.size(), &l, &k),
+        GTLS_ERR_PROTOCOL) << type;
+  }
+}
+
+TEST(ServerKeyExchange12, EmptyPartsEveryTruncationAndATrailingByteAreDecodeErrors) {
+  GTLS_Limits l = limits();
+  GTLS_ServerKeyExchange k;
+  Bytes nopoint = ske_body(3, 0x1d, Bytes(), 0x0403, Bytes(8, 1));
+  EXPECT_EQ(gtls_msg_parse_server_key_exchange(nopoint.data(), nopoint.size(), &l, &k),
+      GTLS_ERR_CORRUPT);
+  Bytes nosig = ske_body(3, 0x1d, Bytes(32, 1), 0x0403, Bytes());
+  EXPECT_EQ(gtls_msg_parse_server_key_exchange(nosig.data(), nosig.size(), &l, &k),
+      GTLS_ERR_CORRUPT);
+  Bytes body = ske_body(3, 0x17, Bytes(65, 4), 0x0804, Bytes(16, 1));
+  for (size_t n = 0; n < body.size(); n++) {
+    EXPECT_EQ(gtls_msg_parse_server_key_exchange(body.data(), n, &l, &k), GTLS_ERR_CORRUPT) << n;
+  }
+  body.push_back(0);
+  EXPECT_EQ(gtls_msg_parse_server_key_exchange(body.data(), body.size(), &l, &k),
+      GTLS_ERR_CORRUPT);
+}
+
+TEST(ServerKeyExchange12, ASignatureOverTheCapIsALimitAtItsEdge) {
+  GTLS_Limits l = limits();
+  l.max_signature_bytes = 100;
+  GTLS_ServerKeyExchange k;
+  Bytes edge = ske_body(3, 0x1d, Bytes(32, 1), 0x0403, Bytes(100, 1));
+  EXPECT_EQ(gtls_msg_parse_server_key_exchange(edge.data(), edge.size(), &l, &k), GTLS_OK);
+  Bytes over = ske_body(3, 0x1d, Bytes(32, 1), 0x0403, Bytes(101, 1));
+  EXPECT_EQ(gtls_msg_parse_server_key_exchange(over.data(), over.size(), &l, &k),
+      GTLS_ERR_LIMIT);
+}
+
+TEST(ServerKeyExchange12, TheBuildersWriteWhatTheParserReads) {
+  Bytes point(65, 4);
+  Bytes sig(72, 0x30);
+  GTLS_Buf params;
+  gtls_buf_init(&params, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_ecdh_params(0x17, point.data(), point.size(), &params), GTLS_OK);
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_server_key_exchange(params.data, params.len, 0x0403, sig.data(),
+                sig.size(), &b), GTLS_OK);
+  Bytes m(b.data, b.data + b.len);
+  EXPECT_EQ(m[0], GTLS_HS_SERVER_KEY_EXCHANGE);
+  EXPECT_EQ(Bytes(m.begin() + 4, m.end()), ske_body(3, 0x17, point, 0x0403, sig));
+  EXPECT_EQ(gtls_msg_build_ecdh_params(0x17, point.data(), 0, &params), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_ecdh_params(0x17, point.data(), 256, &params), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_server_key_exchange(params.data, params.len, 0x0403, sig.data(), 0,
+                &b), GTLS_ERR_INVALID);
+  gtls_buf_free(&params);
+  gtls_buf_free(&b);
+}
+
+TEST(EmptyMessages12, ServerHelloDoneAndHelloRequestHaveNoBody) {
+  EXPECT_EQ(gtls_msg_parse_server_hello_done(nullptr, 0), GTLS_OK);
+  EXPECT_EQ(gtls_msg_parse_hello_request(nullptr, 0), GTLS_OK);
+  unsigned char one = 0;
+  EXPECT_EQ(gtls_msg_parse_server_hello_done(&one, 1), GTLS_ERR_CORRUPT);
+  EXPECT_EQ(gtls_msg_parse_hello_request(&one, 1), GTLS_ERR_CORRUPT);
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 64);
+  ASSERT_EQ(gtls_msg_build_server_hello_done(&b), GTLS_OK);
+  ASSERT_EQ(gtls_msg_build_hello_request(&b), GTLS_OK);
+  EXPECT_EQ(Bytes(b.data, b.data + b.len), (Bytes{14, 0, 0, 0, 0, 0, 0, 0}));
+  gtls_buf_free(&b);
+  EXPECT_EQ(gtls_msg_build_server_hello_done(nullptr), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_hello_request(nullptr), GTLS_ERR_INVALID);
+}
+
+TEST(ClientKeyExchange12, ThePointRoundTripsAndAMalformedOneIsRefused) {
+  Bytes point(97, 4);
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 4096);
+  ASSERT_EQ(gtls_msg_build_client_key_exchange(point.data(), point.size(), &b), GTLS_OK);
+  Bytes m(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  ASSERT_EQ(m.size(), 4u + 1u + 97u);
+  EXPECT_EQ(m[0], GTLS_HS_CLIENT_KEY_EXCHANGE);
+  EXPECT_EQ(m[3], 98);
+  EXPECT_EQ(m[4], 97);
+  const unsigned char * p = nullptr;
+  size_t n = 0;
+  ASSERT_EQ(gtls_msg_parse_client_key_exchange(m.data() + 4, m.size() - 4, &p, &n), GTLS_OK);
+  EXPECT_EQ(Bytes(p, p + n), point);
+  for (size_t cut = 0; cut + 4 < m.size(); cut++) {
+    EXPECT_EQ(gtls_msg_parse_client_key_exchange(m.data() + 4, cut, &p, &n), GTLS_ERR_CORRUPT)
+        << cut;
+  }
+  m.push_back(0);
+  EXPECT_EQ(gtls_msg_parse_client_key_exchange(m.data() + 4, m.size() - 4, &p, &n),
+      GTLS_ERR_CORRUPT);
+  Bytes empty{0};
+  EXPECT_EQ(gtls_msg_parse_client_key_exchange(empty.data(), 1, &p, &n), GTLS_ERR_CORRUPT);
+  gtls_buf_init(&b, nullptr, 4096);
+  EXPECT_EQ(gtls_msg_build_client_key_exchange(point.data(), 0, &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_client_key_exchange(point.data(), 256, &b), GTLS_ERR_INVALID);
   gtls_buf_free(&b);
 }
 

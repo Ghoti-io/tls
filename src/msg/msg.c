@@ -416,16 +416,65 @@ static void write_key_share(GTLS_Buf * b, const GTLS_KeyShare * share) {
   gtls_buf_end(b, at, 2);
 }
 
+/** A signature_algorithms or signature_algorithms_cert extension listing @p count schemes. */
+static void write_schemes(GTLS_Buf * b, unsigned type,
+    const GCERT_SigScheme * schemes, size_t count) {
+  size_t at;
+  size_t list;
+  size_t i;
+
+  ext_begin(b, type, &at);
+  list = gtls_buf_begin(b, 2);
+  for (i = 0; i < count; i++) {
+    gtls_buf_u16(b, (unsigned)schemes[i]);
+  }
+  gtls_buf_end(b, list, 2);
+  gtls_buf_end(b, at, 2);
+}
+
+/**
+ * The three extensions a client offering TLS 1.2 sends: ec_point_formats
+ * with uncompressed alone (RFC 8422 section 5.1.2; RFC 9325 section 4.2.1),
+ * an empty extended_master_secret (RFC 7627 section 5.1), and
+ * renegotiation_info with an empty renegotiated_connection (RFC 5746 section
+ * 3.4), which is never anything else because nothing here renegotiates.
+ */
+static void write_tls12_exts(GTLS_Buf * b) {
+  size_t at;
+
+  ext_begin(b, GTLS_EXT_EC_POINT_FORMATS, &at);
+  gtls_buf_u8(b, 1);
+  gtls_buf_u8(b, GTLS_POINT_FORMAT_UNCOMPRESSED);
+  gtls_buf_end(b, at, 2);
+  ext_begin(b, GTLS_EXT_EXTENDED_MASTER_SECRET, &at);
+  gtls_buf_end(b, at, 2);
+  ext_begin(b, GTLS_EXT_RENEGOTIATION_INFO, &at);
+  gtls_buf_u8(b, 0);
+  gtls_buf_end(b, at, 2);
+}
+
 GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
     GTLS_Buf * out) {
   size_t at;
   size_t list;
   size_t ext_at;
   size_t i;
+  int v13;
+  int v12;
 
-  if (p == NULL || out == NULL || p->suites == NULL || p->suite_count == 0 ||
+  if (p == NULL || out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  v13 = (p->versions & GTLS_VERSION_TLS13) != 0;
+  v12 = (p->versions & GTLS_VERSION_TLS12) != 0;
+  if ((p->versions & ~(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12)) != 0 ||
+      (!v13 && !v12) ||
+      (v13 && (p->suites == NULL || p->suite_count == 0)) ||
+      (v12 && (p->tls12_suites == NULL || p->tls12_suite_count == 0)) ||
+      (!v13 && (p->psk != NULL || p->early_data)) ||
       p->groups == NULL || p->group_count == 0 || p->sig_algs == NULL ||
       p->sig_alg_count == 0 || (p->session_id_len != 0 && p->session_id_len != 32u) ||
+      (p->sig_algs_cert == NULL && p->sig_alg_cert_count != 0) ||
       (p->host == NULL && p->host_len != 0) ||
       (p->early_data && p->psk == NULL) ||
       (p->psk != NULL && (p->psk->identity == NULL || p->psk->identity_len == 0 ||
@@ -439,9 +488,13 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
   (void)gtls_buf_append(out, p->random, 32);
   gtls_buf_u8(out, (unsigned)p->session_id_len);
   (void)gtls_buf_append(out, p->session_id, p->session_id_len);
-  gtls_buf_u16(out, (unsigned)(2u * p->suite_count));
-  for (i = 0; i < p->suite_count; i++) {
+  gtls_buf_u16(out, (unsigned)(2u * ((v13 ? p->suite_count : 0u) +
+      (v12 ? p->tls12_suite_count : 0u))));
+  for (i = 0; v13 && i < p->suite_count; i++) {
     gtls_buf_u16(out, (unsigned)p->suites[i]);
+  }
+  for (i = 0; v12 && i < p->tls12_suite_count; i++) {
+    gtls_buf_u16(out, (unsigned)p->tls12_suites[i]);
   }
   gtls_buf_u8(out, 1);
   gtls_buf_u8(out, 0);
@@ -464,13 +517,11 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
   gtls_buf_end(out, list, 2);
   gtls_buf_end(out, at, 2);
 
-  ext_begin(out, GTLS_EXT_SIGNATURE_ALGORITHMS, &at);
-  list = gtls_buf_begin(out, 2);
-  for (i = 0; i < p->sig_alg_count; i++) {
-    gtls_buf_u16(out, (unsigned)p->sig_algs[i]);
+  write_schemes(out, GTLS_EXT_SIGNATURE_ALGORITHMS, p->sig_algs, p->sig_alg_count);
+  if (p->sig_alg_cert_count != 0) {
+    write_schemes(out, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, p->sig_algs_cert,
+        p->sig_alg_cert_count);
   }
-  gtls_buf_end(out, list, 2);
-  gtls_buf_end(out, at, 2);
 
   if (p->alpn_len != 0) {
     ext_begin(out, GTLS_EXT_ALPN, &at);
@@ -479,12 +530,21 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
     gtls_buf_end(out, list, 2);
     gtls_buf_end(out, at, 2);
   }
-  ext_begin(out, GTLS_EXT_SUPPORTED_VERSIONS, &at);
-  gtls_buf_u8(out, 2);
-  gtls_buf_u16(out, 0x0304);
-  gtls_buf_end(out, at, 2);
-
-  write_key_share(out, &p->share);
+  if (v13) {
+    /* A 1.2-only client sends no supported_versions (RFC 8446 section 4.2.1
+     * defines it for negotiating 1.3), and so looks like any 1.2 client. */
+    ext_begin(out, GTLS_EXT_SUPPORTED_VERSIONS, &at);
+    gtls_buf_u8(out, v12 ? 4u : 2u);
+    gtls_buf_u16(out, 0x0304);
+    if (v12) {
+      gtls_buf_u16(out, 0x0303);
+    }
+    gtls_buf_end(out, at, 2);
+    write_key_share(out, &p->share);
+  }
+  if (v12) {
+    write_tls12_exts(out);
+  }
   if (p->psk != NULL) {
     write_psk_modes(out);
   }
@@ -726,6 +786,31 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
         }
         s.flags |= GTLS_SH_FLAG_PSK;
         break;
+      case GTLS_EXT_EXTENDED_MASTER_SECRET:
+        s.ems = exts[i].data;
+        s.ems_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_EMS;
+        break;
+      case GTLS_EXT_RENEGOTIATION_INFO:
+        s.renegotiation = exts[i].data;
+        s.renegotiation_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_RENEGOTIATION;
+        break;
+      case GTLS_EXT_EC_POINT_FORMATS:
+        s.point_formats = exts[i].data;
+        s.point_formats_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_POINT_FORMATS;
+        break;
+      case GTLS_EXT_ALPN:
+        s.alpn = exts[i].data;
+        s.alpn_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_ALPN;
+        break;
+      case GTLS_EXT_SERVER_NAME:
+        s.server_name = exts[i].data;
+        s.server_name_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_SERVER_NAME;
+        break;
       default:
         if ((s.flags & GTLS_SH_FLAG_UNKNOWN) == 0) {
           s.unknown_ext = exts[i].type;
@@ -743,6 +828,59 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
 }
 
 /* -------------------------------------------------- EncryptedExtensions etc. */
+
+GTLS_Result gtls_msg_parse_alpn_answer(const unsigned char * data, size_t len,
+    const unsigned char ** name, size_t * name_len) {
+  GTLS_Reader list;
+  GTLS_Reader one;
+  GTLS_Reader whole;
+  GTLS_Result result;
+
+  gtls_reader_init(&whole, data, len);
+  result = gtls_reader_vector(&whole, 2, 2, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&whole);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&list, 1, 1, 0, &one);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&list); /* exactly one protocol */
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  *name = one.p;
+  *name_len = one.len;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_point_formats(const unsigned char * data,
+    size_t len, int * has_uncompressed) {
+  GTLS_Reader whole;
+  GTLS_Reader list;
+  GTLS_Result result;
+  int found = 0;
+
+  gtls_reader_init(&whole, data, len);
+  result = gtls_reader_vector(&whole, 1, 1, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&whole);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  while (gtls_reader_left(&list) != 0) {
+    unsigned f = 0;
+
+    (void)gtls_reader_u8(&list, &f);
+    if (f == GTLS_POINT_FORMAT_UNCOMPRESSED) {
+      found = 1;
+    }
+  }
+  *has_uncompressed = found;
+  return GTLS_OK;
+}
 
 GTLS_Result gtls_msg_parse_encrypted_extensions(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_EncryptedExtensions * out) {
@@ -763,27 +901,11 @@ GTLS_Result gtls_msg_parse_encrypted_extensions(const void * body, size_t len,
   }
   e = gtls_msg_find_ext(ee.exts, ee.ext_count, GTLS_EXT_ALPN);
   if (e != NULL) {
-    GTLS_Reader list;
-    GTLS_Reader name;
-    GTLS_Reader whole;
-
-    gtls_reader_init(&whole, e->data, e->len);
-    result = gtls_reader_vector(&whole, 2, 2, 0, &list);
-    if (result == GTLS_OK) {
-      result = gtls_reader_end(&whole);
-    }
-    if (result == GTLS_OK) {
-      result = gtls_reader_vector(&list, 1, 1, 0, &name);
-    }
-    if (result == GTLS_OK) {
-      result = gtls_reader_end(&list); /* exactly one protocol */
-    }
+    result = gtls_msg_parse_alpn_answer(e->data, e->len, &ee.alpn, &ee.alpn_len);
     if (result != GTLS_OK) {
       return result;
     }
     ee.has_alpn = 1;
-    ee.alpn = name.p;
-    ee.alpn_len = name.len;
   }
   e = gtls_msg_find_ext(ee.exts, ee.ext_count, GTLS_EXT_SERVER_NAME);
   if (e != NULL) {
@@ -860,6 +982,134 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     }
   }
   *out = c;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertificateMsg * out) {
+  GTLS_Reader r;
+  GTLS_Reader list;
+  GTLS_CertificateMsg c;
+  size_t max = limits->max_certificates;
+  GTLS_Result result;
+
+  memset(&c, 0, sizeof c);
+  if (max > GTLS_CERT_MAX) {
+    max = GTLS_CERT_MAX;
+  }
+  gtls_reader_init(&r, body, len);
+  /* certificate_list<0..2^24-1>, but an empty one from a server is a
+   * decode_error here: a 1.2 server that sends a Certificate has to send its
+   * own (RFC 5246 section 7.4.2), and nothing it could mean is useful. */
+  result = gtls_reader_vector(&r, 3, 1, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  while (gtls_reader_left(&list) != 0) {
+    unsigned n;
+    const unsigned char * der;
+
+    result = gtls_reader_u24(&list, &n);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    if (n == 0) {
+      return GTLS_ERR_CORRUPT;
+    }
+    if (c.count >= max || n > limits->max_certificate_bytes) {
+      return GTLS_ERR_LIMIT;
+    }
+    result = gtls_reader_bytes(&list, n, &der);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    c.der[c.count] = der;
+    c.der_len[c.count] = n;
+    c.count++;
+  }
+  *out = c;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_server_key_exchange(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_ServerKeyExchange * out) {
+  GTLS_Reader r;
+  GTLS_Reader v;
+  GTLS_ServerKeyExchange k;
+  unsigned type = 0;
+  GTLS_Result result;
+
+  memset(&k, 0, sizeof k);
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_u8(&r, &type);
+  if (result == GTLS_OK && type != GTLS_CURVE_TYPE_NAMED) {
+    return GTLS_ERR_PROTOCOL;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_u16(&r, &k.group);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&r, 1, 1, 0, &v);
+    k.point = v.p;
+    k.point_len = v.len;
+  }
+  if (result == GTLS_OK) {
+    k.params = body;
+    k.params_len = r.pos;
+    result = gtls_reader_u16(&r, &k.scheme);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&r, 2, 1, 0, &v);
+    k.signature = v.p;
+    k.signature_len = v.len;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if (k.signature_len > limits->max_signature_bytes) {
+    return GTLS_ERR_LIMIT;
+  }
+  *out = k;
+  return GTLS_OK;
+}
+
+/** A TLS 1.2 message that has no body has none: anything else is decode_error. */
+static GTLS_Result empty12(size_t len) {
+  return len != 0 ? GTLS_ERR_CORRUPT : GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_server_hello_done(const void * body, size_t len) {
+  (void)body;
+  return empty12(len);
+}
+
+GTLS_Result gtls_msg_parse_hello_request(const void * body, size_t len) {
+  (void)body;
+  return empty12(len);
+}
+
+GTLS_Result gtls_msg_parse_client_key_exchange(const void * body, size_t len,
+    const unsigned char ** point, size_t * point_len) {
+  GTLS_Reader r;
+  GTLS_Reader v;
+  GTLS_Result result;
+
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_vector(&r, 1, 1, 0, &v);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  *point = v.p;
+  *point_len = v.len;
   return GTLS_OK;
 }
 
@@ -1395,6 +1645,100 @@ GTLS_Result gtls_msg_build_certificate(const unsigned char * const * der,
     gtls_buf_u16(out, 0); /* no entry extensions */
   }
   gtls_buf_end(out, list, 3);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_certificate12(const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out) {
+  size_t start;
+  size_t list;
+  size_t i;
+
+  if (der == NULL || der_len == NULL || out == NULL || count == 0 ||
+      count > GTLS_CERT_MAX) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < count; i++) {
+    if (der[i] == NULL || der_len[i] == 0 || der_len[i] > 0xffffffu) {
+      return GTLS_ERR_INVALID;
+    }
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_CERTIFICATE);
+  list = gtls_buf_begin(out, 3);
+  for (i = 0; i < count; i++) {
+    gtls_buf_u24(out, (unsigned)der_len[i]);
+    (void)gtls_buf_append(out, der[i], der_len[i]);
+  }
+  gtls_buf_end(out, list, 3);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_ecdh_params(unsigned group, const void * point,
+    size_t point_len, GTLS_Buf * out) {
+  if (point == NULL || point_len == 0 || point_len > 255u || group > 0xffffu ||
+      out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  gtls_buf_u8(out, GTLS_CURVE_TYPE_NAMED);
+  gtls_buf_u16(out, group);
+  gtls_buf_u8(out, (unsigned)point_len);
+  (void)gtls_buf_append(out, point, point_len);
+  return out->err;
+}
+
+GTLS_Result gtls_msg_build_server_key_exchange(const void * params,
+    size_t params_len, unsigned scheme, const void * signature,
+    size_t signature_len, GTLS_Buf * out) {
+  size_t start;
+
+  if (params == NULL || params_len == 0 || signature == NULL ||
+      signature_len == 0 || signature_len > 0xffffu || scheme > 0xffffu ||
+      out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_SERVER_KEY_EXCHANGE);
+  (void)gtls_buf_append(out, params, params_len);
+  gtls_buf_u16(out, scheme);
+  gtls_buf_u16(out, (unsigned)signature_len);
+  (void)gtls_buf_append(out, signature, signature_len);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_server_hello_done(GTLS_Buf * out) {
+  size_t start;
+
+  if (out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_SERVER_HELLO_DONE);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_hello_request(GTLS_Buf * out) {
+  size_t start;
+
+  if (out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_HELLO_REQUEST);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_client_key_exchange(const void * point,
+    size_t point_len, GTLS_Buf * out) {
+  size_t start;
+
+  if (point == NULL || point_len == 0 || point_len > 255u || out == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_CLIENT_KEY_EXCHANGE);
+  gtls_buf_u8(out, (unsigned)point_len);
+  (void)gtls_buf_append(out, point, point_len);
   return finish_message(out, start);
 }
 

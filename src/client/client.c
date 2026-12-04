@@ -650,6 +650,7 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
     (void)gsec_wipe(&p, sizeof p);
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  p.versions = c->context->versions;
   p.suites = c->context->suites;
   p.suite_count = c->context->suite_count;
   p.host = c->host_is_ip ? NULL : (const char *)c->host;

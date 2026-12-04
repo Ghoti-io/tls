@@ -510,6 +510,7 @@ Bytes crafted_hello(const Env & e, const GTLS_Session * session, const GTLS_Suit
   static const GCERT_SigScheme sigs[] = {GCERT_SIG_ED25519};
   GTLS_HelloParams hp;
   std::memset(&hp, 0, sizeof hp);
+  hp.versions = GTLS_VERSION_TLS13;
   hp.suites = suites;
   hp.suite_count = suite_count;
   hp.host = e.cred->name.data();
@@ -730,6 +731,7 @@ TEST(Resume, ABinderOfTheWrongLengthForTheTicketIsAlsoABadBinder) {
   static const GCERT_SigScheme sigs[] = {GCERT_SIG_ED25519};
   GTLS_HelloParams hp;
   std::memset(&hp, 0, sizeof hp);
+  hp.versions = GTLS_VERSION_TLS13;
   hp.suites = suites;
   hp.suite_count = 1;
   hp.host = e.cred->name.data();

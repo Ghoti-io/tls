@@ -461,6 +461,7 @@ GTLS_HelloParams hello_params(const GTLS_PskParams * psk) {
   static const GCERT_SigScheme sigs[] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_ED25519};
   GTLS_HelloParams p;
   std::memset(&p, 0, sizeof p);
+  p.versions = GTLS_VERSION_TLS13;
   for (int i = 0; i < 32; i++) {
     p.random[i] = static_cast<unsigned char>(i);
   }

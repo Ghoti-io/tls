@@ -295,6 +295,7 @@ TEST(EarlyKat, TheClientHelloBuilderOffersEarlyDataOnlyWithAPskAndTheRetryDropsI
   const unsigned char identity[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 
   std::memset(&p, 0, sizeof p);
+  p.versions = GTLS_VERSION_TLS13;
   p.suites = suites;
   p.suite_count = 1;
   p.groups = groups;
