@@ -53,6 +53,23 @@ const Case kCases[] = {
     {"SupportedVersionsToAClientThatSentNone", "ed",
         [](Run12 & t) { t.o.supported_version = 0x0304; },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
+    {"HelloRetryRandomWithoutSupportedVersions", "ed", [](Run12 & t) {
+          t.o.mut_sh = [](Bytes & m) {
+            static const unsigned char hrr[32] = {0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
+                0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
+                0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+            std::copy(hrr, hrr + 32, m.begin() + 6);  /* after the header and legacy_version */
+          };
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"HelloRetryRandomWithoutSupportedVersionsToADualClient", "ed", [](Run12 & t) {
+          dual(t);
+          t.o.mut_sh = [](Bytes & m) {
+            static const unsigned char hrr[32] = {0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
+                0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb,
+                0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+            std::copy(hrr, hrr + 32, m.begin() + 6);
+          };
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"Tls12SentinelToADualClient", "ed", [](Run12 & t) { dual(t); t.o.sentinel = 2; },
         GTLS_ERR_DOWNGRADE, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"Tls11SentinelToADualClient", "ed", [](Run12 & t) { dual(t); t.o.sentinel = 3; },

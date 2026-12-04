@@ -515,7 +515,7 @@ header as additional data, and the outer type says application data
 | (server) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (client, TLS 1.2) a ServerHello below TLS 1.2 | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
 | (client, TLS 1.2) the TLS 1.1 sentinel in the server's random, or the TLS 1.2 one from a client that offered 1.3 | `GTLS_ERR_DOWNGRADE` | `illegal_parameter` |
-| (client, TLS 1.2) a legacy version above 1.2, `supported_versions` naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (client, TLS 1.2) a legacy version above 1.2, the HelloRetryRequest random without `supported_versions`, `supported_versions` naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (client, TLS 1.2) early data was sent and the server chose 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
 | (client, TLS 1.2) a 1.3 extension in the ServerHello (`key_share`, `pre_shared_key`, `cookie` and the like), `session_ticket`, ALPN or `server_name` not offered, or `supported_versions` to a client that offered only 1.2 (RFC 8446 section 4.2: an answer to an extension never sent); and under 1.3, any of the 1.2-only extensions | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (client, TLS 1.2) no `extended_master_secret` or no `renegotiation_info` | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |

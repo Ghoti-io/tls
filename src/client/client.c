@@ -862,6 +862,12 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   if (sh->legacy_version != 0x0303u) {
     return gtls_conn_illegal(c);
   }
+  if (sh->is_hrr) {
+    /* The HelloRetryRequest random is 1.3's, and a HelloRetryRequest always
+     * carries supported_versions (RFC 8446 section 4.1.4): one without it is
+     * neither a 1.2 ServerHello nor a 1.3 retry. */
+    return gtls_conn_illegal(c);
+  }
   /* RFC 8446 section 4.1.3: a server that speaks 1.3 and answered with 1.2
    * says so in its random, and one that answered with 1.1 or below always
    * does. Either here means someone downgraded the offer. */
