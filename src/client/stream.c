@@ -358,7 +358,12 @@ static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     return GTLS_OK;
   }
   if (body[1] == GTLS_ALERT_USER_CANCELED) {
-    return GTLS_OK; /* a warning that closure follows, section 6.1 */
+    /* A warning that closure follows (section 6.1), ignored; but only so
+     * many times, or ignoring it is a loop a peer can drive. */
+    if (++c->warnings > c->limits.max_warning_alerts) {
+      return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+    }
+    return GTLS_OK;
   }
   /* Every other alert is fatal, whatever its level says (section 6). */
   c->peer_alert = body[1];
@@ -547,8 +552,17 @@ static GTLS_Result process_record_inner(GTLS_Conn * c, int64_t now) {
         result = on_early_data(c, pt, pt_len);
       } else if (c->state != GTLS_STATE_CONNECTED || c->in.len != 0) {
         result = gtls_conn_unexpected(c);
+      } else if (pt_len == 0) {
+        /* Allowed, and worth nothing: a run of them is capped, and it does
+         * not end a run of KeyUpdates, or empty records would launder a
+         * KeyUpdate flood. */
+        result = GTLS_OK;
+        if (++c->empty_run > c->limits.max_empty_records) {
+          result = gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+        }
       } else {
         c->ku_run = 0; /* data between updates: they are not a flood */
+        c->empty_run = 0;
         result = gtls_buf_append(&c->app_in, pt, pt_len);
         if (result != GTLS_OK) {
           /* The room was checked before the record was read. */

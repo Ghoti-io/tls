@@ -116,6 +116,8 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_key_updates = 65536u;
   limits->max_early_skip_bytes = 16384u + 256u + 5u;
   limits->max_early_data_bytes = 16384u;
+  limits->max_empty_records = 32u;
+  limits->max_warning_alerts = 4u;
 }
 
 void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
@@ -155,6 +157,8 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_RESOLVE_ZERO(max_key_updates)
   GTLS_RESOLVE_ZERO(max_early_skip_bytes)
   GTLS_RESOLVE_ZERO(max_early_data_bytes)
+  GTLS_RESOLVE_ZERO(max_empty_records)
+  GTLS_RESOLVE_ZERO(max_warning_alerts)
 #undef GTLS_RESOLVE
 #undef GTLS_RESOLVE_ZERO
 }

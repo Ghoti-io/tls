@@ -154,10 +154,11 @@ fail. `make test` runs no container. `make fuzz` runs the six fuzzers
 - **Limits**: every quantity a peer controls is capped by `GTLS_Limits`
   (message size, whole-handshake size, ClientHello size, certificates,
   extensions, signature, ticket and cookie sizes, tickets, padding in a record,
-  unread data, key updates, queued output). A cap reached is
-  `GTLS_ERR_LIMIT`, never a truncation. 0 in a field is the default, so a cap
-  of zero where it means something (padding, key updates, ticket size, cookie
-  size, early data) is written `GTLS_LIMIT_ZERO`.
+  unread data, key updates, empty records in a row, ignored warning alerts,
+  queued output). A cap reached is `GTLS_ERR_LIMIT`, never a truncation. 0 in
+  a field is the default, so a cap of zero where it means something (padding,
+  key updates, empty records, warnings, ticket size, cookie size, early data)
+  is written `GTLS_LIMIT_ZERO`.
 
 What it checks is in [`documentation/design.md`](documentation/design.md), with
 the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI),
@@ -199,7 +200,7 @@ the message interface (RFC 9001 section 8.3); a limit can be written as zero
 them, with a plant for each wipe. `make check-controls` runs every planted defect
 (`tools/controls.sh`) incrementally.
 
-**Not built, in the order the plan takes them** (`planning/tls.md`): the `http`
+**Not built, in the order they are planned:** the `http`
 adapter; mutual authentication and revocation in the handshake; TLS 1.2;
 QUIC hardening and DTLS.
 Nothing here has run on macOS, and Windows only under wine

@@ -435,12 +435,17 @@ header as additional data, and the outer type says application data
   for a write (handshake records are not counted against it). A request is
   answered once however many arrive before the answer goes out, and not at all
   once this end has sent `close_notify`. `max_key_updates` caps the updates
-  that arrive with no application data between them (a flood), not a
-  connection's life.
+  that arrive with no application data of non-zero length between them (a
+  flood), not a connection's life: an empty record does not end the run, or
+  empty records would launder a flood.
+- **Empty application data** is allowed, and worth nothing to whoever reads
+  it, so at most `max_empty_records` (default 32) arrive in a row; a record
+  with content ends the run.
 - **Closing.** `close_notify` ends this end's writing and is read as the end of
   the peer's. Everything after it is ignored. Any other alert is fatal
   whatever its level says (`user_canceled` excepted), and is
-  `GTLS_ERR_ALERT` with `gtls_conn_peer_alert`. A stream that ends without
+  `GTLS_ERR_ALERT` with `gtls_conn_peer_alert`. `user_canceled` is ignored at
+  most `max_warning_alerts` times (default 4) in a connection. A stream that ends without
   `close_notify` is `GTLS_ERR_TRUNCATED`, which is not `GTLS_ERR_CLOSED`, and
   fails the connection without an alert (there is no one to tell).
 - **Compatibility mode** (RFC 8446 appendix D.4): a client that asked for it
@@ -499,22 +504,27 @@ header as additional data, and the outer type says application data
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | a KeyUpdate that is not 0 or 1 | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
-| more KeyUpdates than `max_key_updates` | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| more KeyUpdates than `max_key_updates` with no application data of non-zero length between them | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| more than `max_empty_records` empty application-data records in a row | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| more `user_canceled` alerts than `max_warning_alerts` in a connection | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | the peer sent a fatal alert | `GTLS_ERR_ALERT` | none |
 | the stream ended without close_notify | `GTLS_ERR_TRUNCATED` | none |
 
 **A cap of zero.** In `GTLS_Limits` a field of 0 is that field's default, so zero
-itself cannot be written. Six fields can be asked for a true zero with
+itself cannot be written. Eight fields can be asked for a true zero with
 `GTLS_LIMIT_ZERO` (`0xffffffff`), which `gtls_limits_resolve` turns into 0 when the
 context is made: `max_record_padding` (a record with any padding is
 `GTLS_ERR_LIMIT`, `record_overflow`), `max_key_updates` (the first KeyUpdate
-received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_ticket_bytes` (a client
+received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_empty_records` (the
+first empty application-data record is `GTLS_ERR_LIMIT`, `unexpected_message`),
+`max_warning_alerts` (the first `user_canceled` is `GTLS_ERR_LIMIT`,
+`unexpected_message`), `max_ticket_bytes` (a client
 keeps no ticket and a server tries no identity; a server with ticket keys is refused
 at the context, as for any size below the largest ticket), `max_cookie_bytes` (a
 HelloRetryRequest with a cookie is `GTLS_ERR_LIMIT`), `max_early_data_bytes` (no
 context may allow early data) and `max_early_skip_bytes` (a server that does not
 take early data fails on the first record of it that costs anything). A cap of
-4294967295 cannot be written for those six. The others have no use for a zero,
+4294967295 cannot be written for those eight. The others have no use for a zero,
 and `max_tickets` is left out on purpose: zero would make every client that
 offers a ticket fatal to a server, which is not what turning resumption off means
 (no ticket keys, or `ticket_count` 0).
@@ -786,7 +796,9 @@ authentication of a record, the size cap, truncation, the dummy-record limit,
 the answer to a KeyUpdate, the automatic update, the alert on a bad record, the
 ALPN overlap, the SNI match, the client's Finished, a second retry, the PSK and early-data rules,
 the version check, and the key-fits-scheme choice; and, from review, the
-plaintext-alert rules, the fragments rule, KeyUpdate's record and its answers,
+plaintext-alert rules, the fragments rule, KeyUpdate's record and its answers
+(and the run an empty record does not end), the caps on empty records and on
+ignored warnings,
 the key of a server's alert, the client's dummy record, ALPN names compared by
 their bytes, what a second ClientHello may change, a context's checks on a chain,
 which identity a name picks, the wire's room for a record, and the result of an

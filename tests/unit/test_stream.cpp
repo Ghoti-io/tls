@@ -1114,6 +1114,127 @@ TEST(KeyUpdate, AZeroCapRefusesTheFirstOneReceived) {
   }
 }
 
+namespace {
+
+/** A record @p from seals under its write key, as its peer will read it. */
+Bytes sealed_by(GTLS_Conn * from, unsigned type, const Bytes & pt) {
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1 << 16);
+  EXPECT_EQ(gtls_record_seal(&from->sec.wr, type, pt.empty() ? nullptr : pt.data(), pt.size(), 0, &b),
+      GTLS_OK);
+  Bytes out(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  return out;
+}
+
+const Bytes kUserCanceled = {1, GTLS_ALERT_USER_CANCELED};
+
+/** The server failed on what it was given: a cap, said with unexpected_message. */
+void expect_capped(Pair & p) {
+  EXPECT_TRUE(gtls_conn_is_failed(p.s.conn));
+  EXPECT_EQ(gtls_conn_failure(p.s.conn), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+}  // namespace
+
+TEST(Caps, ARunOfEmptyApplicationRecordsIsCappedAndContentEndsIt) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  for (bool content_first : {false, true}) {
+    SCOPED_TRACE(content_first ? "after a run ended by content" : "from the start");
+    Pair p(*cred);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    if (content_first) {
+      for (int i = 0; i < 20; i++) {
+        ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_OK) << i;
+      }
+      ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes{'x'})), GTLS_OK);
+    }
+    for (int i = 0; i < 32; i++) {
+      ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_OK)
+          << "empty record " << i << " of the default 32";
+    }
+    EXPECT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_ERR_LIMIT)
+        << "the 33rd in a row";
+    expect_capped(p);
+  }
+}
+
+TEST(Caps, IgnoredWarningsAreCappedOverTheWholeConnection) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  for (int i = 0; i < 4; i++) {
+    ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_ALERT, kUserCanceled)), GTLS_OK) << i;
+    /* Data between them does not reset the count: it is per connection. */
+    ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes{'x'})), GTLS_OK);
+  }
+  EXPECT_FALSE(gtls_conn_is_failed(p.s.conn));
+  EXPECT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_ALERT, kUserCanceled)), GTLS_ERR_LIMIT)
+      << "the fifth";
+  expect_capped(p);
+}
+
+TEST(Caps, EmptyRecordsBetweenKeyUpdatesDoNotEndAFlood) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  p.slimits.max_key_updates = 3;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  for (int i = 0; i < 3; i++) {
+    ASSERT_EQ(gtls_conn_key_update(p.c.conn, 0), GTLS_OK);
+    ASSERT_EQ(give(p.s.conn, take(p.c.conn)), GTLS_OK) << "update " << i;
+    ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_OK)
+        << "an empty record after update " << i;
+  }
+  ASSERT_EQ(gtls_conn_key_update(p.c.conn, 0), GTLS_OK);
+  EXPECT_EQ(give(p.s.conn, take(p.c.conn)), GTLS_ERR_LIMIT)
+      << "an empty record is no data between updates";
+  expect_capped(p);
+}
+
+TEST(Caps, AZeroCapRefusesTheFirstEmptyRecordOrWarning) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  for (bool zero : {false, true}) {
+    SCOPED_TRACE(zero ? "GTLS_LIMIT_ZERO" : "0, the default");
+    {
+      Pair p(*cred);
+      p.slimits.max_empty_records = zero ? GTLS_LIMIT_ZERO : 0;
+      ASSERT_EQ(p.build(), GTLS_OK);
+      p.run();
+      ASSERT_TRUE(p.connected());
+      GTLS_Result r = give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes()));
+      if (zero) {
+        EXPECT_EQ(r, GTLS_ERR_LIMIT);
+        expect_capped(p);
+      } else {
+        EXPECT_EQ(r, GTLS_OK);
+        EXPECT_FALSE(gtls_conn_is_failed(p.s.conn));
+      }
+    }
+    {
+      Pair p(*cred);
+      p.slimits.max_warning_alerts = zero ? GTLS_LIMIT_ZERO : 0;
+      ASSERT_EQ(p.build(), GTLS_OK);
+      p.run();
+      ASSERT_TRUE(p.connected());
+      GTLS_Result r = give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_ALERT, kUserCanceled));
+      if (zero) {
+        EXPECT_EQ(r, GTLS_ERR_LIMIT);
+        expect_capped(p);
+      } else {
+        EXPECT_EQ(r, GTLS_OK);
+        EXPECT_FALSE(gtls_conn_is_failed(p.s.conn));
+      }
+    }
+  }
+}
+
 TEST(KeyUpdate, MalformedAndMisplacedUpdatesAreRefused) {
   std::unique_ptr<Cred> cred = ed_cred();
   auto craft = [](GTLS_Conn * from, const Bytes & msg) {

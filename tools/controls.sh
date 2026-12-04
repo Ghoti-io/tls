@@ -468,6 +468,12 @@ tls12-seal-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return G
 tls12-open-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  n = body_len	if (0) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  n = body_len	testRecord12	Record12.TheCounterAtItsLimit*
 wipe-record12-seal-nonce	src/record/record.c	(void)gsec_wipe(k->nonce, sizeof k->nonce);\n  if (result != GTLS_OK) {\n    (void)gsec_wipe(rec, total);	if (result != GTLS_OK) {\n    (void)gsec_wipe(rec, total);	testRecord12	Record12.TheNonceWorkArea*
 wipe-record12-open-nonce	src/record/record.c	(void)gsec_wipe(k->nonce, sizeof k->nonce);\n  if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, n);	if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, n);	testRecord12	Record12.TheNonceWorkArea*
+empty-record-cap	src/client/stream.c	if (++c->empty_run > c->limits.max_empty_records) {	if (0) {	testStream	Caps.*
+empty-record-run-reset	src/client/stream.c	c->empty_run = 0;	(void)0;	testStream	Caps.ARunOfEmpty*
+warning-alert-cap	src/client/stream.c	if (++c->warnings > c->limits.max_warning_alerts) {	if (0) {	testStream	Caps.*
+key-update-run-content	src/client/stream.c	if (++c->empty_run > c->limits.max_empty_records) {	c->ku_run = 0;\n        if (++c->empty_run > c->limits.max_empty_records) {	testStream	Caps.EmptyRecordsBetweenKeyUpdates*
+limits-empty-records-zero	src/core/core.c	GTLS_RESOLVE_ZERO(max_empty_records)	GTLS_RESOLVE(max_empty_records)	testCore	Limits.AZeroCap*
+limits-warning-alerts-zero	src/core/core.c	GTLS_RESOLVE_ZERO(max_warning_alerts)	GTLS_RESOLVE(max_warning_alerts)	testCore	Limits.AZeroCap*
 PLANTS
 }
 

@@ -1,8 +1,8 @@
 /**
  * @file
  *
- * Results, limits, version and allocator: the contract files every library
- * in the suite has (CONVENTIONS.md section 5).
+ * Results, limits, version and allocator: the contract every library in the
+ * suite carries, in the same shape.
  *
  * Copyright 2026 by Corey Pennycuff
  */
@@ -60,6 +60,8 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
     EXPECT_NE(f[i], 0u) << "field " << i;
   }
   EXPECT_EQ(limits.max_handshake_message, GTLS_HANDSHAKE_MESSAGE_DEFAULT);
+  EXPECT_EQ(limits.max_empty_records, 32u);
+  EXPECT_EQ(limits.max_warning_alerts, 4u);
 }
 
 TEST(Limits, NullDefaultIsIgnored) {
@@ -107,6 +109,8 @@ const LimitField kLimitFields[] = {
     {"max_key_updates", &GTLS_Limits::max_key_updates, true},
     {"max_early_skip_bytes", &GTLS_Limits::max_early_skip_bytes, true},
     {"max_early_data_bytes", &GTLS_Limits::max_early_data_bytes, true},
+    {"max_empty_records", &GTLS_Limits::max_empty_records, true},
+    {"max_warning_alerts", &GTLS_Limits::max_warning_alerts, true},
 };
 
 }  // namespace

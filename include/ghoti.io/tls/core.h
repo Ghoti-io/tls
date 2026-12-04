@@ -237,6 +237,23 @@ typedef struct GTLS_Limits {
    * ::GTLS_LIMIT_ZERO: no context may allow any early data.
    */
   uint32_t max_early_data_bytes;
+  /**
+   * Most zero-length application-data records accepted in a row. Such a
+   * record costs the receiver a decryption and moves nothing forward, so a
+   * run of them is a flood. Application data with content ends the run.
+   * Past the cap the connection fails with ::GTLS_ERR_LIMIT and
+   * `unexpected_message`. Default 32. ::GTLS_LIMIT_ZERO: the first empty
+   * application-data record is ::GTLS_ERR_LIMIT.
+   */
+  uint32_t max_empty_records;
+  /**
+   * Most warning alerts one connection ignores in all: `user_canceled`, the
+   * only alert that is neither a closure nor fatal. Past the cap the
+   * connection fails with ::GTLS_ERR_LIMIT and `unexpected_message`.
+   * Default 4. ::GTLS_LIMIT_ZERO: the first `user_canceled` is
+   * ::GTLS_ERR_LIMIT.
+   */
+  uint32_t max_warning_alerts;
 } GTLS_Limits;
 
 /**

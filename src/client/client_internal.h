@@ -282,7 +282,9 @@ struct GTLS_Conn {
   int local_closed;                 /* close_notify sent */
   unsigned peer_alert;
   unsigned key_updates;             /* KeyUpdates received, in all */
-  unsigned ku_run;                  /* ... since application data last arrived */
+  unsigned ku_run;                  /* ... since application data with content last arrived */
+  unsigned empty_run;               /* empty application-data records since one with content */
+  unsigned warnings;                /* user_canceled alerts received, in all */
   unsigned ku_queued;               /* KeyUpdate messages queued, not yet sealed */
 
   /* Resumption. */
