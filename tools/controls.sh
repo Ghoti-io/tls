@@ -72,7 +72,7 @@ message-size-cap	src/client/client.c	if (body > c->limits.max_handshake_message 
 wipe-on-failure	src/client/client.c	(void)gsec_wipe(\&c->sec, sizeof c->sec);\n}\n\nGTLS_Result gtls_conn_fail	(void)c;\n}\n\nGTLS_Result gtls_conn_fail	testNegative
 epoch-rule	src/client/client.c	if (epoch != gtls_conn_expected_epoch(c->state)) {	if (0) {	testNegative
 share-group	src/client/client.c	if (sh.group != (unsigned)c->share_group) {	if (0) {	testNegative
-scalar-range	src/client/client.c	return (int)(borrow & (((acc | (0u - acc)) >> 31) & 1u));	return 1;	testClient
+scalar-range	src/client/client.c	return (int)(borrow & (((acc | (0u - acc)) >> 31) & 1u));	return (int)(1u \| (acc \& 0u));	testClient
 chain-verdict	src/client/verify.c	case GCERT_ERR_MISMATCH:\n      switch (chain->failure) {	case GCERT_ERR_MISMATCH:\n      if (1) {\n        return GTLS_OK;\n      }\n      switch (chain->failure) {	testNegative
 session-id-echo	src/client/client.c	sh.session_id_len != c->session_id_len \|\|	0 \|\|	testClient
 record-nonce	src/record/record.c	nonce[GTLS_IV_LEN - 1u - i] ^= (unsigned char)(k->seq >> (8u * i));	(void)i;	testRecord
