@@ -109,9 +109,11 @@ static int tls12_suite_known(unsigned v) {
 /**
  * Copy a signature list of @p count (0: the default, or nothing when
  * @p def is NULL) into @p out. Every code must be known, and
- * ::GCERT_SIG_ECDSA_SHA512 needs TLS 1.2; no repeats.
+ * ::GCERT_SIG_ECDSA_SHA512 needs a TLS 1.2-only context (@p tls12_only):
+ * one hello carries the list for both versions, and TLS 1.3 reads that code
+ * as ECDSA with P-521, which is not built. No repeats.
  */
-static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12,
+static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12_only,
     const GCERT_SigScheme * def, size_t def_count, GCERT_SigScheme * out,
     size_t * out_count) {
   size_t i;
@@ -127,7 +129,7 @@ static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12,
   for (i = 0; i < count; i++) {
     unsigned v = (unsigned)in[i];
 
-    if (!sig_scheme_known(v) && !(tls12 && v == GCERT_SIG_ECDSA_SHA512)) {
+    if (!sig_scheme_known(v) && !(tls12_only && v == GCERT_SIG_ECDSA_SHA512)) {
       return 0;
     }
     for (j = 0; j < i; j++) {
@@ -461,10 +463,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     c->group_count = config->group_count;
   }
   if (!copy_schemes(config->sig_algs, config->sig_alg_count,
-          (c->versions & GTLS_VERSION_TLS12) != 0, default_sig_algs, 9u,
+          c->versions == GTLS_VERSION_TLS12, default_sig_algs, 9u,
           c->sig_algs, &c->sig_alg_count) ||
       !copy_schemes(config->sig_algs_cert, config->sig_alg_cert_count,
-          (c->versions & GTLS_VERSION_TLS12) != 0, NULL, 0u, c->sig_algs_cert,
+          c->versions == GTLS_VERSION_TLS12, NULL, 0u, c->sig_algs_cert,
           &c->sig_alg_cert_count)) {
     goto invalid;
   }

@@ -194,7 +194,7 @@ TEST(Context12, AHandshakeSchemeMustBeUsableUnderAnEnabledVersion) {
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
 }
 
-TEST(Context12, EcdsaWithSha512NeedsTls12AndLegacyHashesAreNeverAccepted) {
+TEST(Context12, EcdsaWithSha512NeedsATls12OnlyContextAndLegacyHashesAreNeverAccepted) {
   EmptyTrust trust;
   GTLS_Context * ctx = nullptr;
   GTLS_ContextConfig c;
@@ -212,6 +212,9 @@ TEST(Context12, EcdsaWithSha512NeedsTls12AndLegacyHashesAreNeverAccepted) {
       c.sig_alg_count = 2;
     }
     EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << cert << ": 0x0603 is P-521 under 1.3";
+    c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID)
+        << cert << ": one hello carries the list for both versions, and 1.3 reads it as P-521";
     c.versions = GTLS_VERSION_TLS12;
     EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << cert;
     for (unsigned legacy : {0x0101u, 0x0201u, 0x0203u, 0x0301u, 0x0303u, 0x0402u, 0x0808u}) {

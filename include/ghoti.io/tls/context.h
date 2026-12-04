@@ -157,8 +157,9 @@ typedef struct GTLS_ContextConfig {
    * PKCS#1, which TLS 1.3 allows for certificate signatures only and TLS 1.2
    * also in a ServerKeyExchange. At most 16, no repeats, and only the codes
    * of ::GCERT_SigScheme: never MD5, SHA-1 or SHA-224 (RFC 9155).
-   * ::GCERT_SIG_ECDSA_SHA512 is accepted only with TLS 1.2 enabled (its TLS
-   * 1.3 meaning is a P-521 key, which is not built). A client needs at least
+   * ::GCERT_SIG_ECDSA_SHA512 is accepted only in a TLS 1.2-only context:
+   * one ClientHello carries the list for both versions, and TLS 1.3 reads
+   * that code as ECDSA with a P-521 key, which is not built. A client needs at least
    * one scheme a server could sign its handshake with under a version it
    * enables: under TLS 1.3 that excludes PKCS#1, under TLS 1.2 it does not.
    */
@@ -300,8 +301,8 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   a replay callback on a client,
  *   a TLS 1.2 suite list that is too long, repeats a suite or names another
  *   (with TLS 1.2 enabled), a signature list that names an unknown scheme or
- *   one ::GTLS_ContextConfig::sig_algs describes as needing TLS 1.2 without
- *   it, a client signature list with no scheme usable for a handshake
+ *   one ::GTLS_ContextConfig::sig_algs describes as needing a TLS 1.2-only
+ *   context in another, a client signature list with no scheme usable for a handshake
  *   signature under the versions enabled, or TLS 1.2 with
  *   ::GTLS_ContextConfig::omit_end_of_early_data;
  *   ::GTLS_ERR_UNSUPPORTED for a reserved field, TLS 1.2 on a server, or

@@ -769,7 +769,11 @@ A client context enables TLS 1.2 with `GTLS_ContextConfig::versions`, beside
 TLS 1.3 or alone; the server role is 1.3 only. A connection of such a context
 is the stream interface's only: TLS 1.2 has no epochs to hand out, and QUIC is
 1.3 only (RFC 9001 section 4.2), so the message interface answers
-`GTLS_ERR_INVALID`.
+`GTLS_ERR_INVALID`. `GCERT_SIG_ECDSA_SHA512` (0x0603) is accepted in
+`sig_algs` or `sig_algs_cert` only by a 1.2-only context: one ClientHello
+carries both lists for both versions, and 1.3 reads that code as ECDSA with a
+P-521 key, which is not built, so a context that also enables 1.3 refuses it
+(`GTLS_ERR_INVALID`).
 
 **The hello.** A 1.3-only hello is what it was, byte for byte (a test pins
 it). Offering 1.2 as well adds the 1.2 suites after the 1.3 ones (by default
