@@ -52,11 +52,13 @@
  *   --sigalgs-cert LIST  signature_algorithms_cert, the same names: the
  *                    schemes the server's certificate path must be signed
  *                    with (client)
- *   --suites12 LIST  the TLS 1.2 suites a client offers, comma-separated:
+ *   --suites12 LIST  the TLS 1.2 suites a client offers, or a server accepts
+ *                    in its order of preference, comma-separated:
  *                    ecdsa-aes128, ecdsa-aes256, ecdsa-chacha, rsa-aes128,
  *                    rsa-aes256, rsa-chacha
- *   --versions LIST  the protocol versions a client offers: 13, 12, or 13,12
- *                    (default 13); TLS 1.2 is built for a client only
+ *   --versions LIST  the protocol versions a client offers or a server
+ *                    accepts: 13, 12, or 13,12 (default 13); the line the
+ *                    program prints ends with the version that was used
  *   --message TEXT   the line the client sends, default "hello"
  *   --expect TEXT    what the client expects back, default the message
  *   --key-update     the client updates its key and asks the server to

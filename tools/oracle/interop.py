@@ -36,6 +36,15 @@ TLS 1.1 at most, a server that renegotiates, no common scheme or suite, a
 name that does not match and an unknown anchor. A client with TLS 1.3 alone
 still refuses a 1.2 server (refuse-tls12-only).
 
+TLS 1.2 is in the population for this library's server too, against
+`s_client -tls1_2`: each suite, each group, each signature scheme on its key
+kind, a server with both versions meeting a 1.2-only client, ALPN, and the
+identity the client's name picks; and the refusals: a client without
+extended master secret (-no_ems), a client with TLS 1.1 at most, a client
+offering SHA-1 signatures alone, no common suite, a name that does not match,
+no ALPN overlap, and a client that renegotiates. A server with TLS 1.3 alone
+still refuses a 1.2 client (server/refuse-tls12-only).
+
 Resumption is in the population in both roles. This library's server issues
 tickets and a first `s_client` saves its session (-sess_out); a second connection
 offers it (-sess_in) and must reuse it. This library's client keeps the tickets
@@ -80,8 +89,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 167   # cases a full run must have run
-PASS_FLOOR = 148         # and how many of them must have interoperated
+POPULATION_FLOOR = 210   # cases a full run must have run
+PASS_FLOOR = 184         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -129,6 +138,15 @@ SCHEMES12 = {  # ours -> (OpenSSL name, key kind); under 1.2 an ECDSA code names
     "p384": ("ECDSA+SHA384", "p384"),
     "ecdsa512": ("ECDSA+SHA512", "p256"),
     "ed25519": ("ed25519", "ed"),
+}
+
+# What s_client reports as the "Peer signature type" of a TLS 1.2 ServerKeyExchange: the registry's
+# name for the code.
+REPORTED12 = {
+    "pkcs256": "rsa_pkcs1_sha256", "pkcs384": "rsa_pkcs1_sha384", "pkcs512": "rsa_pkcs1_sha512",
+    "pss256": "rsa_pss_rsae_sha256", "pss384": "rsa_pss_rsae_sha384", "pss512": "rsa_pss_rsae_sha512",
+    "p256": "ecdsa_secp256r1_sha256", "p384": "ecdsa_secp384r1_sha384", "ecdsa512": "ecdsa_secp521r1_sha512",
+    "ed25519": "ed25519",
 }
 
 
@@ -442,6 +460,58 @@ def population12():
     c12("refuse-no-common-suite", kind="rsa", suite12="ecdsa-aes128", expect="refuse", peer_alert=40)
     c12("refuse-wrong-name", server_name="other.example.com", expect="refuse", our_alert=42)
     c12("refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48)
+    return cases + population12_server()
+
+
+def population12_server():
+    """This library's server with TLS 1.2 enabled, against `s_client -tls1_2`."""
+    cases = []
+
+    def s12(name, **kw):
+        kw.setdefault("versions", "12")
+        kw.setdefault("tls12", True)   # s_client -tls1_2
+        cases.append(Case("server", "tls12-" + name, **kw))
+    for kind in KINDS:
+        s12("default-%s" % kind, kind=kind)
+        # A server with both versions and a client with 1.2 alone: 1.2, with the downgrade sentinel in
+        # the server's random, which a client that offered 1.2 alone takes as what it is.
+        s12("dual-%s" % kind, kind=kind, versions="13,12")
+    for s, (_, _, kind) in SUITES12.items():
+        s12("suite-%s" % s, kind=kind, suite12=s)
+    for g in GROUPS:
+        s12("group-%s" % g, group=g)
+    for s, (ossl, kind) in SCHEMES12.items():
+        s12("scheme-%s" % s, kind=kind, scheme=s, theirs_sigalgs=ossl)
+    # Under 1.2 the ECDSA code is the hash alone, so a P-384 key signs with ecdsa_secp256r1_sha256.
+    s12("scheme-p256-on-p384-key", kind="p384", scheme="p256", theirs_sigalgs="ECDSA+SHA256")
+    s12("alpn-h2", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2")
+    s12("alpn-server-order", alpn_ours=["h2", "http/1.1"], alpn_theirs=["http/1.1", "h2"], expect_alpn="h2")
+    s12("alpn-silent-client", alpn_theirs=["h2"], expect_alpn="")
+    s12("everything-rsa-chacha-p384", kind="rsa", suite12="rsa-chacha", group="p384", scheme="pss384",
+        theirs_sigalgs="rsa_pss_rsae_sha384", alpn_ours=["h2"], alpn_theirs=["h2"], expect_alpn="h2")
+    # Which identity the client's name picks, seen by the certificate OpenSSL verifies the name against.
+    for name, kind, ids in (("sni-first", "ed", ["ed", "rsa"]), ("sni-second", "rsa", ["ed", "rsa"]),
+                            ("sni-third", "p256", ["ed", "rsa", "p256"])):
+        s12(name, kind=kind, identities=ids, expect_sni=1)
+    s12("sni-default", kind="ed", server_name="unknown.example.org", identities=["ed", "rsa"], expect_sni=0)
+    # The refusals, each with the alert this side sent or was sent.
+    s12("refuse-no-ems", theirs_extra=["-no_ems"], expect="refuse", our_alert=40)
+    # A client with TLS 1.1 at most: no supported_versions, and a legacy_version below 1.2 (RFC 8996).
+    s12("refuse-tls11-client", tls12=False, theirs_extra=["-tls1_1", "-cipher", "DEFAULT@SECLEVEL=0"],
+        expect="refuse", our_alert=70)
+    # A client offering only SHA-1 signatures: nothing this server signs with (RFC 9155).
+    s12("refuse-sha1-sigalgs", kind="rsa",
+        theirs_extra=["-sigalgs", "RSA+SHA1:ECDSA+SHA1", "-cipher", "DEFAULT@SECLEVEL=0"],
+        expect="refuse", our_alert=40)
+    s12("refuse-no-common-suite", kind="rsa", theirs_extra=["-cipher", "ECDHE-ECDSA-AES128-GCM-SHA256"],
+        expect="refuse", our_alert=40)
+    s12("refuse-wrong-name", theirs_extra=["-verify_hostname", "other.example.com"], expect="refuse",
+        peer_alert=42)
+    s12("refuse-alpn-no-overlap", alpn_ours=["h2"], alpn_theirs=["spdy/3"], expect="refuse", our_alert=120)
+    # A client that renegotiates ("R" typed into s_client sends a ClientHello under the keys): the server
+    # answers with a warning no_renegotiation (RFC 5746 section 4.2), and OpenSSL ends the connection.
+    s12("refuse-renegotiation", theirs_input=[("R", "RENEGOTIATING")], expect="refuse", our_alert=0,
+        peer_alert=40, theirs_has=["no renegotiation"])
     return cases
 
 
@@ -700,8 +770,9 @@ def check_negotiated(case, ours, theirs_text, errors):
         if ours["group"] != want[1]:
             errors.append("group %s, wanted %s" % (ours["group"], want[1]))
         # s_server's TLS 1.2 report does not name the group it chose; it was given that one alone
-        # (-groups), so a completed handshake on it is the evidence.
-        if not (case.tls12 and case.versions) and not group_matches(theirs_text, case.group):
+        # (-groups), so a completed handshake on it is the evidence. s_client names it.
+        if not (case.tls12 and case.versions and case.role == "client") and \
+                not group_matches(theirs_text, case.group):
             errors.append("OpenSSL did not report group %s" % case.group)
     if ours["retried"] != case.retried:
         errors.append("retried=%d, wanted %d" % (ours["retried"], case.retried))
@@ -731,7 +802,8 @@ def check_negotiated(case, ours, theirs_text, errors):
             named = [n for n, (_, code, _) in SUITES12.items() if code == ours["suite"]]
             if not named:
                 errors.append("TLS 1.2 suite %s is not one of the six" % ours["suite"])
-            elif ("Ciphersuite: %s" % SUITES12[named[0]][0]) not in theirs_text:
+            elif ((("Ciphersuite: %s" if case.role == "client" else "Cipher is %s") % SUITES12[named[0]][0])
+                  not in theirs_text):
                 errors.append("we chose %s and OpenSSL did not report it" % SUITES12[named[0]][0])
             if case.suite12 and ours["suite"] != SUITES12[case.suite12][1]:
                 errors.append("suite %s, wanted %s" % (ours["suite"], SUITES12[case.suite12][1]))
@@ -739,8 +811,9 @@ def check_negotiated(case, ours, theirs_text, errors):
         errors.append("server_name acknowledged=%s, wanted %d" % (ours.get("sni"), case.expect_sni))
     scheme = case.scheme
     if scheme and case.role == "server":
-        # s_client names the scheme the server signed with, in the registry's words.
-        want = SCHEMES[scheme][0]
+        # s_client names the scheme the server signed with, in the registry's words: under 1.2 the
+        # code's own name, whatever the curve (0x0603 is ecdsa_secp521r1_sha512 on a P-256 key).
+        want = REPORTED12[scheme] if case.tls12 else SCHEMES[scheme][0]
         if ("Peer signature type: %s" % want) not in theirs_text:
             errors.append("OpenSSL did not report a %s signature" % want)
 
@@ -968,8 +1041,10 @@ def run_case(case, echo, pems, tmp):
                "-servername", case.server_name, "-verify_return_error", "-no_ign_eof"]
         if case.tls12:
             cli += ["-tls1_2"]
-        else:
+        elif not any(a in ("-tls1", "-tls1_1") for a in case.theirs_extra):
             cli += ["-tls1_3"]
+        if case.suite12:
+            cli += ["-cipher", SUITES12[case.suite12][0]]
         cli += case.theirs_extra
         if case.resume:
             cli += ["-sess_in", "/work/sess.pem", "-trace"]
@@ -990,6 +1065,7 @@ def run_case(case, echo, pems, tmp):
         steps = [(message, line_seen(message))]
         if case.key_update:
             steps += [("K", text_seen("KEYUPDATE")), ("again", line_seen("again"))]
+        steps += [(line, text_seen(ready)) for line, ready in case.theirs_input]
         extra_mount = ["-v", "%s:/work:z" % tmp] if case.resume else []
         typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount] +
                         extra_mount + [IMAGE] + cli)
