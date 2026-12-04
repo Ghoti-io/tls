@@ -38,9 +38,9 @@ accepts.
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
-| RFC 5246 | TLS 1.2: the PRF (section 5), the key block and its split (6.3), and `Finished` (7.4.9) | the key schedule only, for the six ECDHE AEAD suites below; no TLS 1.2 handshake or record layer yet, and the RFC 5246 master secret is not built (RFC 7627 replaces it) |
+| RFC 5246 | TLS 1.2: the PRF (section 5), the key block and its split (6.3), `Finished` (7.4.9), and the AEAD record (6.2.3.3) | the key schedule and record protection only, for the six ECDHE AEAD suites below; no TLS 1.2 handshake yet, so nothing negotiates or drives a TLS 1.2 record, and the RFC 5246 master secret is not built (RFC 7627 replaces it) |
 | RFC 7627 | the extended master secret, the only TLS 1.2 master secret derived | |
-| RFC 5288, RFC 5289, RFC 7905 | the AES-GCM and ChaCha20-Poly1305 TLS 1.2 suites' key and IV lengths | |
+| RFC 5288, RFC 5289, RFC 7905 | the AES-GCM and ChaCha20-Poly1305 TLS 1.2 suites' key and IV lengths, and their record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
 
 Algorithms are what `security` has: AES-128-GCM, AES-256-GCM,
 ChaCha20-Poly1305 (the core needs only each suite's hash and key length);
@@ -56,7 +56,7 @@ signature_algorithms because certificate chains still use it).
 | --- | --- |
 | `src/schedule/` | HKDF-Expand-Label, Derive-Secret, the chain of secrets, the transcript hash, `Finished`; and in `schedule12.c` the TLS 1.2 PRF, extended master secret, key block and `Finished` |
 | `src/msg/` | the byte buffer and reader, the ClientHello builder and its retry transform, one parser per message a client receives, a builder per message a server sends, a parser per extension a server reads out of a ClientHello |
-| `src/record/` | one direction of record protection: the AEAD key, IV and sequence number, seal and open, the key that follows a key |
+| `src/record/` | one direction of record protection: the AEAD key, IV and sequence number, seal and open for TLS 1.3 and for TLS 1.2, the key that follows a key |
 | `src/client/` | the context and connection objects, the client's state table, reassembly, chain verification, and the stream interface for both roles (`stream.c`) |
 | `src/server/` | the server's state table: reading a ClientHello, choosing, building and signing the flight |
 | `src/core/` | results, limits, allocator, self test |
@@ -653,6 +653,63 @@ extended master secret's seed, the `Finished` comparison and length, the wipes)
 and requires the
 test meant to catch it to fail.
 
+## TLS 1.2 record protection
+
+`src/record/` protects TLS 1.2 records as well, with the AEAD record of
+RFC 5246 section 6.2.3.3. Nothing drives it yet: no handshake negotiates TLS
+1.2, so these are internal functions the TLS 1.2 handshake will call.
+
+- **One structure, two readings.** `GTLS_RecordKeys` records at install which
+  version its keys are for. `gtls_record12_keys_install` installs one
+  direction's write key and IV from a `GTLS_Tls12Keys` and the suite, and the
+  TLS 1.2 functions refuse keys installed for TLS 1.3, and the reverse, with
+  `GTLS_ERR_INVALID`. Both readings share the one AEAD dispatch, the counter,
+  its limit and the wipes, so those rules are written once.
+- **The record.** The header is `type, 0x03 0x03, length`. For AES-GCM an
+  8-byte explicit nonce follows, then the ciphertext and the 16-byte tag; for
+  ChaCha20-Poly1305 the ciphertext and tag. There is no inner content type and
+  no padding. The additional data is `seq_num || type || version || length`,
+  the length being the plaintext's.
+- **The nonce.** For AES-GCM it is the 4-byte salt and the explicit part, and
+  **the explicit part sent is the 64-bit sequence number** (RFC 9325 section
+  7.2.1): no two records under one key share a nonce, and no function lets a
+  caller choose one. A received record's explicit part is read from it and need
+  not be the sequence number, because a peer may choose its own (OpenSSL counts
+  from a value of its own). For ChaCha20-Poly1305 the nonce is the 12-byte IV
+  XOR the sequence number, as in TLS 1.3 (RFC 7905 section 2).
+- **Opening** builds the additional data from the type and version bytes as
+  received. A body too short for the nonce and tag is `GTLS_ERR_MISMATCH`; one
+  whose plaintext would pass 2^14 bytes is `GTLS_ERR_LIMIT` (`record_overflow`)
+  before anything is decrypted. An empty plaintext opens: refusing an empty
+  handshake or alert fragment is the caller's job.
+- **Sealing** takes only alert, handshake and application data. A
+  ChangeCipherSpec is never protected, because nothing renegotiates.
+- **The ChangeCipherSpec switch**, at the record level, is installing the next
+  keys: the sequence number starts at 0 (RFC 5246 section 6.1), and a failed
+  install wipes the structure rather than leave the old keys in use. Whether a
+  ChangeCipherSpec may arrive where it does (the early-CCS attack,
+  CVE-2014-0224, and one out of place) is the handshake's decision, made with
+  the TLS 1.2 state machine.
+- **The counter and the failures** follow TLS 1.3's: the sequence number
+  advances only on success; a counter at its limit is `GTLS_ERR_LIMIT`, and a
+  limit of 0 is the largest the counter allows; a failed open wipes what it
+  decrypted, a failed seal leaves the output buffer as it was, and the nonce
+  work area is wiped after every call. The key-usage limit is not set below the
+  caller's `max_records_per_key`, as TLS 1.3 does not: its default, 2^24, is
+  under RFC 9325 section 4.4's 2^24.5 records for AES-GCM, and ChaCha20 has the
+  same cap so that there is one rule.
+
+The three recorded OpenSSL handshakes check it: every protected record of both
+directions opens to the plaintext an independent reference in the test finds,
+and every byte of each, header included, flipped is refused. The reference
+calls the AEADs directly. A ChaCha20-Poly1305 record sealed again is OpenSSL's
+byte for byte; an AES-GCM one is the reference's record with the explicit part
+set to the sequence number. `tools/controls.sh` plants a defect in each field
+of the additional data, the explicit part, the salt, the ChaCha20 nonce, the
+size cap, the counter limits, the refusal of the other reading's keys, the
+types sealed, the counter at install and the nonce wipes, and requires the
+test meant to catch it to fail.
+
 ## Known answers and the seams
 
 RFC 8448 is downloaded once by `tools/fetch.sh`, checked against its SHA-256
@@ -848,8 +905,8 @@ covers here. The tag comparison is `security`'s, with its own gate there.
 ## Not here
 
 Client authentication and `CertificateRequest` (the server never sends one);
-TLS 1.2 beyond its key schedule (no handshake, record layer or version
-negotiation for it yet), and the TLS 1.2 master secret without RFC 7627's
+TLS 1.2 beyond its key schedule and record protection (no handshake,
+ChangeCipherSpec handling or version negotiation for it yet), and the TLS 1.2 master secret without RFC 7627's
 extension, which will not be built; `psk_ke` without ECDHE; external PSKs; a server-side ticket or session
 cache and revocation of tickets (the way to refuse one is to retire its key);
 a replay store for early data (the callback is the seam; the store is the

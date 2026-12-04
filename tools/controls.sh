@@ -451,6 +451,23 @@ tls12-chacha-iv-length	src/schedule/schedule12.c	      *iv_len = 12u; /* RFC 790
 tls12-prf-chaining	src/schedule/schedule12.c	        result = mac(id, secret, secret_len, a, hlen, NULL, 0, NULL, 0, a);	        result = GTLS_OK;	testSchedule12	Schedule12Nist.*
 tls12-key-expansion-label	src/schedule/schedule12.c	"key expansion"	"key expansioN"	testSchedule12	Schedule12Nist.*
 tls12-ems-seed	src/schedule/schedule12.c	      sizeof kExtendedMaster - 1u, session_hash, hlen, out48,	      sizeof kExtendedMaster - 1u, session_hash, hlen / 2u, out48,	testSchedule12	Schedule12Nist.Acvp*
+tls12-explicit-from-seq	src/record/record.c	rec[GTLS_RECORD_HEADER + i] = (unsigned char)(k->seq >> (56u - 8u * i));	rec[GTLS_RECORD_HEADER + i] = 0;	testRecord12	Record12.TheExplicitPart*
+tls12-aad-seq	src/record/record.c	aad[i] = (unsigned char)(seq >> (56u - 8u * i));	aad[i] = (unsigned char)(seq \& 0u);	testRecord12	Traces/Record12Trace.EveryRecordOpens*
+tls12-aad-type	src/record/record.c	aad[8] = type_version[0];	aad[8] = GTLS_CT_APPLICATION_DATA;	testRecord12	Traces/Record12Trace.EveryRecordOpens*
+tls12-aad-version	src/record/record.c	aad[9] = type_version[1];\n  aad[10] = type_version[2];	aad[9] = 0x03;\n  aad[10] = 0x03;	testRecord12	Traces/Record12Trace.EveryByteFlipped*
+tls12-aad-length	src/record/record.c	aad[12] = (unsigned char)len;	aad[12] = (unsigned char)(len + GTLS_RECORD_TAG);	testRecord12	Traces/Record12Trace.EveryRecordOpens*
+tls12-chacha-nonce-xor	src/record/record.c	build_nonce(k, k->nonce); /* RFC 7905 section 2 */	memcpy(k->nonce, k->iv, GTLS_IV_LEN);	testRecord12	Traces/Record12Trace.EveryRecordOpens*
+tls12-gcm-salt	src/record/record.c	memcpy(k->nonce, k->iv, GTLS_RECORD12_SALT);	memset(k->nonce, 0, GTLS_RECORD12_SALT);	testRecord12	Traces/Record12Trace.EveryRecordOpens*
+tls12-length-cap	src/record/record.c	if (body_len > GTLS_RECORD_PLAIN_MAX + explicit_len + GTLS_RECORD_TAG) {	if (0) {	testRecord12	Record12.TheSizeBoundsAreTheRfcs
+tls12-cross-reading-12	src/record/record.c	return k->active \&\& k->version == GTLS_RECORD_V12;	return k->active;	testRecord12	Record12.TheTwoReadings*
+tls12-cross-reading-13	src/record/record.c	return k->active \&\& k->version == GTLS_RECORD_V13;	return k->active;	testRecord12	Record12.TheTwoReadings*
+tls12-install-seq-reset	src/record/record.c	k->seq = 0; /* a new read or write state starts at 0 (RFC 5246 section 6.1) */	k->seq = 1;	testRecord12	Record12.InstallingIs*
+tls12-seal-type	src/record/record.c	if (type != GTLS_CT_ALERT \&\& type != GTLS_CT_HANDSHAKE \&\&\n      type != GTLS_CT_APPLICATION_DATA) {	if (type == 0u \|\| type > 255u) {	testRecord12	Record12.OnlyAlert*
+tls12-header-length	src/record/record.c	!is12(k) \|\| (((size_t)header[3] << 8) \| header[4]) != body_len) {	!is12(k)) {	testRecord12	Record12.ArgumentsAreChecked
+tls12-seal-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  explicit_len	if (0) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  explicit_len	testRecord12	Record12.TheCounterAtItsLimit*
+tls12-open-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  n = body_len	if (0) {\n    return GTLS_ERR_LIMIT; /* refused, never wrapped */\n  }\n  n = body_len	testRecord12	Record12.TheCounterAtItsLimit*
+wipe-record12-seal-nonce	src/record/record.c	(void)gsec_wipe(k->nonce, sizeof k->nonce);\n  if (result != GTLS_OK) {\n    (void)gsec_wipe(rec, total);	if (result != GTLS_OK) {\n    (void)gsec_wipe(rec, total);	testRecord12	Record12.TheNonceWorkArea*
+wipe-record12-open-nonce	src/record/record.c	(void)gsec_wipe(k->nonce, sizeof k->nonce);\n  if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, n);	if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, n);	testRecord12	Record12.TheNonceWorkArea*
 PLANTS
 }
 
