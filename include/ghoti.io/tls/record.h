@@ -156,7 +156,12 @@ GTLS_API GTLS_Result gtls_conn_stream_consume(GTLS_Conn * conn, size_t n);
  * @param written Receives the bytes taken, also when it is 0. Not NULL.
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID before the handshake has completed;
  *   ::GTLS_ERR_CLOSED after ::gtls_conn_close; ::GTLS_ERR_FAILED;
- *   ::GTLS_ERR_LIMIT if the key's record limit is below 2.
+ *   ::GTLS_ERR_LIMIT if the key's record limit is below 2, and on a TLS 1.2
+ *   connection when the key has reached its limit: `close_notify` has then
+ *   been queued under its last record number, nothing more can be written,
+ *   and the caller makes a new connection (TLS 1.2 has no KeyUpdate; see
+ *   conn.h). When the output is too full for the `close_notify`, the bytes
+ *   taken so far are reported with ::GTLS_OK and the next call sends it.
  */
 GTLS_API GTLS_Result gtls_conn_write(GTLS_Conn * conn, const void * data,
     size_t len, size_t * written);
@@ -275,7 +280,8 @@ GTLS_API GTLS_Result gtls_conn_close(GTLS_Conn * conn);
  * @param request_peer Non-zero to ask the peer to update its own write key
  *   too, which it does, and this end's read key follows when the peer's
  *   KeyUpdate arrives.
- * @return ::GTLS_OK; ::GTLS_ERR_INVALID before the handshake has completed;
+ * @return ::GTLS_OK; ::GTLS_ERR_INVALID before the handshake has completed,
+ *   and on a TLS 1.2 connection, which has no KeyUpdate;
  *   ::GTLS_ERR_CLOSED; ::GTLS_ERR_FAILED.
  */
 GTLS_API GTLS_Result gtls_conn_key_update(GTLS_Conn * conn, int request_peer);

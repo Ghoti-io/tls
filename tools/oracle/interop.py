@@ -1287,6 +1287,22 @@ PLANTS = {
                       "if (name_rank(&x->identities[i], o->host.p, o->host.len) != rank) {",
                       "if (0) {",
                       ["server/sni-second", "server/sni-third"]),
+    # TLS 1.2, this library's client: a Finished made with the server's label, a ServerKeyExchange
+    # signature checked over the wrong randoms, a ServerHello without extended master secret taken,
+    # and a HelloRequest left unanswered.
+    "tls12-client-finished": ("src/client/client.c",
+                              "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,",
+                              "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,",
+                              ["client/tls12-default-ed", "client/tls12-default-rsa", "client/tls12-suite-rsa-chacha"]),
+    "tls12-ske-signed-randoms": ("src/client/client.c",
+                                 "memcpy(content, c->hello.data + 6, GTLS_TLS12_RANDOM_LEN);",
+                                 "memcpy(content, c->server_random, GTLS_TLS12_RANDOM_LEN);",
+                                 ["client/tls12-default-p256", "client/tls12-default-rsa", "client/tls12-scheme-pkcs256"]),
+    "tls12-ems-required": ("src/client/client.c", "if ((sh->flags & GTLS_SH_FLAG_EMS) == 0) {", "if (0) {",
+                           ["client/tls12-refuse-no-ems"]),
+    "tls12-no-renegotiation": ("src/client/client.c",
+                               "result = gtls_stream_send_alert(c, 1u, GTLS_ALERT_NO_RENEGOTIATION);",
+                               "result = GTLS_OK;", ["client/tls12-refuse-renegotiation"]),
 }
 
 

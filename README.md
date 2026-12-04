@@ -7,8 +7,10 @@ in a Unix second when a certificate has to be checked. It has two interfaces
 over one connection type: **the record layer over a byte stream** (what TLS
 over TCP needs: HTTP/2, `wss`), and **handshake messages by epoch with the
 traffic secrets** (what QUIC needs). It is built on `certificate` (chains,
-names, signatures) and `security` (the primitives). Client authentication and
-TLS 1.2 are later pieces; see [Status](#status). **Session
+names, signatures) and `security` (the primitives). **A client may also speak
+TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
+9325's profile), over the byte-stream interface. Client authentication and
+TLS 1.2 for a server are later pieces; see [Status](#status). **Session
 tickets and resumption are built, in both roles, and stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and
 keeps nothing, a client keeps each ticket as a `GTLS_Session` the caller can
@@ -112,7 +114,8 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
   names, suites, groups, signature schemes and `GTLS_Limits`. Immutable once
   made, shared by any number of connections, and **it outlives them**, as do
   the trust store, the allocator and the private keys it was given. The chains
-  are copied. TLS 1.2, a pre-shared key and a client certificate are refused
+  are copied. A client context may enable TLS 1.2 (`versions`, `tls12_suites`,
+  `sig_algs_cert`); TLS 1.2 on a server, a pre-shared key and a client certificate are refused
   with `GTLS_ERR_UNSUPPORTED` rather than ignored.
 - **`GTLS_Conn`** (`gtls_conn_new`, `gtls_conn_new_server`, `_start`, `_free`):
   one connection, driven through one interface.
@@ -162,7 +165,9 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
 
 What it checks is in [`documentation/design.md`](documentation/design.md), with
 the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI),
-RFC 7301 (ALPN), RFC 7685 (padding), and RFC 8448 for the known answers.
+RFC 7301 (ALPN), RFC 7685 (padding), RFC 8448 for the known answers, and for
+the TLS 1.2 client RFC 5246, RFC 7627 (extended master secret), RFC 5746
+(`renegotiation_info`), RFC 8422 (ECDHE and ECDSA), RFC 9325 and RFC 9155.
 
 ## Status
 
@@ -205,13 +210,21 @@ master secret, the key block and `Finished`) and TLS 1.2 record protection
 (RFC 5246 AEAD records, AES-GCM with the sequence number as its explicit nonce,
 and ChaCha20-Poly1305), checked against NIST's vectors and three recorded
 OpenSSL handshakes; and two caps for both versions, on empty application
-records in a row and on ignored `user_canceled` warnings. Nothing negotiates
-TLS 1.2 yet: there is no TLS 1.2 handshake, and a context still refuses any
-version but 1.3.
+records in a row and on ignored `user_canceled` warnings.
+
+**Built (2026-12-04, later):** the TLS 1.2 client, beside TLS 1.3 or alone,
+over the stream interface: the six ECDHE AEAD suites, X25519, P-256 and P-384,
+RSA (PKCS#1 and PSS), ECDSA and Ed25519 server keys, the extended master
+secret required, `renegotiation_info` and no renegotiation (a HelloRequest is
+answered with `no_renegotiation`), the downgrade sentinels, and
+`signature_algorithms_cert` for both versions. Checked against a scripted TLS
+1.2 server built from this library's own pinned pieces, with a test for every
+refusal and its alert, and against OpenSSL's `s_server -tls1_2` for every
+suite, group and scheme, ALPN, the name, and the refusals.
 
 **Not built, in the order they are planned:** the `http`
-adapter; mutual authentication and revocation in the handshake; the TLS 1.2
-handshake in both roles; QUIC hardening and DTLS.
+adapter; mutual authentication and revocation in the handshake; TLS 1.2 for
+a server, and TLS 1.2 resumption; QUIC hardening and DTLS.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

@@ -61,7 +61,7 @@ const char * gtls_result_string(GTLS_Result result) {
     case GTLS_ERR_FINISHED:
       return "Finished did not verify";
     case GTLS_ERR_SIGNATURE:
-      return "CertificateVerify did not verify";
+      return "Handshake signature did not verify";
     case GTLS_ERR_CERT_HOST:
       return "Certificate does not name the host";
     case GTLS_ERR_CERT_EXPIRED:

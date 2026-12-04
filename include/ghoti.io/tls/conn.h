@@ -52,6 +52,19 @@
  * interface: ::gtls_conn_feed, ::gtls_conn_pending_output,
  * ::gtls_conn_consume_output and ::gtls_conn_secret answer
  * ::GTLS_ERR_INVALID for it, and it uses record.h (see context.h).
+ *
+ * **A TLS 1.2 connection** (a client whose server chose 1.2, which
+ * ::gtls_conn_version reports as 0x0303) differs from a TLS 1.3 one in what
+ * follows the handshake. There is no KeyUpdate (::gtls_conn_key_update is
+ * ::GTLS_ERR_INVALID), so a write key cannot be replaced: when the next
+ * record would reach ::GTLS_Limits::max_records_per_key, ::gtls_conn_write
+ * sends `close_notify` under the last record number the key may use and
+ * returns ::GTLS_ERR_LIMIT, and the caller makes a new connection. A
+ * HelloRequest from the server is answered with a warning
+ * `no_renegotiation` and the connection carries on, up to
+ * ::GTLS_Limits::max_renegotiations; nothing renegotiates. A
+ * `user_canceled` alert is ignored only at the warning level, which TLS 1.2
+ * gives a meaning; at the fatal level it ends the connection like any other.
  */
 
 #ifndef GHOTI_IO_GTLS_CONN_H

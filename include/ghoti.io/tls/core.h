@@ -69,7 +69,7 @@ typedef enum {
   GTLS_ERR_PROTOCOL,           ///< The peer broke the protocol: a message out of order, an illegal value.
   GTLS_ERR_DOWNGRADE,          ///< ServerHello.random carried a downgrade sentinel.
   GTLS_ERR_FINISHED,           ///< The peer's Finished did not verify.
-  GTLS_ERR_SIGNATURE,          ///< CertificateVerify did not verify.
+  GTLS_ERR_SIGNATURE,          ///< CertificateVerify (or a TLS 1.2 ServerKeyExchange) did not verify.
   GTLS_ERR_CERT_HOST,          ///< The certificate does not name the host that was dialed.
   GTLS_ERR_CERT_EXPIRED,       ///< A certificate on the only fitting path is past its notAfter.
   GTLS_ERR_CERT_NOT_YET_VALID, ///< A certificate on the only fitting path is before its notBefore.

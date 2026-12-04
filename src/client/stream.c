@@ -555,9 +555,8 @@ static GTLS_Result process_record12(GTLS_Conn * c, int64_t now) {
   GTLS_Result result;
 
   if (type == GTLS_CT_CHANGE_CIPHER_SPEC) {
-    if (keyed) {
-      return gtls_conn_unexpected(c); /* a second one, protected or not */
-    }
+    /* Keys are read only after the one ChangeCipherSpec, which has moved the
+     * state on, so on_ccs12 refuses a second one, protected or not. */
     return on_ccs12(c, body, blen);
   }
   if (keyed) {
