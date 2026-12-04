@@ -30,7 +30,9 @@
  *
  * `make check-symbols` fails if an exported symbol is missing from this list.
  *
- * See CONVENTIONS.md section 4.
+ * Each line pastes the version token from libver.h onto the short name, so a
+ * program keeps writing the short name, and two builds of different versions
+ * export disjoint symbols and can be loaded into one process.
  */
 
 #ifndef GHOTI_IO_GTLS_NAMESPACE_H

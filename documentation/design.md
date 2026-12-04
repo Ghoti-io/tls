@@ -2,7 +2,7 @@
 
 **Status:** describes what shipped on 2026-10-06: the client handshake core,
 and (the same day, a second step) the record layer over a stream and the
-server role. The plan for the rest is `planning/tls.md` in the workspace.
+server role. What is not built yet is listed under [Not here](#not-here).
 
 ## What it is
 
@@ -362,8 +362,8 @@ ClientHello, so it cannot be wiped inside it) and is wiped by the next
 the message interface at every chunk size, and show that the two transcripts differ by
 exactly that message (a Finished made with it does not verify without it, and the other
 way about). Nothing else of QUIC is built here: no packet protection, no transport
-parameters, no key discard rules (planning/tls.md step 9). It is not checked against
-another stack's QUIC transcript; that comes with step 9's interop.
+parameters, no key discard rules. It is not yet checked against another stack's QUIC
+transcript.
 
 **The client.** After `gtls_conn_start` and before the server's first message is
 fed, `gtls_conn_write_early` seals records under the early key behind the
