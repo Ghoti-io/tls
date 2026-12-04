@@ -512,14 +512,16 @@ header as additional data, and the outer type says application data
 | the stream ended without close_notify | `GTLS_ERR_TRUNCATED` | none |
 
 **A cap of zero.** In `GTLS_Limits` a field of 0 is that field's default, so zero
-itself cannot be written. Eight fields can be asked for a true zero with
+itself cannot be written. Nine fields can be asked for a true zero with
 `GTLS_LIMIT_ZERO` (`0xffffffff`), which `gtls_limits_resolve` turns into 0 when the
 context is made: `max_record_padding` (a record with any padding is
 `GTLS_ERR_LIMIT`, `record_overflow`), `max_key_updates` (the first KeyUpdate
 received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_empty_records` (the
 first empty application-data record is `GTLS_ERR_LIMIT`, `unexpected_message`),
 `max_warning_alerts` (the first `user_canceled` is `GTLS_ERR_LIMIT`,
-`unexpected_message`), `max_ticket_bytes` (a client
+`unexpected_message`), `max_renegotiations` (the first HelloRequest after a
+TLS 1.2 handshake is `GTLS_ERR_LIMIT`, `unexpected_message`),
+`max_ticket_bytes` (a client
 keeps no ticket and a server tries no identity; a server with ticket keys is refused
 at the context, as for any size below the largest ticket), `max_cookie_bytes` (a
 HelloRetryRequest with a cookie is `GTLS_ERR_LIMIT`), `max_early_data_bytes` (no

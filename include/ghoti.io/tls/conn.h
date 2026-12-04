@@ -21,7 +21,7 @@
 /**
  * @file conn.h
  *
- * One TLS 1.3 connection, as a state machine over buffers.
+ * One TLS connection, as a state machine over buffers.
  *
  * **This file is the message interface: handshake messages in, handshake
  * messages out, never records.** The caller owns the socket, the timers and
@@ -47,6 +47,11 @@
  * HelloRetryRequest; it never asks for a client certificate. A refusal is a
  * specific ::GTLS_Result, an alert for the caller to send, and a connection
  * whose secrets have been wiped.
+ *
+ * A connection whose context enables TLS 1.2 is not driven through this
+ * interface: ::gtls_conn_feed, ::gtls_conn_pending_output,
+ * ::gtls_conn_consume_output and ::gtls_conn_secret answer
+ * ::GTLS_ERR_INVALID for it, and it uses record.h (see context.h).
  */
 
 #ifndef GHOTI_IO_GTLS_CONN_H
@@ -229,10 +234,27 @@ GTLS_API unsigned gtls_conn_alert(const GTLS_Conn * conn);
 GTLS_API GTLS_Result gtls_conn_secret(const GTLS_Conn * conn, GTLS_Epoch epoch,
     GTLS_Direction direction, void * out, size_t cap, size_t * len);
 
-/** @brief The negotiated suite, or ::GTLS_SUITE_NONE before ServerHello. */
-GTLS_API GTLS_Suite gtls_conn_suite(const GTLS_Conn * conn);
+/**
+ * @brief The negotiated protocol version: 0x0304 (TLS 1.3) or 0x0303
+ * (TLS 1.2), or 0 before ServerHello (accepted by a client, built by a
+ * server) and for NULL.
+ */
+GTLS_API uint16_t gtls_conn_version(const GTLS_Conn * conn);
 
-/** @brief The negotiated group, or ::GTLS_GROUP_NONE before ServerHello. */
+/**
+ * @brief The negotiated suite, as its IANA code point, or 0 before
+ * ServerHello and for NULL.
+ *
+ * On a TLS 1.3 connection it is one of ::GTLS_Suite, and on a TLS 1.2 one
+ * one of ::GTLS_Tls12Suite: ::gtls_conn_version says which to compare with.
+ */
+GTLS_API uint16_t gtls_conn_suite(const GTLS_Conn * conn);
+
+/**
+ * @brief The negotiated group, or ::GTLS_GROUP_NONE before ServerHello: the
+ * group of the key shares under TLS 1.3, and the curve of the server's
+ * ServerKeyExchange under TLS 1.2 (from that message on).
+ */
 GTLS_API GTLS_Group gtls_conn_group(const GTLS_Conn * conn);
 
 /**
@@ -314,7 +336,9 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a server connection, one already
  *   started, a second session, a session for another host name, one whose
  *   suite this connection does not offer, or one that has not arrived yet or
- *   has run out; ::GTLS_ERR_FAILED; ::GTLS_ERR_OOM.
+ *   has run out, and on a context with TLS 1.2 alone (a session is a TLS 1.3
+ *   PSK, and TLS 1.2 resumption is not built); ::GTLS_ERR_FAILED;
+ *   ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_conn_set_session(GTLS_Conn * conn,
     const GTLS_Session * session, int64_t unix_time);

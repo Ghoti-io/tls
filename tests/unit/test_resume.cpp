@@ -177,8 +177,8 @@ TEST(Resume, EverySuiteAndGroupWithTheStreamSplitAtEveryByte) {
                                      << ", server: " << result_name(gtls_conn_failure(e.p.s.conn))
                                      << " suite " << suite << " group " << group << " chunk " << chunk;
         expect_resumed(e.p, true);
-        EXPECT_EQ(gtls_conn_suite(e.p.c.conn), suite);
-        EXPECT_EQ(gtls_conn_suite(e.p.s.conn), suite);
+        EXPECT_EQ(gtls_conn_suite(e.p.c.conn), static_cast<uint16_t>(suite));
+        EXPECT_EQ(gtls_conn_suite(e.p.s.conn), static_cast<uint16_t>(suite));
         EXPECT_EQ(gtls_conn_group(e.p.c.conn), group) << "the key exchange is still ephemeral";
         EXPECT_LE(e.p.s.sent + chain_bytes(*e.cred), first_sent)
             << "the server sent no certificate";
@@ -272,7 +272,7 @@ TEST(Resume, AfterARetryThatNamesAnotherHashTheOfferIsDroppedAndTheHandshakeIsFu
   ASSERT_TRUE(n.p.connected());
   EXPECT_TRUE(gtls_conn_retried(n.p.c.conn));
   expect_resumed(n.p, false);
-  EXPECT_EQ(gtls_conn_suite(n.p.c.conn), GTLS_SUITE_AES_128_GCM_SHA256);
+  EXPECT_EQ(gtls_conn_suite(n.p.c.conn), static_cast<uint16_t>(GTLS_SUITE_AES_128_GCM_SHA256));
 }
 
 TEST(Resume, ARetryThatNamesAnotherSuiteOfTheSameHashKeepsTheOfferAndTheServerStillDoesNotResume) {
@@ -304,7 +304,7 @@ TEST(Resume, ARetryThatNamesAnotherSuiteOfTheSameHashKeepsTheOfferAndTheServerSt
   ASSERT_TRUE(n.p.connected()) << "client: " << result_name(gtls_conn_failure(n.p.c.conn))
                                << ", server: " << result_name(gtls_conn_failure(n.p.s.conn));
   EXPECT_TRUE(gtls_conn_retried(n.p.c.conn));
-  EXPECT_EQ(gtls_conn_suite(n.p.s.conn), GTLS_SUITE_CHACHA20_POLY1305_SHA256)
+  EXPECT_EQ(gtls_conn_suite(n.p.s.conn), static_cast<uint16_t>(GTLS_SUITE_CHACHA20_POLY1305_SHA256))
       << "the retry's suite, not the ticket's";
   expect_resumed(n.p, false);
 }
@@ -325,7 +325,7 @@ TEST(Resume, TheServerResumesUnderTheTicketsSuiteWhateverItPrefers) {
   n.p.offer = h.s;
   ASSERT_NO_FATAL_FAILURE(run_full(n.p));
   expect_resumed(n.p, true);
-  EXPECT_EQ(gtls_conn_suite(n.p.s.conn), GTLS_SUITE_AES_256_GCM_SHA384);
+  EXPECT_EQ(gtls_conn_suite(n.p.s.conn), static_cast<uint16_t>(GTLS_SUITE_AES_256_GCM_SHA384));
 }
 
 TEST(Resume, TheMessageInterfaceResumesToo) {
@@ -568,7 +568,7 @@ TEST(Resume, ATicketForASuiteTheClientDidNotOfferIsPassedOver) {
     Bytes hello = crafted_hello(e, h.s, other, 1, 32, true);
     ASSERT_EQ(gtls_conn_stream_feed(n.p.s.conn, hello.data(), hello.size(), kNow, &used), GTLS_OK);
     EXPECT_EQ(gtls_conn_resumed(n.p.s.conn), 0) << "the suite of the ticket is not among those offered";
-    EXPECT_EQ(gtls_conn_suite(n.p.s.conn), GTLS_SUITE_CHACHA20_POLY1305_SHA256);
+    EXPECT_EQ(gtls_conn_suite(n.p.s.conn), static_cast<uint16_t>(GTLS_SUITE_CHACHA20_POLY1305_SHA256));
   }
   {
     Next n(e);

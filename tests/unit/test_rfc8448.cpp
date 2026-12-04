@@ -34,7 +34,7 @@ TEST_P(Rfc8448, HandshakeSecretsAndTheTranscriptAfterServerHello) {
   r.take(GTLS_EPOCH_INITIAL);
   ASSERT_EQ(r.through_server_hello(chunk()), GTLS_OK);
   EXPECT_EQ(gtls_conn_state(r.conn), GTLS_STATE_WAIT_EE);
-  EXPECT_EQ(gtls_conn_suite(r.conn), GTLS_SUITE_AES_128_GCM_SHA256);
+  EXPECT_EQ(gtls_conn_suite(r.conn), static_cast<uint16_t>(GTLS_SUITE_AES_128_GCM_SHA256));
   EXPECT_EQ(gtls_conn_group(r.conn),
       trace().hrr ? GTLS_GROUP_SECP256R1 : GTLS_GROUP_X25519);
   EXPECT_EQ(gtls_conn_retried(r.conn), trace().hrr ? 1 : 0);

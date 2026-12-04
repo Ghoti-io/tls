@@ -60,8 +60,8 @@ TEST(Loopback, EverySuiteAndGroupWithTheStreamSplitAtEveryByte) {
         p.ccfg.group_count = 1;
         ASSERT_EQ(p.build(), GTLS_OK);
         talk(p, chunk);
-        EXPECT_EQ(gtls_conn_suite(p.c.conn), suite);
-        EXPECT_EQ(gtls_conn_suite(p.s.conn), suite);
+        EXPECT_EQ(gtls_conn_suite(p.c.conn), static_cast<uint16_t>(suite));
+        EXPECT_EQ(gtls_conn_suite(p.s.conn), static_cast<uint16_t>(suite));
         EXPECT_EQ(gtls_conn_group(p.c.conn), group);
         EXPECT_EQ(gtls_conn_group(p.s.conn), group);
         EXPECT_FALSE(gtls_conn_retried(p.c.conn)) << "the client's first share was in the group";

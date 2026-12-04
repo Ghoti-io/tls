@@ -424,7 +424,7 @@ cert-oom-mapped	src/client/verify.c	    case GCERT_ERR_OOM:\n      return GTLS_E
 early-flush-keys-guard	src/client/stream.c	    if (c->wr_epoch != GTLS_EPOCH_EARLY) {\n      /* The client installed them	    if (0) {\n      /* The client installed them	testEarly	EarlyInternal.*
 early-accept-callback	src/server/server.c	r->index != 0 \|\| x->anti_replay == NULL \|\|	r->index != 0 \|\|	testEarly	EarlyRejected.*
 ctx-dup-group	src/client/context.c	if (config->groups[j] == config->groups[i]) {	if (0) {	testArgs	ContextArguments.*
-ctx-dup-sigalg	src/client/context.c	if (config->sig_algs[j] == config->sig_algs[i]) {	if (0) {	testArgs	ContextArguments.*
+ctx-dup-sigalg	src/client/context.c	if (in[j] == in[i]) {	if (0) {	testArgs	ContextArguments.*
 ctx-null-alpn	src/client/context.c	if (config->alpn[i] == NULL) {	if (0) {	testArgs	ContextArguments.*
 ctx-role	src/client/context.c	if (config->role != GTLS_ROLE_CLIENT \&\& config->role != GTLS_ROLE_SERVER) {	if (0) {	testArgs	ContextArguments.*
 ctx-null-name	src/client/context.c	if (in->names[i] == NULL) {	if (0) {	testArgs	ContextArguments.*

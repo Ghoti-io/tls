@@ -163,6 +163,7 @@
 #define gtls_conn_stream_feed GHOTIIO_TLS(gtls_conn_stream_feed)
 #define gtls_conn_stream_output GHOTIIO_TLS(gtls_conn_stream_output)
 #define gtls_conn_suite GHOTIIO_TLS(gtls_conn_suite)
+#define gtls_conn_version GHOTIIO_TLS(gtls_conn_version)
 #define gtls_conn_unexpected GHOTIIO_TLS(gtls_conn_unexpected)
 #define gtls_conn_wipe_kx GHOTIIO_TLS(gtls_conn_wipe_kx)
 #define gtls_conn_write GHOTIIO_TLS(gtls_conn_write)

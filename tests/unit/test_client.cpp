@@ -9,7 +9,7 @@
  * Copyright 2026 by Corey Pennycuff
  */
 
-#include "sim.h"
+#include "loop.h"
 
 #include <algorithm>
 
@@ -54,10 +54,7 @@ TEST(Context, WhatIsNotBuiltIsRefusedNotIgnored) {
       << "the server role is built; one with no identity has nothing to present";
   gtls_context_config_default(&c);
   c.trust = trust.store;
-  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
-  EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_UNSUPPORTED);
-  c.versions = GTLS_VERSION_TLS12;
-  EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_UNSUPPORTED);
+  /* TLS 1.2 is built for a client (see Context12 below) and not for a server. */
   c.versions = 0;
   EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_INVALID);
   c.versions = 0x80;
@@ -79,6 +76,283 @@ TEST(Context, WhatIsNotBuiltIsRefusedNotIgnored) {
   c.psk_len = 4;
   EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_UNSUPPORTED) << "a pre-shared key";
   EXPECT_EQ(ctx, nullptr);
+}
+
+/* ------------------------------------------------------- TLS 1.2 context */
+
+namespace {
+
+GTLS_Result make_ctx(GTLS_ContextConfig & c, GTLS_Context ** ctx) {
+  *ctx = nullptr;
+  GTLS_Result r = gtls_context_new(nullptr, &c, ctx);
+  gtls_context_free(*ctx);
+  *ctx = nullptr;
+  return r;
+}
+
+}  // namespace
+
+TEST(Context12, AClientMayEnableTls12AloneOrBesideTls13) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+}
+
+TEST(Context12, AServerWithTls12OrSignatureAlgorithmsCertIsNotYetBuilt) {
+  World w;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  std::unique_ptr<Cred> cred = ed_cred();
+  const void * chain[2] = {cred->chain[0].data(), cred->chain[1].data()};
+  size_t lens[2] = {cred->chain[0].size(), cred->chain[1].size()};
+  c.role = GTLS_ROLE_SERVER;
+  c.chain = chain;
+  c.chain_lens = lens;
+  c.chain_count = 2;
+  c.key = cred->key;
+  ASSERT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: this server is otherwise good";
+  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  c.versions = GTLS_VERSION_TLS13;
+  const GCERT_SigScheme cert[1] = {GCERT_SIG_ED25519};
+  c.sig_algs_cert = cert;
+  c.sig_alg_cert_count = 1;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+}
+
+TEST(Context12, TheTls12SuiteListIsCheckedOnlyWhenTls12IsOn) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  c.versions = GTLS_VERSION_TLS12;
+  const GTLS_Tls12Suite all[7] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256};
+  c.tls12_suites = all;
+  c.tls12_suite_count = 6;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+  c.tls12_suite_count = 7;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "seven, the last a repeat";
+  const GTLS_Tls12Suite dup[2] = {GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
+  c.tls12_suites = dup;
+  c.tls12_suite_count = 2;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID);
+  for (unsigned bad : {0x009cu, 0xc027u, 0xc023u, 0x1301u, 0x00ffu, 0x5600u, 0xc0adu}) {
+    GTLS_Tls12Suite one[1] = {static_cast<GTLS_Tls12Suite>(bad)};
+    c.tls12_suites = one;
+    c.tls12_suite_count = 1;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << std::hex << bad
+        << ": RSA key transport, CBC, a 1.3 suite, a signalling value, CCM";
+  }
+  c.tls12_suites = nullptr;
+  c.tls12_suite_count = 1;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a count with no list";
+  c.versions = GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "ignored without TLS 1.2";
+}
+
+TEST(Context12, TheDefaultTls12SuitesAreTheSixInTheirOrder) {
+  World w;
+  w.cfg.versions = GTLS_VERSION_TLS12;
+  w.build();
+  ASSERT_EQ(w.ctx->tls12_suite_count, 6u);
+  const unsigned want[6] = {0xc02b, 0xc02f, 0xcca9, 0xcca8, 0xc02c, 0xc030};
+  for (size_t i = 0; i < 6; i++) {
+    EXPECT_EQ(static_cast<unsigned>(w.ctx->tls12_suites[i]), want[i]) << i;
+  }
+}
+
+TEST(Context12, AHandshakeSchemeMustBeUsableUnderAnEnabledVersion) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  const GCERT_SigScheme pkcs1[2] = {GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384};
+  c.sig_algs = pkcs1;
+  c.sig_alg_count = 2;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "TLS 1.3 signs no handshake with PKCS#1";
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "TLS 1.2 does";
+  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+}
+
+TEST(Context12, EcdsaWithSha512NeedsTls12AndLegacyHashesAreNeverAccepted) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  const GCERT_SigScheme e512[2] = {GCERT_SIG_ECDSA_SHA512, GCERT_SIG_ED25519};
+  for (int cert = 0; cert < 2; cert++) {
+    gtls_context_config_default(&c);
+    c.trust = trust.store;
+    if (cert) {
+      c.sig_algs_cert = e512;
+      c.sig_alg_cert_count = 2;
+    } else {
+      c.sig_algs = e512;
+      c.sig_alg_count = 2;
+    }
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << cert << ": 0x0603 is P-521 under 1.3";
+    c.versions = GTLS_VERSION_TLS12;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << cert;
+    for (unsigned legacy : {0x0101u, 0x0201u, 0x0203u, 0x0301u, 0x0303u, 0x0402u, 0x0808u}) {
+      GCERT_SigScheme one[2] = {GCERT_SIG_ED25519, static_cast<GCERT_SigScheme>(legacy)};
+      for (unsigned v : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12}) {
+        c.versions = v;
+        if (cert) {
+          c.sig_algs_cert = one;
+        } else {
+          c.sig_algs = one;
+        }
+        EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << cert << " " << std::hex << legacy;
+      }
+      if (cert) {
+        c.sig_algs_cert = e512;
+      } else {
+        c.sig_algs = e512;
+      }
+      c.versions = GTLS_VERSION_TLS12;
+    }
+  }
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  c.sig_alg_cert_count = 1;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a count with no list";
+  GCERT_SigScheme dup[2] = {GCERT_SIG_ED25519, GCERT_SIG_ED25519};
+  c.sig_algs_cert = dup;
+  c.sig_alg_cert_count = 2;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a repeat";
+  GCERT_SigScheme many[17];
+  for (auto & m : many) m = GCERT_SIG_ED25519;
+  c.sig_algs_cert = many;
+  c.sig_alg_cert_count = 17;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "more than 16";
+}
+
+TEST(Context12, QuicWithTls12IsRefused) {
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  c.omit_end_of_early_data = 1;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID);
+}
+
+TEST(Context12, WithTls12TheMessageInterfaceIsRefusedAndTheStreamWorks) {
+  for (unsigned v : {GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    World w;
+    w.cfg.versions = v;
+    w.build();
+    unsigned char b[1] = {0};
+    const unsigned char * p = nullptr;
+    size_t n = 0;
+    EXPECT_EQ(gtls_conn_feed(w.conn, GTLS_EPOCH_INITIAL, b, 1, kNow), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_conn_pending_output(w.conn, GTLS_EPOCH_INITIAL, &p, &n), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_conn_consume_output(w.conn, GTLS_EPOCH_INITIAL, 0), GTLS_ERR_INVALID);
+    unsigned char sec[GTLS_HASH_MAX];
+    EXPECT_EQ(gtls_conn_secret(w.conn, GTLS_EPOCH_HANDSHAKE, GTLS_DIR_READ, sec, sizeof sec, &n),
+        GTLS_ERR_INVALID);
+    ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+    EXPECT_EQ(gtls_conn_stream_output(w.conn, &p, &n), GTLS_OK);
+    ASSERT_GT(n, 9u);
+    EXPECT_EQ(p[0], 22) << "a handshake record";
+    EXPECT_EQ(p[5], 1) << "holding the ClientHello";
+    EXPECT_EQ(gtls_conn_feed(w.conn, GTLS_EPOCH_INITIAL, b, 1, kNow), GTLS_ERR_INVALID)
+        << "and still refused once started";
+  }
+}
+
+TEST(Context12, AOneTwoOnlyConnectionTakesNoSession) {
+  World w;
+  w.cfg.versions = GTLS_VERSION_TLS12;
+  w.build();
+  GTLS_Session * s = gtls_session_alloc(nullptr, 16);
+  ASSERT_NE(s, nullptr);
+  s->suite = GTLS_SUITE_AES_128_GCM_SHA256;
+  s->psk_len = 32;
+  s->lifetime = 3600;
+  s->received = kNow;
+  std::memcpy(s->host, "example.test", 12);
+  s->host_len = 12;
+  EXPECT_EQ(gtls_conn_set_session(w.conn, s, kNow), GTLS_ERR_INVALID);
+  World w13;
+  w13.cfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  w13.build();
+  EXPECT_EQ(gtls_conn_set_session(w13.conn, s, kNow), GTLS_OK)
+      << "the control: the same session on a context that offers 1.3";
+  gtls_session_free(s);
+}
+
+TEST(Context12, TheHelloOfEachShapeComesFromTheContext) {
+  struct Shape {
+    unsigned versions;
+    size_t suites_len;
+    bool supported_versions;
+    bool key_share;
+  } shapes[] = {{GTLS_VERSION_TLS13, 6, true, true},
+      {GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12, 18, true, true},
+      {GTLS_VERSION_TLS12, 12, false, false}};
+  for (const Shape & sh : shapes) {
+    World w;
+    w.cfg.versions = sh.versions;
+    w.build();
+    ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+    const unsigned char * p = nullptr;
+    size_t n = 0;
+    ASSERT_EQ(gtls_conn_stream_output(w.conn, &p, &n), GTLS_OK);
+    ASSERT_GT(n, 9u);
+    Bytes ch(p + 5, p + n);
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_ClientHello h;
+    ASSERT_EQ(gtls_msg_parse_client_hello(ch.data() + 4, ch.size() - 4, &lim, &h), GTLS_OK);
+    EXPECT_EQ(h.suites_len, sh.suites_len) << sh.versions;
+    EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SUPPORTED_VERSIONS) != nullptr,
+        sh.supported_versions);
+    EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_KEY_SHARE) != nullptr, sh.key_share);
+    EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_EXTENDED_MASTER_SECRET) != nullptr,
+        (sh.versions & GTLS_VERSION_TLS12) != 0);
+    EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT), nullptr);
+  }
+}
+
+TEST(Context12, SignatureAlgorithmsCertIsSentWhenConfigured) {
+  const GCERT_SigScheme cert[2] = {GCERT_SIG_ED25519, GCERT_SIG_RSA_PKCS1_SHA256};
+  World w;
+  w.cfg.sig_algs_cert = cert;
+  w.cfg.sig_alg_cert_count = 2;
+  w.build();
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  GTLS_ClientHello h;
+  ASSERT_EQ(gtls_msg_parse_client_hello(ch.data() + 4, ch.size() - 4, &lim, &h), GTLS_OK);
+  const GTLS_Ext * e = gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT);
+  ASSERT_NE(e, nullptr);
+  EXPECT_EQ(Bytes(e->data, e->data + e->len), (Bytes{0, 4, 0x08, 0x07, 0x04, 0x01}));
 }
 
 TEST(Context, ValidatesLists) {
@@ -214,8 +488,9 @@ TEST(Conn, NullConnectionIsSafeToAskAbout) {
   EXPECT_FALSE(gtls_conn_is_failed(nullptr));
   EXPECT_EQ(gtls_conn_failure(nullptr), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_alert(nullptr), GTLS_ALERT_NONE);
-  EXPECT_EQ(gtls_conn_suite(nullptr), GTLS_SUITE_NONE);
+  EXPECT_EQ(gtls_conn_suite(nullptr), static_cast<uint16_t>(GTLS_SUITE_NONE));
   EXPECT_EQ(gtls_conn_group(nullptr), GTLS_GROUP_NONE);
+  EXPECT_EQ(gtls_conn_version(nullptr), 0u);
   int ack = 0;
   EXPECT_EQ(gtls_conn_server_name_acknowledged(nullptr, &ack), GTLS_ERR_INVALID);
   EXPECT_FALSE(gtls_conn_retried(nullptr));
@@ -336,8 +611,9 @@ TEST_P(RealHandshake, CompletesAndBothSidesAgreeOnEverySecret) {
   SimServer s(o);
   ASSERT_EQ(w.run(s, std::get<2>(GetParam())), GTLS_OK);
   EXPECT_TRUE(gtls_conn_is_connected(w.conn));
-  EXPECT_EQ(gtls_conn_suite(w.conn), o.suite);
+  EXPECT_EQ(gtls_conn_suite(w.conn), static_cast<uint16_t>(o.suite));
   EXPECT_EQ(gtls_conn_group(w.conn), o.group);
+  EXPECT_EQ(gtls_conn_version(w.conn), 0x0304u);
   EXPECT_EQ(gtls_conn_retried(w.conn), o.hrr ? 1 : 0);
 
   /* The client's Finished is the one the server computed independently. */

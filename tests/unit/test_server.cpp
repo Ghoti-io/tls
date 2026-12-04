@@ -39,7 +39,7 @@ TEST(Rfc8448Server, TheFlightIsTheRfcsByteForByte) {
   EXPECT_EQ(r.secret(GTLS_SECRET_MASTER), r.v["server.extract-secret-master.secret"]);
   EXPECT_EQ(r.secret(GTLS_SECRET_CLIENT_AP), r.v["server.derive-secret-tls13-c-ap-traffic.expanded"]);
   EXPECT_EQ(r.secret(GTLS_SECRET_SERVER_AP), r.v["server.derive-secret-tls13-s-ap-traffic.expanded"]);
-  EXPECT_EQ(gtls_conn_suite(r.conn), GTLS_SUITE_AES_128_GCM_SHA256);
+  EXPECT_EQ(gtls_conn_suite(r.conn), static_cast<uint16_t>(GTLS_SUITE_AES_128_GCM_SHA256));
   EXPECT_EQ(gtls_conn_group(r.conn), GTLS_GROUP_X25519);
   int ack = -1;
   ASSERT_EQ(gtls_conn_server_name_acknowledged(r.conn, &ack), GTLS_OK);
@@ -707,8 +707,8 @@ TEST(ServerChoice, TheServersSuiteOrderWins) {
   HelloSpec h;
   h.suites = {0x1301, 0x1302, 0x1303};
   ASSERT_EQ(t.srv.hello(h.build()), GTLS_OK);
-  EXPECT_EQ(gtls_conn_suite(t.srv.conn), GTLS_SUITE_CHACHA20_POLY1305_SHA256);
-  EXPECT_EQ(gtls_conn_suite(t.srv.conn) == GTLS_SUITE_NONE, false);
+  EXPECT_EQ(gtls_conn_suite(t.srv.conn), static_cast<uint16_t>(GTLS_SUITE_CHACHA20_POLY1305_SHA256));
+  EXPECT_NE(gtls_conn_suite(t.srv.conn), 0u);
 }
 
 TEST(ServerChoice, ASuiteTheServerDoesNotOfferIsNotChosen) {
@@ -1076,7 +1076,7 @@ TEST(ServerRetry, ARetryWithTheSameSuiteLaterIsStillTheServersChoice) {
   HelloSpec second = r.second();
   second.suites = {0x1301, 0x1302};
   ASSERT_EQ(r.srv.hello(second.build()), GTLS_OK);
-  EXPECT_EQ(gtls_conn_suite(r.srv.conn), GTLS_SUITE_AES_256_GCM_SHA384);
+  EXPECT_EQ(gtls_conn_suite(r.srv.conn), static_cast<uint16_t>(GTLS_SUITE_AES_256_GCM_SHA384));
 }
 
 /* --------------------------------------------------------------- state table */
@@ -1145,7 +1145,7 @@ TEST(ServerState, TheSecretsAreRefusedUntilTheyExistAndAfterAFailure) {
   EXPECT_NE(t.srv.hello(bad, GTLS_EPOCH_HANDSHAKE), GTLS_OK);
   EXPECT_EQ(gtls_conn_secret(t.srv.conn, GTLS_EPOCH_HANDSHAKE, GTLS_DIR_WRITE, out.data(), out.size(), &n),
       GTLS_ERR_FAILED);
-  EXPECT_EQ(gtls_conn_suite(t.srv.conn), GTLS_SUITE_NONE);
+  EXPECT_EQ(gtls_conn_suite(t.srv.conn), static_cast<uint16_t>(GTLS_SUITE_NONE));
   EXPECT_EQ(gtls_conn_group(t.srv.conn), GTLS_GROUP_NONE);
 }
 

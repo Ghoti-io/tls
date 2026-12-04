@@ -62,6 +62,7 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_handshake_message, GTLS_HANDSHAKE_MESSAGE_DEFAULT);
   EXPECT_EQ(limits.max_empty_records, 32u);
   EXPECT_EQ(limits.max_warning_alerts, 4u);
+  EXPECT_EQ(limits.max_renegotiations, 4u);
 }
 
 TEST(Limits, NullDefaultIsIgnored) {
@@ -111,6 +112,7 @@ const LimitField kLimitFields[] = {
     {"max_early_data_bytes", &GTLS_Limits::max_early_data_bytes, true},
     {"max_empty_records", &GTLS_Limits::max_empty_records, true},
     {"max_warning_alerts", &GTLS_Limits::max_warning_alerts, true},
+    {"max_renegotiations", &GTLS_Limits::max_renegotiations, true},
 };
 
 }  // namespace

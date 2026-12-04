@@ -642,7 +642,9 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
     result = gtls_conn_draw(c, p.session_id, 32);
     p.session_id_len = 32;
   }
-  if (result == GTLS_OK) {
+  if (result == GTLS_OK && (c->context->versions & GTLS_VERSION_TLS13) != 0) {
+    /* A 1.2-only hello carries no key share: the server's curve comes in its
+     * ServerKeyExchange, and the client's key is drawn then. */
     c->share_group = c->context->groups[0];
     result = gtls_conn_gen_share(c, c->share_group, &p.share);
   }
@@ -661,6 +663,10 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.group_count = c->context->group_count;
   p.sig_algs = c->context->sig_algs;
   p.sig_alg_count = c->context->sig_alg_count;
+  p.sig_algs_cert = c->context->sig_alg_cert_count != 0 ? c->context->sig_algs_cert : NULL;
+  p.sig_alg_cert_count = c->context->sig_alg_cert_count;
+  p.tls12_suites = c->context->tls12_suites;
+  p.tls12_suite_count = c->context->tls12_suite_count;
   memcpy(c->session_id, p.session_id, 32);
   c->session_id_len = p.session_id_len;
   if (c->offer != NULL) {
@@ -931,6 +937,7 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  c->version = 0x0304u;
   c->state = GTLS_STATE_WAIT_EE;
   return GTLS_OK;
 }
@@ -1470,9 +1477,14 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
 }
 
 /** A feed that is not part of the stream interface: the one the callers of the message interface make. */
+/** 1 when the connection's context enables TLS 1.2, which has the stream interface only. */
+static int stream_only(const GTLS_Conn * c) {
+  return (c->context->versions & GTLS_VERSION_TLS12) != 0;
+}
+
 GTLS_Result gtls_conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     size_t len, int64_t unix_time) {
-  if (c != NULL && c->mode == GTLS_MODE_STREAM) {
+  if (c != NULL && (c->mode == GTLS_MODE_STREAM || stream_only(c))) {
     return GTLS_ERR_INVALID;
   }
   if (c != NULL && c->mode == GTLS_MODE_NONE) {
@@ -1492,7 +1504,7 @@ GTLS_Result gtls_conn_feed_stream(GTLS_Conn * c, GTLS_Epoch epoch,
 GTLS_Result gtls_conn_pending_output(const GTLS_Conn * c, GTLS_Epoch epoch,
     const unsigned char ** data, size_t * len) {
   if (c == NULL || data == NULL || len == NULL || (unsigned)epoch >= GTLS_EPOCH_COUNT ||
-      c->mode == GTLS_MODE_STREAM) {
+      c->mode == GTLS_MODE_STREAM || stream_only(c)) {
     return GTLS_ERR_INVALID;
   }
   *data = c->out[epoch].data;
@@ -1503,7 +1515,7 @@ GTLS_Result gtls_conn_pending_output(const GTLS_Conn * c, GTLS_Epoch epoch,
 GTLS_Result gtls_conn_consume_output(GTLS_Conn * c, GTLS_Epoch epoch,
     size_t n) {
   if (c == NULL || (unsigned)epoch >= GTLS_EPOCH_COUNT ||
-      n > c->out[epoch].len || c->mode == GTLS_MODE_STREAM) {
+      n > c->out[epoch].len || c->mode == GTLS_MODE_STREAM || stream_only(c)) {
     return GTLS_ERR_INVALID;
   }
   if (c->mode == GTLS_MODE_NONE) {
@@ -1540,7 +1552,7 @@ GTLS_Result gtls_conn_secret(const GTLS_Conn * c, GTLS_Epoch epoch,
   size_t hlen;
 
   if (c == NULL || len == NULL || (out == NULL && cap != 0) ||
-      (direction != GTLS_DIR_WRITE && direction != GTLS_DIR_READ)) {
+      (direction != GTLS_DIR_WRITE && direction != GTLS_DIR_READ) || stream_only(c)) {
     return GTLS_ERR_INVALID;
   }
   if (c->state == GTLS_STATE_FAILED) {
@@ -1590,8 +1602,15 @@ static int negotiated(const GTLS_Conn * c) {
   }
 }
 
-GTLS_Suite gtls_conn_suite(const GTLS_Conn * c) {
-  return c != NULL && negotiated(c) ? c->suite : GTLS_SUITE_NONE;
+uint16_t gtls_conn_version(const GTLS_Conn * c) {
+  return c != NULL && negotiated(c) ? c->version : 0u;
+}
+
+uint16_t gtls_conn_suite(const GTLS_Conn * c) {
+  if (c == NULL || !negotiated(c)) {
+    return 0;
+  }
+  return (uint16_t)(c->version == 0x0303u ? (unsigned)c->suite12 : (unsigned)c->suite);
 }
 
 GTLS_Group gtls_conn_group(const GTLS_Conn * c) {

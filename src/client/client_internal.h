@@ -53,6 +53,8 @@
 #define GTLS_HELLO_MAX 65540u
 #define GTLS_ALPN_WIRE_MAX 1024u
 #define GTLS_SIG_ALGS_MAX 16u
+/** The TLS 1.2 suites built, and so the most a context lists. */
+#define GTLS_TLS12_SUITES_MAX 6u
 
 /**
  * One identity a server presents: a chain it owns a copy of, the key that
@@ -85,6 +87,10 @@ struct GTLS_Context {
   size_t group_count;
   GCERT_SigScheme sig_algs[GTLS_SIG_ALGS_MAX];
   size_t sig_alg_count;
+  GCERT_SigScheme sig_algs_cert[GTLS_SIG_ALGS_MAX]; /* signature_algorithms_cert; 0 entries: not sent */
+  size_t sig_alg_cert_count;
+  GTLS_Tls12Suite tls12_suites[GTLS_TLS12_SUITES_MAX];
+  size_t tls12_suite_count;
   unsigned char alpn[GTLS_ALPN_WIRE_MAX];
   size_t alpn_len;
   int middlebox_compat;
@@ -233,8 +239,10 @@ struct GTLS_Conn {
   size_t seam_chain_count;
   unsigned seam_scheme;
 
-  GTLS_Suite suite;
-  GTLS_Group group;           /* the group the server's share is in */
+  uint16_t version;            /* 0x0304 or 0x0303 once the ServerHello is accepted or built; 0 before */
+  GTLS_Suite suite;           /* TLS 1.3 */
+  GTLS_Tls12Suite suite12;    /* TLS 1.2 */
+  GTLS_Group group;           /* the group the server's share is in (TLS 1.2: the ServerKeyExchange's curve) */
   GTLS_Group share_group;     /* the group of the share last sent */
   GTLS_Group hrr_group;
   int retried;

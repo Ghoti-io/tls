@@ -55,6 +55,19 @@ static const GCERT_SigScheme default_sig_algs[9] = {
   GCERT_SIG_RSA_PKCS1_SHA512
 };
 
+/* The TLS 1.2 suites, in the default order: AES-128-GCM first, as RFC 9325
+ * section 4.2 lists it, with the ECDSA suite of each pair before the RSA
+ * one; then ChaCha20-Poly1305 (RFC 7905); then AES-256-GCM. The server picks
+ * the pair its key can use. */
+static const GTLS_Tls12Suite default_tls12_suites[GTLS_TLS12_SUITES_MAX] = {
+  GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+  GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+  GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+  GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+  GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+  GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+};
+
 void gtls_context_config_default(GTLS_ContextConfig * config) {
   if (config == NULL) {
     return;
@@ -80,6 +93,67 @@ static int sig_scheme_known(unsigned v) {
     default:
       return 0;
   }
+}
+
+static int tls12_suite_known(unsigned v) {
+  size_t i;
+
+  for (i = 0; i < GTLS_TLS12_SUITES_MAX; i++) {
+    if ((unsigned)default_tls12_suites[i] == v) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Copy a signature list of @p count (0: the default, or nothing when
+ * @p def is NULL) into @p out. Every code must be known, and
+ * ::GCERT_SIG_ECDSA_SHA512 needs TLS 1.2; no repeats.
+ */
+static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12,
+    const GCERT_SigScheme * def, size_t def_count, GCERT_SigScheme * out,
+    size_t * out_count) {
+  size_t i;
+  size_t j;
+
+  if (count == 0) {
+    if (def != NULL) {
+      memcpy(out, def, def_count * sizeof *def);
+    }
+    *out_count = def != NULL ? def_count : 0u;
+    return 1;
+  }
+  for (i = 0; i < count; i++) {
+    unsigned v = (unsigned)in[i];
+
+    if (!sig_scheme_known(v) && !(tls12 && v == GCERT_SIG_ECDSA_SHA512)) {
+      return 0;
+    }
+    for (j = 0; j < i; j++) {
+      if (in[j] == in[i]) {
+        return 0;
+      }
+    }
+    out[i] = in[i];
+  }
+  *out_count = count;
+  return 1;
+}
+
+/**
+ * 1 when @p scheme could sign a server's handshake under a version in
+ * @p versions: TLS 1.3 allows no PKCS#1 in CertificateVerify, and TLS 1.2
+ * allows it in a ServerKeyExchange.
+ */
+static int handshake_scheme(unsigned scheme, unsigned versions) {
+  if ((versions & GTLS_VERSION_TLS13) != 0 && gtls_cv_scheme_ok(scheme)) {
+    return 1;
+  }
+  return (versions & GTLS_VERSION_TLS12) != 0 &&
+      (gcert_key_scheme_fits_tls12((GCERT_SigScheme)scheme, GCERT_X509_RSA) ||
+          gcert_key_scheme_fits_tls12((GCERT_SigScheme)scheme, GCERT_X509_P256) ||
+          gcert_key_scheme_fits_tls12((GCERT_SigScheme)scheme, GCERT_X509_ED25519));
 }
 
 static int group_known(unsigned v) {
@@ -221,8 +295,13 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       (config->versions & ~(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12)) != 0) {
     return GTLS_ERR_INVALID;
   }
-  if (config->versions != GTLS_VERSION_TLS13) {
-    return GTLS_ERR_UNSUPPORTED;
+  if (config->role == GTLS_ROLE_SERVER &&
+      (config->versions != GTLS_VERSION_TLS13 || config->sig_algs_cert != NULL ||
+          config->sig_alg_cert_count != 0)) {
+    return GTLS_ERR_UNSUPPORTED; /* TLS 1.2 and signature_algorithms_cert are not yet built for a server */
+  }
+  if ((config->versions & GTLS_VERSION_TLS12) != 0 && config->omit_end_of_early_data) {
+    return GTLS_ERR_INVALID; /* QUIC is TLS 1.3 only, and TLS 1.2 is the stream interface's only */
   }
   if (config->psk != NULL || config->psk_len != 0 || config->psk_identity != NULL ||
       config->psk_identity_len != 0) {
@@ -259,8 +338,15 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       (config->suites == NULL && config->suite_count != 0) ||
       (config->groups == NULL && config->group_count != 0) ||
       (config->sig_algs == NULL && config->sig_alg_count != 0) ||
+      (config->sig_algs_cert == NULL && config->sig_alg_cert_count != 0) ||
       config->suite_count > 3u || config->group_count > 3u ||
-      config->sig_alg_count > GTLS_SIG_ALGS_MAX) {
+      config->sig_alg_count > GTLS_SIG_ALGS_MAX ||
+      config->sig_alg_cert_count > GTLS_SIG_ALGS_MAX) {
+    return GTLS_ERR_INVALID;
+  }
+  if ((config->versions & GTLS_VERSION_TLS12) != 0 &&
+      ((config->tls12_suites == NULL && config->tls12_suite_count != 0) ||
+          config->tls12_suite_count > GTLS_TLS12_SUITES_MAX)) {
     return GTLS_ERR_INVALID;
   }
   if (config->role == GTLS_ROLE_SERVER && config->limits != NULL &&
@@ -374,44 +460,47 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
     c->group_count = config->group_count;
   }
-  if (config->sig_alg_count == 0) {
-    memcpy(c->sig_algs, default_sig_algs, sizeof default_sig_algs);
-    c->sig_alg_count = 9;
-  } else {
-    for (i = 0; i < config->sig_alg_count; i++) {
-      if (!sig_scheme_known((unsigned)config->sig_algs[i])) {
-        goto invalid;
-      }
-      for (j = 0; j < i; j++) {
-        if (config->sig_algs[j] == config->sig_algs[i]) {
-          goto invalid;
-        }
-      }
-      c->sig_algs[i] = config->sig_algs[i];
-    }
-    c->sig_alg_count = config->sig_alg_count;
+  if (!copy_schemes(config->sig_algs, config->sig_alg_count,
+          (c->versions & GTLS_VERSION_TLS12) != 0, default_sig_algs, 9u,
+          c->sig_algs, &c->sig_alg_count) ||
+      !copy_schemes(config->sig_algs_cert, config->sig_alg_cert_count,
+          (c->versions & GTLS_VERSION_TLS12) != 0, NULL, 0u, c->sig_algs_cert,
+          &c->sig_alg_cert_count)) {
+    goto invalid;
   }
   {
-    /* TLS 1.3 forbids PKCS#1 in CertificateVerify, so a list of nothing else
-     * could never be satisfied: refuse it here, not at every handshake. */
+    /* A list no server could sign a handshake with under any version this
+     * context enables could never be satisfied: refuse it here, not at every
+     * handshake. TLS 1.3 forbids PKCS#1 in CertificateVerify; TLS 1.2 allows
+     * it in a ServerKeyExchange. */
     int usable = 0;
 
     for (i = 0; i < c->sig_alg_count; i++) {
-      switch ((unsigned)c->sig_algs[i]) {
-        case GCERT_SIG_RSA_PSS_SHA256:
-        case GCERT_SIG_RSA_PSS_SHA384:
-        case GCERT_SIG_RSA_PSS_SHA512:
-        case GCERT_SIG_ECDSA_P256_SHA256:
-        case GCERT_SIG_ECDSA_P384_SHA384:
-        case GCERT_SIG_ED25519:
-          usable = 1;
-          break;
-        default:
-          break;
+      if (handshake_scheme((unsigned)c->sig_algs[i], c->versions)) {
+        usable = 1;
       }
     }
     if (!usable) {
       goto invalid;
+    }
+  }
+  if ((c->versions & GTLS_VERSION_TLS12) != 0) {
+    if (config->tls12_suite_count == 0) {
+      memcpy(c->tls12_suites, default_tls12_suites, sizeof default_tls12_suites);
+      c->tls12_suite_count = GTLS_TLS12_SUITES_MAX;
+    } else {
+      for (i = 0; i < config->tls12_suite_count; i++) {
+        if (!tls12_suite_known((unsigned)config->tls12_suites[i])) {
+          goto invalid;
+        }
+        for (j = 0; j < i; j++) {
+          if (config->tls12_suites[j] == config->tls12_suites[i]) {
+            goto invalid;
+          }
+        }
+        c->tls12_suites[i] = config->tls12_suites[i];
+      }
+      c->tls12_suite_count = config->tls12_suite_count;
     }
   }
   for (i = 0; i < config->alpn_count; i++) {

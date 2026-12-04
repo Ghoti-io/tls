@@ -111,6 +111,7 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_ILLEGAL_PARAMETER 47u
 #define GTLS_ALERT_UNKNOWN_CA 48u
 #define GTLS_ALERT_USER_CANCELED 90u
+#define GTLS_ALERT_NO_RENEGOTIATION 100u
 #define GTLS_ALERT_DECODE_ERROR 50u
 #define GTLS_ALERT_DECRYPT_ERROR 51u
 #define GTLS_ALERT_PROTOCOL_VERSION 70u
@@ -127,14 +128,15 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
  * A limit of zero, for the fields below that say they take it.
  *
  * In a ::GTLS_Limits field 0 means "the default", so a caller who wants the
- * cap to be zero cannot write zero. For the eight fields that name this
+ * cap to be zero cannot write zero. For the nine fields that name this
  * constant, @c GTLS_LIMIT_ZERO (the largest 32-bit value) is resolved to a
  * real zero when a context is made: ::GTLS_Limits::max_record_padding,
  * ::GTLS_Limits::max_key_updates, ::GTLS_Limits::max_ticket_bytes,
  * ::GTLS_Limits::max_cookie_bytes, ::GTLS_Limits::max_early_data_bytes,
- * ::GTLS_Limits::max_early_skip_bytes, ::GTLS_Limits::max_empty_records and
- * ::GTLS_Limits::max_warning_alerts. That also means a cap of 4294967295
- * cannot be written for those eight (it is zero); no cap that large is
+ * ::GTLS_Limits::max_early_skip_bytes, ::GTLS_Limits::max_empty_records,
+ * ::GTLS_Limits::max_warning_alerts and ::GTLS_Limits::max_renegotiations.
+ * That also means a cap of 4294967295
+ * cannot be written for those nine (it is zero); no cap that large is
  * useful, since each is bounded by a smaller wire field or by what a peer
  * can be allowed to repeat. In every other field the
  * value is an ordinary one. Most have no use for a zero (a handshake with no
@@ -263,6 +265,17 @@ typedef struct GTLS_Limits {
    * ::GTLS_ERR_LIMIT.
    */
   uint32_t max_warning_alerts;
+  /**
+   * Most requests to renegotiate one TLS 1.2 connection refuses. Nothing
+   * here renegotiates: a client answers each HelloRequest after the
+   * handshake with a warning-level `no_renegotiation` and carries on
+   * (RFC 5246 section 7.4.1.1; RFC 5746 section 4.2), and each counts
+   * against this cap (a HelloRequest during the handshake is ignored and not
+   * counted). Past the cap the connection fails with ::GTLS_ERR_LIMIT and
+   * `unexpected_message`. Default 4. ::GTLS_LIMIT_ZERO: the first request
+   * after the handshake is ::GTLS_ERR_LIMIT.
+   */
+  uint32_t max_renegotiations;
 } GTLS_Limits;
 
 /**

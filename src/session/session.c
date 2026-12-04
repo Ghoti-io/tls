@@ -346,6 +346,9 @@ GTLS_Result gtls_conn_set_session(GTLS_Conn * c, const GTLS_Session * session,
   if (c->role != GTLS_ROLE_CLIENT || c->state != GTLS_STATE_NEW || c->offer != NULL) {
     return GTLS_ERR_INVALID;
   }
+  if ((c->context->versions & GTLS_VERSION_TLS13) == 0) {
+    return GTLS_ERR_INVALID; /* a session here is a TLS 1.3 PSK, which a 1.2-only hello cannot offer */
+  }
   /* A session is for the name it was issued for and the hash of its suite;
    * the suite itself must be one this connection offers, or no server could
    * pick it. A name differing in case is the same name. */
