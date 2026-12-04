@@ -116,13 +116,19 @@ static GTLS_Result build_path(const GTLS_Conn * conn,
 
 GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time) {
-  GCERT_X509 leaf;
   GCERT_Chain chain;
+
+  (void)user;
+  return gtls_verify_chain_path(conn, certificate, unix_time, &chain);
+}
+
+GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
+    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain) {
+  GCERT_X509 leaf;
   GCERT_Result verdict;
   GTLS_Result result;
 
-  (void)user;
-  if (conn == NULL || certificate == NULL || certificate->count == 0) {
+  if (conn == NULL || certificate == NULL || certificate->count == 0 || chain == NULL) {
     return GTLS_ERR_INVALID;
   }
   verdict = gcert_x509_parse(certificate->der[0], certificate->der_len[0],
@@ -138,7 +144,7 @@ GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
   if (gcert_x509_purpose(&leaf, GCERT_X509_EKU_SERVER_AUTH) != GCERT_OK) {
     return GTLS_ERR_CERT_PURPOSE;
   }
-  result = build_path(conn, certificate, unix_time, &chain);
+  result = build_path(conn, certificate, unix_time, chain);
   if (result != GTLS_OK) {
     return result;
   }
@@ -202,36 +208,30 @@ static int listed_cert_scheme(const GTLS_Context * ctx, unsigned scheme) {
 }
 
 GTLS_Result gtls_verify_chain_schemes(const GTLS_Conn * conn,
-    const GTLS_CertificateMsg * certificate, int64_t unix_time) {
-  GCERT_Chain chain;
+    const GTLS_CertificateMsg * certificate, const GCERT_Chain * chain) {
   GCERT_X509 cert;
   GCERT_X509 issuer;
   const unsigned char * der;
   size_t der_len;
   size_t k;
   int tls12 = conn->version == 0x0303u;
-  GTLS_Result result;
 
   if (certificate->count == 0) {
     return GTLS_ERR_INVALID;
   }
-  result = build_path(conn, certificate, unix_time, &chain);
-  if (result != GTLS_OK) {
-    return result;
-  }
   /* The path from the leaf up: the leaf, then the intermediates from the
-   * leaf's side (chain.mid lists them from the anchor's side), each signed
+   * leaf's side (chain->mid lists them from the anchor's side), each signed
    * by the next one up, the last by the anchor. */
   der = certificate->der[0];
   der_len = certificate->der_len[0];
-  for (k = chain.mid_count + 1u; k > 0; k--) {
+  for (k = chain->mid_count + 1u; k > 0; k--) {
     const unsigned char * up;
     size_t up_len;
 
     if (k > 1u) {
-      up = certificate->der[1u + chain.mid[k - 2u]];
-      up_len = certificate->der_len[1u + chain.mid[k - 2u]];
-    } else if (gcert_trust_get(conn->context->trust, chain.anchor, &up, &up_len) != GCERT_OK) {
+      up = certificate->der[1u + chain->mid[k - 2u]];
+      up_len = certificate->der_len[1u + chain->mid[k - 2u]];
+    } else if (gcert_trust_get(conn->context->trust, chain->anchor, &up, &up_len) != GCERT_OK) {
       return GTLS_ERR_INTERNAL;
     }
     if (gcert_x509_parse(der, der_len, &cert) != GCERT_OK ||

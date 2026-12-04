@@ -1199,11 +1199,17 @@ static GTLS_Result check_chain(GTLS_Conn * c, const GTLS_CertificateMsg * cert,
   GTLS_Result result;
 
   if (c->chain_fn != NULL) {
+    /* A test's verdict on the chain stands in for the whole default check,
+     * the signature_algorithms_cert list's included: the seam exists for
+     * chains the default check refuses (RFC 8448's), whose path it cannot
+     * build. */
     result = c->chain_fn(c->chain_user, c, cert, now);
   } else {
-    result = gtls_verify_chain(NULL, c, cert, now);
+    GCERT_Chain chain;
+
+    result = gtls_verify_chain_path(c, cert, now, &chain);
     if (result == GTLS_OK && c->context->sig_alg_cert_count != 0) {
-      result = gtls_verify_chain_schemes(c, cert, now);
+      result = gtls_verify_chain_schemes(c, cert, &chain);
       if (result == GTLS_ERR_CERT_INVALID) {
         return gtls_conn_fail(c, result, GTLS_ALERT_UNSUPPORTED_CERTIFICATE);
       }

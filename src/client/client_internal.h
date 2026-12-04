@@ -424,19 +424,27 @@ GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time);
 
 /**
+ * ::gtls_verify_chain, handing back the validated path it built in @p chain,
+ * for the checks that read the path after it.
+ */
+GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
+    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain);
+
+/**
  * The `signature_algorithms_cert` check (RFC 8446 section 4.2.3, and RFC 5246
  * section 7.4.2 as RFC 8446 updates it): every signature on the validated
  * path below the anchor maps to a scheme in the context's list. Under TLS 1.3
  * an ECDSA signature names its curve, which is the issuer key's; under 1.2 it
  * names the hash only. A signature with no scheme (MD5, SHA-1) maps to none.
- * Called after ::gtls_verify_chain accepted @p certificate, and only when the
- * list is configured.
+ * Called after ::gtls_verify_chain_path accepted @p certificate, with the
+ * path it built (not built again, so the path checked is the path
+ * validated), and only when the list is configured.
  *
  * @return ::GTLS_OK; ::GTLS_ERR_CERT_INVALID when a signature does not map
- *   (`unsupported_certificate`); or the failure of rebuilding the path.
+ *   (`unsupported_certificate`).
  */
 GTLS_Result gtls_verify_chain_schemes(const GTLS_Conn * conn,
-    const GTLS_CertificateMsg * certificate, int64_t unix_time);
+    const GTLS_CertificateMsg * certificate, const GCERT_Chain * chain);
 
 /**
  * Queue the server's NewSessionTickets for a connected connection (the end of

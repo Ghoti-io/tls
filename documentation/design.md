@@ -900,7 +900,11 @@ neither exported nor reachable by a caller:
    refuses both, correctly, and `test_rfc8448` shows that the default does
    refuse this certificate (`Rfc8448Chain.TheRealCheckRefusesTheRfcsCertificate`).
    Everything else in the handshake, including verifying the trace's
-   CertificateVerify with its 1024-bit key, is the shipped code.
+   CertificateVerify with its 1024-bit key, is the shipped code. The verdict
+   stands in for the whole default check, `signature_algorithms_cert`'s
+   included: that check reads the path the default check validated, and a
+   test that replaces the default check has no such path. Every test of
+   `signature_algorithms_cert` runs the default check.
 
 The server is checked against the same traces the other way round, through a
 third seam (`gtls_conn_set_server_hooks`, also internal): RFC 8448's
