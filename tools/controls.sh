@@ -542,6 +542,7 @@ tls12-warning-not-after-retry	src/client/stream.c	(c->version == 0u \&\& !c->ret
 tls12-warning-cap	src/client/stream.c	if (++c->warnings > c->limits.max_warning_alerts) {	if (0) {	testClient12	Records12.A*
 tls12-record-size-cap	src/client/stream.c	    if (len > cap) {	    if (0 \&\& len > cap) {	testClient12	Records12.ARecordPastItsSizeIsAnOverflowFromItsHeader
 tls12-record-size-cap-plain	src/client/stream.c	size_t cap = c->rd_epoch == GTLS_EPOCH_INITIAL ? GTLS_RECORD_PLAIN_MAX	size_t cap = c->rd_epoch == GTLS_EPOCH_INITIAL ? GTLS_RECORD_CIPHERTEXT_MAX	testClient12	Records12.ARecordPastItsSizeIsAnOverflowFromItsHeader
+server-version-reported	src/server/server.c	c->version = 0x0304u;	(void)0;	testStream	Version.*
 tls12-write-limit-close	src/client/stream.c	if (c->version == 0x0303u \&\& c->sec.wr.seq + 1u >= c->sec.wr.limit) {	if (0) {	testClient12	Records12.AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit
 tls12-seal-form	src/client/stream.c	    return gtls_record12_seal(\&c->sec.wr, type, data, n, \&c->wire);	    return gtls_record_seal(\&c->sec.wr, type, data, n, 0, \&c->wire);	testClient12	Handshake12.EverySuiteGroupAndFittingSchemeOverEveryKeyKind
 tls12-message-interface	src/client/client.c	  return (c->context->versions \& GTLS_VERSION_TLS12) != 0;\n}	  return (c->context->versions \& GTLS_VERSION_TLS12) != 0 \&\& 0;\n}	testClient	Context12.WithTls12TheMessageInterfaceIsRefusedAndTheStreamWorks

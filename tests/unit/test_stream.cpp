@@ -48,6 +48,21 @@ void talk(Pair & p, size_t chunk) {
 
 }  // namespace
 
+TEST(Version, AServerReportsTls13OnceItHasBuiltItsServerHelloAndNotBefore) {
+  std::unique_ptr<Cred> cred = file_cred("ed");
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  EXPECT_EQ(gtls_conn_version(p.s.conn), 0u) << "no ClientHello yet";
+  EXPECT_EQ(gtls_conn_version(p.c.conn), 0u);
+  p.carry(p.c, p.s, 0);
+  EXPECT_EQ(gtls_conn_version(p.s.conn), 0x0304u) << "its ServerHello is built";
+  EXPECT_EQ(gtls_conn_version(p.c.conn), 0u) << "and not yet read";
+  p.run();
+  ASSERT_TRUE(p.connected());
+  EXPECT_EQ(gtls_conn_version(p.s.conn), 0x0304u);
+  EXPECT_EQ(gtls_conn_version(p.c.conn), 0x0304u);
+}
+
 TEST(Loopback, EverySuiteAndGroupWithTheStreamSplitAtEveryByte) {
   std::unique_ptr<Cred> cred = ed_cred();
   for (GTLS_Suite suite : kSuites) {
