@@ -46,12 +46,13 @@ without the network; `tools/fetch.sh` downloads again first.
 cipher suite, `-keylogfile`, and the credentials in `tests/data/pki`. The
 client dials a relay in the script, which keeps every byte of each direction.
 The client sends one line, `s_server -rev` answers it with the line reversed,
-and the client closes. Two traces were recorded once and committed:
+and the client closes. Three traces were recorded once and committed:
 
 | Trace | Suite | Credentials |
 | --- | --- | --- |
 | `tests/data/trace12/c02b.trace` | `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` | `p256-leaf` |
 | `tests/data/trace12/c030.trace` | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` | `rsa-leaf` |
+| `tests/data/trace12/cca8.trace` | `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` | `rsa-leaf` |
 
 Each file's header names the OpenSSL version and the two command lines. Its
 lines are the suite, the keylog's `CLIENT_RANDOM` line (the client random and
@@ -66,11 +67,14 @@ secret itself. It checks everything that follows from it:
 - the keys `gtls_tls12_traffic_keys` gives from the keylog's master secret are
   the key block's, split as RFC 5246 section 6.3 says;
 - every record after each `ChangeCipherSpec` opens under them, with the
-  nonce made of the 4-byte salt and the record's 8-byte explicit part, and the
   additional data of RFC 5246 section 6.2.3.3 (sequence number, type, version,
-  plaintext length). Each plaintext sealed again gives the recorded record byte
-  for byte. OpenSSL's explicit part is not the sequence number, so it is taken
-  from the record;
+  plaintext length) and the suite's nonce: for AES-GCM the 4-byte salt and the
+  record's 8-byte explicit part (OpenSSL's explicit part is not the sequence
+  number, so it is taken from the record); for ChaCha20-Poly1305 the 12-byte
+  IV XORed with the sequence number (RFC 7905 section 2). Each plaintext sealed
+  again gives the recorded record byte for byte;
+- both hellos carry `extended_master_secret` (0x0017), so the handshake that
+  made the master secret used the extension;
 - the plaintexts are the client's `Finished`, its line and its `close_notify`,
   and the server's `Finished` and line;
 - both `Finished` messages are what `gtls_tls12_finished_verify_data` gives

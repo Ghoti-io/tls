@@ -250,6 +250,7 @@ uint32_t gtls_hash_mac_id(GTLS_Hash hash);
  * @param th The transcript hash of every handshake message before this
  *   Finished, one digest of @p hash.
  * @param out12 Receives ::GTLS_TLS12_VERIFY_LEN bytes. Wiped on failure.
+ *   Must not overlap @p master or @p th (as ::gtls_tls12_prf).
  */
 GTLS_Result gtls_tls12_finished_verify_data(GTLS_Hash hash, const void * master,
     int is_client, const void * th, void * out12);

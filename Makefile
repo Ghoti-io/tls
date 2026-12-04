@@ -589,15 +589,17 @@ interop-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one 
 ####################################################################
 # Constant-time gate
 ####################################################################
-# The one comparison this library makes of a secret is the check of the
-# server's Finished: HMAC under a key derived from the handshake secret,
-# compared with what the peer sent. A separate object tree, compiled with
+# The comparisons this library makes of a secret are the checks of Finished
+# (TLS 1.3: HMAC under a key derived from the handshake secret; TLS 1.2: the
+# PRF under the master secret) and of a PSK binder, each compared with what
+# the peer sent. A separate object tree, compiled with
 # GTLS_CT_TEST so the library stops tracking at the door of gsec_equal, which
 # security's own check-ct gate covers; everything from the key up to that
 # call is watched.
 #
-# Two programs. `clean` marks the key undefined and calls the check on a
-# matching and on a differing value; memcheck must be silent. `leak` branches
+# Two programs. `clean` marks the key undefined and calls each check, under
+# both hashes, on a matching value and on values whose first or last byte
+# differs; memcheck must be silent. `leak` branches
 # on a byte it marked undefined; memcheck must report it. A silent leak means
 # the gate is measuring nothing, and that fails the build. Both programs
 # refuse to run outside Valgrind.
@@ -633,12 +635,12 @@ $(CT_APP)/leak: tools/ct/leak.c $(CT_FLAGS_STAMP)
 	@mkdir -p $(@D)
 	$(CC) $(CT_CFLAGS) -o $@ $<
 
-check-ct: $(CT_APP)/clean $(CT_APP)/leak ## Fail unless memcheck sees a planted leak and not the checks of Finished and of a binder
+check-ct: $(CT_APP)/clean $(CT_APP)/leak ## Fail unless memcheck sees a planted leak and not the checks of Finished (TLS 1.3 and 1.2) and of a binder
 ifeq ($(OS_NAME), Linux)
 	@out=$$(LD_LIBRARY_PATH="$(TEST_LD_PATH)" valgrind --error-exitcode=1 --leak-check=no --undef-value-errors=yes $(CT_APP)/clean 2>&1); \
 	rc=$$?; \
 	if [ $$rc -ne 0 ]; then \
-		printf 'check-ct: the check of Finished or of a binder was reported (or the harness failed, rc %s):\n%s\n' "$$rc" "$$out" >&2; \
+		printf 'check-ct: the check of a Finished (TLS 1.3 or 1.2) or of a binder was reported (or the harness failed, rc %s):\n%s\n' "$$rc" "$$out" >&2; \
 		exit 1; \
 	fi
 	@out=$$(valgrind --error-exitcode=1 --leak-check=no --undef-value-errors=yes $(CT_APP)/leak 2>&1); \
@@ -647,7 +649,7 @@ ifeq ($(OS_NAME), Linux)
 		printf 'check-ct: the planted secret branch was not reported, so this gate is measuring nothing\n%s\n' "$$out" >&2; \
 		exit 1; \
 	fi
-	@printf 'check-ct: a secret branch is reported, and the checks of Finished and of a binder are not\n'
+	@printf 'check-ct: a secret branch is reported, and the checks of Finished (TLS 1.3 and 1.2) and of a binder are not\n'
 else
 	@printf 'check-ct: skipped (Linux only)\n'
 endif

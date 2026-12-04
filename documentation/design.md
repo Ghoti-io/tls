@@ -2,7 +2,8 @@
 
 **Status:** describes what shipped on 2026-10-06: the client handshake core,
 and (the same day, a second step) the record layer over a stream and the
-server role. What is not built yet is listed under [Not here](#not-here).
+server role; and, on 2026-12-04, the TLS 1.2 key schedule (the derivation
+only; see below). What is not built yet is listed under [Not here](#not-here).
 
 ## What it is
 
@@ -591,7 +592,7 @@ handshake messages (`gtls_transcript_snapshot` and `gtls_binder_transcript` copy
 and wipe the copy; the transcript is the handshake's bytes, so neither is key material),
 the HKDF label buffer, and whatever `security` and `certificate` keep inside their own
 calls. The TLS 1.2 key schedule's temporaries are on the stack too, because its functions
-take no work area: the keyed HMAC state and the A(i) and output blocks of the PRF, the
+take no work area: the HMAC context and the A(i) and output blocks of the PRF, the
 key block `gtls_tls12_traffic_keys` splits, and the expected `Finished` of the check.
 Each is wiped on every path, and no test can see that it was; the outputs are wiped on
 failure, and the tests do see that. The cost of this arrangement is a few kilobytes per connection and one 16 KB
@@ -605,8 +606,9 @@ refuses any version but 1.3.
 
 - **`gtls_tls12_prf`** is P_hash of RFC 5246 section 5 over HMAC-SHA-256 or
   HMAC-SHA-384, the only two hashes `GTLS_Hash` has: every TLS 1.2 suite built
-  here names one of them. The keyed HMAC state is made once and copied for each
-  HMAC, and the output is cut at any length.
+  here names one of them. Each HMAC starts from the secret afresh (a keyed
+  context is never copied), and the output is cut at any length. The output
+  must not overlap the inputs.
 - **`gtls_tls12_master_secret`** is the extended master secret of RFC 7627
   section 4: the PRF over the pre-master secret with the label
   "extended master secret" and the session hash, the transcript hash through
@@ -641,11 +643,14 @@ unknown suite and an empty output are `GTLS_ERR_INVALID`; `NULL` with a length
 of 0 is an empty input, which the PRF takes (HMAC allows an empty key).
 
 Two independent known answers check it, and each is described in
-[oracles.md](oracles.md): NIST's published vectors, and two recorded OpenSSL
-TLS 1.2 handshakes whose key block, both `Finished` messages and every
-encrypted record are reproduced byte for byte. `tools/controls.sh` plants a
+[oracles.md](oracles.md): NIST's published vectors, and three recorded OpenSSL
+TLS 1.2 handshakes (AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305) whose key
+block, both `Finished` messages and every encrypted record are reproduced byte
+for byte. `tools/controls.sh` plants a
 defect in each part (the key block's seed order, the labels, the split, the
-salt length, the `Finished` comparison and length, the wipes) and requires the
+IV lengths, the PRF's A(i) chaining, the "key expansion" label and the
+extended master secret's seed, the `Finished` comparison and length, the wipes)
+and requires the
 test meant to catch it to fail.
 
 ## Known answers and the seams
@@ -827,7 +832,9 @@ What this library compares of a secret is the `Finished` (`gsec_equal`, in
 `gtls_finished_check`, for both roles: a server checks the client's with the
 same function), a PSK binder (`gtls_binder_check`, the same shape: a MAC under a key
 derived from the PSK, compared with `gsec_equal`; the `check-ct` gate runs it
-beside `Finished`) and the AEAD tag, which `security` compares itself. The review:
+beside `Finished`), the TLS 1.2 `Finished` (`gtls_tls12_finished_check`: the
+PRF under the master secret, compared with `gsec_equal`; also under the gate,
+with the master secret marked undefined) and the AEAD tag, which `security` compares itself. The review:
 `tools/check-secret.py` forbids `memcmp` and kin under `src/`; the padding scan
 in `gtls_record_open` runs only on a record that has already authenticated, so
 what it learns an attacker chose nothing of; the ALPN and SNI comparisons are of

@@ -24,7 +24,8 @@
  * Constant-time gate, clean case.
  *
  * Built against this library compiled with GTLS_CT_TEST and run under
- * memcheck. The key Finished is checked under is marked undefined; a
+ * memcheck. The key Finished is checked under (the TLS 1.3 finished key's
+ * base, a binder's PSK, the TLS 1.2 master secret) is marked undefined; a
  * conditional jump or a memory index that depends on it, anywhere between the
  * key and the verdict, is reported. The verdict itself is declassified inside
  * the library, because it is the answer. Refuses to run outside Valgrind:
@@ -108,6 +109,36 @@ int main(void) {
       VALGRIND_MAKE_MEM_UNDEFINED(psk, hlen);
       if (gtls_binder_check(hash, psk, hlen, th, bad, hlen, &m) != GTLS_ERR_MISMATCH) {
         return 10;
+      }
+    }
+    /* The TLS 1.2 Finished: twelve bytes of the PRF under the master secret,
+     * which is the secret here; the transcript hash is not. */
+    {
+      unsigned char master[GTLS_TLS12_MASTER_LEN];
+      unsigned char vd[GTLS_TLS12_VERIFY_LEN];
+      unsigned char vbad[GTLS_TLS12_VERIFY_LEN];
+
+      memset(master, 0x69, sizeof master);
+      if (gtls_tls12_finished_verify_data(hash, master, 1, th, vd) != GTLS_OK) {
+        return 11;
+      }
+      VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
+      if (gtls_tls12_finished_check(hash, master, 1, th, vd, sizeof vd) != GTLS_OK) {
+        return 12;
+      }
+      memcpy(vbad, vd, sizeof vd);
+      vbad[0] ^= 1u;
+      VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
+      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad) !=
+          GTLS_ERR_FINISHED) {
+        return 13;
+      }
+      memcpy(vbad, vd, sizeof vd);
+      vbad[sizeof vbad - 1u] ^= 1u;
+      VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
+      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad) !=
+          GTLS_ERR_FINISHED) {
+        return 14;
       }
     }
   }

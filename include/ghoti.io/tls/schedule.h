@@ -192,7 +192,9 @@ typedef struct GTLS_Tls12Keys {
  * @param label The label, @p label_len bytes. NULL only when @p label_len
  *   is 0.
  * @param seed The seed, @p seed_len bytes. NULL only when @p seed_len is 0.
- * @param out Receives @p out_len bytes. Wiped on failure.
+ * @param out Receives @p out_len bytes. Wiped on failure. Must not overlap
+ *   @p secret, @p label or @p seed: the secret is read again for every
+ *   HMAC, after output has been written.
  * @param out_len At least 1.
  * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
  */
@@ -210,11 +212,14 @@ GTLS_API GTLS_Result gtls_tls12_prf(GTLS_Hash hash, const void * secret,
  * attack RFC 7627 closes.
  *
  * @param hash The suite's PRF hash.
- * @param pms The pre-master secret: for ECDHE, the shared x-coordinate
- *   (RFC 8422 section 5.10). Not empty.
+ * @param pms The pre-master secret. For ECDHE over P-256 or P-384 it is the
+ *   x-coordinate of the shared point (RFC 8422 section 5.10); over X25519 it
+ *   is the X25519 output, 32 bytes (RFC 8422 section 5.11, RFC 7748). Not
+ *   empty.
  * @param session_hash The transcript hash through ClientKeyExchange
  *   (RFC 7627 section 3), ::gtls_hash_len of @p hash bytes.
  * @param out48 Receives ::GTLS_TLS12_MASTER_LEN bytes. Wiped on failure.
+ *   Must not overlap @p pms or @p session_hash (as ::gtls_tls12_prf).
  * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
  */
 GTLS_API GTLS_Result gtls_tls12_master_secret(GTLS_Hash hash, const void * pms,
@@ -231,7 +236,8 @@ GTLS_API GTLS_Result gtls_tls12_master_secret(GTLS_Hash hash, const void * pms,
  * @param master48 The master secret, ::GTLS_TLS12_MASTER_LEN bytes.
  * @param client_random ClientHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
  * @param server_random ServerHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
- * @param out Receives @p len bytes. Wiped on failure.
+ * @param out Receives @p len bytes. Wiped on failure. Must not overlap
+ *   @p master48 (as ::gtls_tls12_prf).
  * @param len At least 1.
  * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
  */
@@ -248,7 +254,8 @@ GTLS_API GTLS_Result gtls_tls12_key_block(GTLS_Hash hash, const void * master48,
  * @param master48 The master secret, ::GTLS_TLS12_MASTER_LEN bytes.
  * @param client_random ClientHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
  * @param server_random ServerHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
- * @param out Filled on success. Wiped whole on failure.
+ * @param out Filled on success. Wiped whole on failure. Must not overlap
+ *   the inputs (as ::gtls_tls12_prf).
  * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
  */
 GTLS_API GTLS_Result gtls_tls12_traffic_keys(uint32_t suite,

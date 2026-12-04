@@ -21,7 +21,9 @@
 /**
  * @file selftest.c
  *
- * Power-on known answers, from RFC 8448 section 3.
+ * Power-on known answers: two TLS 1.3 secrets from RFC 8448 section 3, and a
+ * TLS 1.2 extended master secret and key block prefix from NIST ACVP's
+ * RFC 7627 set.
  */
 
 #include <ghoti.io/tls/macros.h>
@@ -34,6 +36,36 @@
 #include "../schedule/schedule_internal.h"
 #include "core_internal.h"
 #include "selftest_kat.h"
+#include "selftest_kat12.h"
+
+/* The TLS 1.2 PRF in its two uses: the extended master secret over the
+ * session hash, then the key block from it, each compared with NIST's. */
+static GTLS_Result selftest_tls12(void) {
+  unsigned char master[GTLS_TLS12_MASTER_LEN];
+  unsigned char block[sizeof gtls_kat12_key_block];
+  GTLS_Result result;
+
+  result = gtls_tls12_master_secret(GTLS_HASH_SHA256, gtls_kat12_pms,
+      sizeof gtls_kat12_pms, gtls_kat12_session_hash, master);
+  if (result == GTLS_OK &&
+      gtls_from_gsec(gsec_equal(master, gtls_kat12_master_secret,
+          sizeof gtls_kat12_master_secret)) != GTLS_OK) {
+    result = GTLS_ERR_INTERNAL;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_tls12_key_block(GTLS_HASH_SHA256, master,
+        gtls_kat12_client_random, gtls_kat12_server_random, block,
+        sizeof block);
+  }
+  if (result == GTLS_OK &&
+      gtls_from_gsec(gsec_equal(block, gtls_kat12_key_block,
+          sizeof gtls_kat12_key_block)) != GTLS_OK) {
+    result = GTLS_ERR_INTERNAL;
+  }
+  (void)gsec_wipe(master, sizeof master);
+  (void)gsec_wipe(block, sizeof block);
+  return result;
+}
 
 GTLS_Result gtls_selftest(void) {
   GTLS_Schedule schedule;
@@ -65,5 +97,8 @@ GTLS_Result gtls_selftest(void) {
     result = GTLS_ERR_INTERNAL;
   }
   (void)gsec_wipe(derived, sizeof derived);
+  if (result == GTLS_OK) {
+    result = selftest_tls12();
+  }
   return result;
 }

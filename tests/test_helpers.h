@@ -31,6 +31,7 @@ extern "C" {
 #include <map>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -98,7 +99,11 @@ class Vec {
     const std::string cases = "# cases: ";
     while (std::getline(in, line)) {
       if (line.compare(0, cases.size(), cases) == 0) {
-        declared_ = std::stol(line.substr(cases.size()));
+        try {
+          declared_ = std::stol(line.substr(cases.size()));
+        } catch (const std::exception &) {
+          ADD_FAILURE() << dir << "/" << name << ": malformed header line: " << line;
+        }
       }
       if (line.empty() || line[0] == '#') {
         continue;

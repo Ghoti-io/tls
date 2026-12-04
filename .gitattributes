@@ -2,3 +2,7 @@
 # line ends); a checkout must never convert them.
 tests/data/nist12/tls.rsp -text
 tests/data/nist12/rfc7627.json -text
+# The vectors generated from them and the recorded traces are compared byte
+# for byte too.
+tests/data/nist12/*.vec -text
+tests/data/trace12/*.trace -text

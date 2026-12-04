@@ -7,7 +7,7 @@
  *   and the key block) and ACVP's RFC 7627 set (the extended master secret and
  *   the key block), from tests/data/nist12, which tools/extract-nist12.py
  *   wrote from the pinned sources.
- * - OpenSSL: two TLS 1.2 handshakes recorded byte for byte by
+ * - OpenSSL: three TLS 1.2 handshakes recorded byte for byte by
  *   tools/oracle/record-trace12.py, in tests/data/trace12. From the keylog's
  *   master secret and the randoms in the recorded hellos, the keys open every
  *   encrypted record, sealing each plaintext again gives the recorded bytes,
@@ -26,6 +26,7 @@ extern "C" {
 }
 
 #include <ghoti.io/security/aes_gcm.h>
+#include <ghoti.io/security/chacha20_poly1305.h>
 
 using gtlstest::Bytes;
 using gtlstest::Vec;
@@ -176,25 +177,45 @@ struct Opened {
 };
 
 /**
- * Open every record of one direction under AES-GCM, as RFC 5288 section 3 and
- * RFC 5246 section 6.2.3.3 say: the nonce is the 4-byte salt and the record's
- * 8-byte explicit part; the additional data is seq_num, type, version and the
- * plaintext's length. Each plaintext is then sealed again with the same nonce
- * and must give the recorded bytes. A failure is reported in @p why rather
- * than as a test failure, so the planted run can expect one.
+ * Open every record of one direction under its AEAD, and seal each plaintext
+ * again: it must give the recorded bytes. The additional data is seq_num,
+ * type, version and the plaintext's length (RFC 5246 section 6.2.3.3). The
+ * nonce is
+ * - AES-GCM (an IV of 4 bytes): the 4-byte salt and the record's 8-byte
+ *   explicit part (RFC 5288 section 3);
+ * - ChaCha20-Poly1305 (an IV of 12 bytes): the IV XORed with the sequence
+ *   number, left-padded to 12 bytes; nothing explicit is sent
+ *   (RFC 7905 section 2).
+ * A failure is reported in @p why rather than as a test failure, so the
+ * planted run can expect one.
  */
-bool open_direction(const std::vector<Record> & recs, const unsigned char * key,
-    size_t key_len, const unsigned char * salt, Opened * out, std::string * why) {
+bool open_direction(const std::vector<Record> & recs, const GTLS_Tls12Keys & k,
+    bool client, Opened * out, std::string * why) {
+  const unsigned char * key = client ? k.client_key : k.server_key;
+  const unsigned char * iv = client ? k.client_iv : k.server_iv;
+  const bool gcm = k.iv_len == 4;
+  if (!gcm && k.iv_len != 12) {
+    *why = "an IV length of neither AEAD";
+    return false;
+  }
+  const size_t explicit_len = gcm ? 8 : 0;
   uint64_t seq = 0;
   for (const Record & r : recs) {
-    if (r.body.size() < 8 + 16) {
+    if (r.body.size() < explicit_len + 16) {
       *why = "a protected record shorter than its nonce and tag";
       return false;
     }
-    size_t pt_len = r.body.size() - 8 - 16;
+    size_t pt_len = r.body.size() - explicit_len - 16;
     unsigned char nonce[12];
-    std::memcpy(nonce, salt, 4);
-    std::memcpy(nonce + 4, r.body.data(), 8);
+    if (gcm) {
+      std::memcpy(nonce, iv, 4);
+      std::memcpy(nonce + 4, r.body.data(), 8);
+    } else {
+      std::memcpy(nonce, iv, 12);
+      for (int i = 0; i < 8; i++) {
+        nonce[4 + i] ^= (unsigned char)(seq >> (56 - 8 * i));
+      }
+    }
     unsigned char aad[13];
     for (int i = 0; i < 8; i++) {
       aad[i] = (unsigned char)(seq >> (56 - 8 * i));
@@ -204,19 +225,26 @@ bool open_direction(const std::vector<Record> & recs, const unsigned char * key,
     aad[10] = (unsigned char)r.version;
     aad[11] = (unsigned char)(pt_len >> 8);
     aad[12] = (unsigned char)pt_len;
+    const unsigned char * ct = r.body.data() + explicit_len;
+    const unsigned char * tag = ct + pt_len;
     Bytes pt(pt_len + 1);
-    GSEC_Result g = gsec_aes_gcm_decrypt(key, key_len, nonce, 12, aad, 13,
-        r.body.data() + 8, pt_len, pt.data(), r.body.data() + 8 + pt_len, 16);
+    GSEC_Result g = gcm
+        ? gsec_aes_gcm_decrypt(key, k.key_len, nonce, 12, aad, 13, ct, pt_len, pt.data(), tag, 16)
+        : gsec_chacha20_poly1305_decrypt(key, nonce, aad, 13, ct, pt_len, pt.data(), tag);
     if (g != GSEC_OK) {
       *why = "record " + std::to_string(seq) + " does not open";
       return false;
     }
     pt.resize(pt_len);
     Bytes again(r.body.size());
-    std::memcpy(again.data(), r.body.data(), 8);
-    if (gsec_aes_gcm_encrypt(key, key_len, nonce, 12, aad, 13, pt.data(), pt_len,
-            again.data() + 8, again.data() + 8 + pt_len, 16) != GSEC_OK ||
-        again != r.body) {
+    std::memcpy(again.data(), r.body.data(), explicit_len);
+    unsigned char * act = again.data() + explicit_len;
+    g = gcm
+        ? gsec_aes_gcm_encrypt(key, k.key_len, nonce, 12, aad, 13, pt.data(), pt_len, act,
+              act + pt_len, 16)
+        : gsec_chacha20_poly1305_encrypt(key, nonce, aad, 13, pt.data(), pt_len, act,
+              act + pt_len);
+    if (g != GSEC_OK || again != r.body) {
       *why = "record " + std::to_string(seq) + " sealed again is not the recorded bytes";
       return false;
     }
@@ -230,15 +258,68 @@ bool open_direction(const std::vector<Record> & recs, const unsigned char * key,
   return true;
 }
 
+/**
+ * 1 if the ClientHello or ServerHello @p msg (handshake header included)
+ * carries extension @p type, 0 if not; a malformed hello fails the test.
+ */
+bool hello_has_extension(const Bytes & msg, uint16_t type) {
+  const bool client = !msg.empty() && msg[0] == 1;
+  size_t i = 4 + 2 + 32;
+  auto need = [&](size_t n) {
+    if (i + n > msg.size()) {
+      ADD_FAILURE() << "a hello cut short";
+      return false;
+    }
+    return true;
+  };
+  if (!need(1)) {
+    return false;
+  }
+  i += 1 + msg[i];  // session id
+  if (client) {
+    if (!need(2)) {
+      return false;
+    }
+    i += 2 + ((size_t)msg[i] << 8 | msg[i + 1]);  // cipher suites
+    if (!need(1)) {
+      return false;
+    }
+    i += 1 + msg[i];  // compression methods
+  } else {
+    i += 2 + 1;  // cipher suite, compression method
+  }
+  if (!need(2)) {
+    return false;
+  }
+  size_t end = i + 2 + ((size_t)msg[i] << 8 | msg[i + 1]);
+  i += 2;
+  if (end != msg.size()) {
+    ADD_FAILURE() << "the extensions do not end the hello";
+    return false;
+  }
+  while (i + 4 <= end) {
+    uint16_t t = (uint16_t)(msg[i] << 8 | msg[i + 1]);
+    size_t len = (size_t)msg[i + 2] << 8 | msg[i + 3];
+    if (t == type) {
+      return true;
+    }
+    i += 4 + len;
+  }
+  EXPECT_EQ(i, end) << "an extension runs past the list";
+  return false;
+}
+
 struct TraceCase {
   const char * code;
   GTLS_Hash hash;
   size_t key_len;
+  size_t iv_len;
 };
 
 const TraceCase kTraceCases[] = {
-    {"c02b", GTLS_HASH_SHA256, 16},
-    {"c030", GTLS_HASH_SHA384, 32},
+    {"c02b", GTLS_HASH_SHA256, 16, 4},
+    {"c030", GTLS_HASH_SHA384, 32, 4},
+    {"cca8", GTLS_HASH_SHA256, 32, 12},
 };
 
 }  // namespace schedule12test
@@ -256,8 +337,14 @@ TEST(Schedule12Nist, CavpMasterSecretAndKeyBlock) {
   for (const std::string & c : cases) {
     SCOPED_TRACE(c);
     GTLS_Hash hash = hash_of(c);
+    ASSERT_NE(hash, GTLS_HASH_NONE);
     per_hash[hash]++;
     const Bytes & pms = v[c + ".pre_master_secret"];
+    ASSERT_EQ(v[c + ".clientHello_random"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".serverHello_random"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".client_random"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".server_random"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".master_secret"].size(), GTLS_TLS12_MASTER_LEN);
     const Bytes seed = cat(v[c + ".clientHello_random"], v[c + ".serverHello_random"]);
     unsigned char ms[GTLS_TLS12_MASTER_LEN];
     /* The RFC 5246 master secret, which the library does not build: the PRF
@@ -288,10 +375,14 @@ TEST(Schedule12Nist, AcvpExtendedMasterSecretAndKeyBlock) {
   for (const std::string & c : cases) {
     SCOPED_TRACE(c);
     GTLS_Hash hash = hash_of(c);
+    ASSERT_NE(hash, GTLS_HASH_NONE);
     per_hash[hash]++;
     const Bytes & pms = v[c + ".preMasterSecret"];
     const Bytes & sh = v[c + ".sessionHash"];
     ASSERT_EQ(sh.size(), gtls_hash_len(hash));
+    ASSERT_EQ(v[c + ".clientRandom"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".serverRandom"].size(), GTLS_TLS12_RANDOM_LEN);
+    ASSERT_EQ(v[c + ".masterSecret"].size(), GTLS_TLS12_MASTER_LEN);
     unsigned char ms[GTLS_TLS12_MASTER_LEN];
     ASSERT_EQ(gtls_tls12_master_secret(hash, pms.data(), pms.size(), sh.data(), ms),
         GTLS_OK);
@@ -329,13 +420,18 @@ TEST_P(Schedule12Trace, KeysOpenAndResealEveryRecordAndFinishedMatches) {
   EXPECT_EQ(smsg[3][0], 14u);
   const Bytes cr = hello_random(cmsg[0]);
   const Bytes sr = hello_random(smsg[0]);
+  ASSERT_EQ(cr.size(), GTLS_TLS12_RANDOM_LEN);
+  ASSERT_EQ(sr.size(), GTLS_TLS12_RANDOM_LEN);
   EXPECT_EQ(cr, t.keylog_random) << "the keylog names another connection";
+  /* The extended master secret was negotiated: offered and answered. */
+  EXPECT_TRUE(hello_has_extension(cmsg[0], 0x0017)) << "ClientHello without extended_master_secret";
+  EXPECT_TRUE(hello_has_extension(smsg[0], 0x0017)) << "ServerHello without extended_master_secret";
 
   GTLS_Tls12Keys keys;
   ASSERT_EQ(gtls_tls12_traffic_keys(t.suite, t.master.data(), cr.data(), sr.data(), &keys),
       GTLS_OK);
   ASSERT_EQ(keys.key_len, tc.key_len);
-  ASSERT_EQ(keys.iv_len, 4u);
+  ASSERT_EQ(keys.iv_len, tc.iv_len);
 
   /* The split is the key block's: keys, then IVs, client before server. */
   Bytes kb(2 * keys.key_len + 2 * keys.iv_len);
@@ -351,10 +447,10 @@ TEST_P(Schedule12Trace, KeysOpenAndResealEveryRecordAndFinishedMatches) {
 
   Opened c, s;
   std::string why;
-  ASSERT_TRUE(open_direction(protected_records(t.c2s), keys.client_key, keys.key_len,
-      keys.client_iv, &c, &why)) << "client: " << why;
-  ASSERT_TRUE(open_direction(protected_records(t.s2c), keys.server_key, keys.key_len,
-      keys.server_iv, &s, &why)) << "server: " << why;
+  ASSERT_TRUE(open_direction(protected_records(t.c2s), keys, true, &c, &why))
+      << "client: " << why;
+  ASSERT_TRUE(open_direction(protected_records(t.s2c), keys, false, &s, &why))
+      << "server: " << why;
 
   /* Each direction: Finished, the line, and the client's close_notify. */
   ASSERT_GE(c.plain.size(), 3u);
@@ -368,10 +464,12 @@ TEST_P(Schedule12Trace, KeysOpenAndResealEveryRecordAndFinishedMatches) {
   EXPECT_EQ(c.plain[2].type, 21u);
   EXPECT_EQ(c.plain[2].body, Bytes({1, 0})) << "the client's close_notify";
 
-  /* OpenSSL's explicit nonce is not the sequence number (it starts from a
-   * value of its own), so open_direction takes it from the record; what is
+  /* OpenSSL's explicit GCM nonce is not the sequence number (it starts from
+   * a value of its own), so open_direction takes it from the record; what is
    * pinned is where it goes in the nonce and that seq_num is in the
-   * additional data, which a wrong sequence number would fail to open. */
+   * additional data, which a wrong sequence number would fail to open. The
+   * ChaCha20-Poly1305 nonce is all derived, so there the sequence number is
+   * pinned in the nonce too. */
 
   /* Finished: PRF(master, label, Hash(every handshake message before it)). */
   const Bytes & cfin = c.plain[0].body;
@@ -417,33 +515,35 @@ TEST_P(Schedule12Trace, PlantedSwappedRandomsFailTheTrace) {
    * the trace would be measuring nothing about the seed. */
   const TraceCase tc = GetParam();
   Trace t = load_trace(tc.code);
+  ASSERT_EQ(t.master.size(), GTLS_TLS12_MASTER_LEN);
   std::vector<Bytes> cmsg = plain_messages(t.c2s);
   std::vector<Bytes> smsg = plain_messages(t.s2c);
   ASSERT_FALSE(cmsg.empty());
   ASSERT_FALSE(smsg.empty());
   const Bytes cr = hello_random(cmsg[0]);
   const Bytes sr = hello_random(smsg[0]);
+  ASSERT_EQ(cr.size(), GTLS_TLS12_RANDOM_LEN);
+  ASSERT_EQ(sr.size(), GTLS_TLS12_RANDOM_LEN);
   GTLS_Tls12Keys swapped;
   ASSERT_EQ(gtls_tls12_traffic_keys(t.suite, t.master.data(), sr.data(), cr.data(), &swapped),
       GTLS_OK);
   Opened c, s;
   std::string why;
-  EXPECT_FALSE(open_direction(protected_records(t.c2s), swapped.client_key, swapped.key_len,
-      swapped.client_iv, &c, &why));
-  EXPECT_FALSE(open_direction(protected_records(t.s2c), swapped.server_key, swapped.key_len,
-      swapped.server_iv, &s, &why));
+  EXPECT_FALSE(open_direction(protected_records(t.c2s), swapped, true, &c, &why));
+  EXPECT_FALSE(open_direction(protected_records(t.s2c), swapped, false, &s, &why));
   /* And the right keys, from the same inputs, do open it: the control. */
   GTLS_Tls12Keys keys;
   ASSERT_EQ(gtls_tls12_traffic_keys(t.suite, t.master.data(), cr.data(), sr.data(), &keys),
       GTLS_OK);
-  Opened c2;
-  EXPECT_TRUE(open_direction(protected_records(t.c2s), keys.client_key, keys.key_len,
-      keys.client_iv, &c2, &why)) << why;
+  Opened c2, s2;
+  EXPECT_TRUE(open_direction(protected_records(t.c2s), keys, true, &c2, &why)) << why;
+  EXPECT_TRUE(open_direction(protected_records(t.s2c), keys, false, &s2, &why)) << why;
 }
 
 TEST_P(Schedule12Trace, WrongFinishedIsRefused) {
   const TraceCase tc = GetParam();
   Trace t = load_trace(tc.code);
+  ASSERT_EQ(t.master.size(), GTLS_TLS12_MASTER_LEN);
   unsigned char th[GTLS_HASH_MAX];
   std::memset(th, 0x5a, sizeof th);
   for (int is_client = 0; is_client < 2; is_client++) {
@@ -691,6 +791,11 @@ TEST(Schedule12Args, FinishedRefusesAndWipes) {
   EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 12),
       GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 12),
+      GTLS_ERR_INVALID);
+  /* A bad pointer is reported as one whatever the length. */
+  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 11),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 13),
       GTLS_ERR_INVALID);
 }
 

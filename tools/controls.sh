@@ -447,6 +447,10 @@ tls12-key-split	src/schedule/schedule12.c	memcpy(out->server_key, block + klen, 
 tls12-gcm-salt-length	src/schedule/schedule12.c	      *iv_len = 4u; /* the implicit salt, RFC 5288 section 3 */	      *iv_len = 12u;	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-prf-wipe-on-failure	src/schedule/schedule12.c	    (void)gsec_wipe(out, out_len);\n    return GTLS_ERR_INVALID;	    return GTLS_ERR_INVALID;	testSchedule12	Schedule12Args.PrfRefusesAndWipes
 tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  if (!tls12_suite(	  if (!tls12_suite(	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
+tls12-chacha-iv-length	src/schedule/schedule12.c	      *iv_len = 12u; /* RFC 7905 section 2 */	      *iv_len = 4u;	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-prf-chaining	src/schedule/schedule12.c	        result = mac(id, secret, secret_len, a, hlen, NULL, 0, NULL, 0, a);	        result = GTLS_OK;	testSchedule12	Schedule12Nist.*
+tls12-key-expansion-label	src/schedule/schedule12.c	"key expansion"	"key expansioN"	testSchedule12	Schedule12Nist.*
+tls12-ems-seed	src/schedule/schedule12.c	      sizeof kExtendedMaster - 1u, session_hash, hlen, out48,	      sizeof kExtendedMaster - 1u, session_hash, hlen / 2u, out48,	testSchedule12	Schedule12Nist.Acvp*
 PLANTS
 }
 

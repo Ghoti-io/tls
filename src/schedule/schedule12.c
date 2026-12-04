@@ -52,17 +52,20 @@ static const char kClientFinished[] = "client finished";
 static const char kServerFinished[] = "server finished";
 
 /**
- * One HMAC under the key @p keyed has absorbed, over @p a + @p label + @p seed
- * (any of them empty). The copy of the keyed state is wiped on every path;
- * @p keyed itself is left as it was. @p out may be @p a: every input is
- * absorbed before the MAC is written.
+ * One HMAC under @p secret over @p a + @p label + @p seed (any of them
+ * empty). The context is made afresh for each MAC, from the secret, and wiped
+ * on every path. @p out may be @p a: every input is absorbed before the MAC
+ * is written.
  */
-static GTLS_Result mac(const GSEC_Hmac * keyed, const unsigned char * a,
-    size_t a_len, const char * label, size_t label_len, const void * seed,
-    size_t seed_len, unsigned char * out) {
-  GSEC_Hmac h = *keyed;
-  GSEC_Result r = gsec_hmac_update(&h, a, a_len);
+static GTLS_Result mac(uint32_t id, const void * secret, size_t secret_len,
+    const unsigned char * a, size_t a_len, const char * label,
+    size_t label_len, const void * seed, size_t seed_len, unsigned char * out) {
+  GSEC_Hmac h;
+  GSEC_Result r = gsec_hmac_init(&h, id, secret, secret_len);
 
+  if (r == GSEC_OK) {
+    r = gsec_hmac_update(&h, a, a_len);
+  }
   if (r == GSEC_OK) {
     r = gsec_hmac_update(&h, label, label_len);
   }
@@ -83,7 +86,7 @@ GTLS_Result gtls_tls12_prf(GTLS_Hash hash, const void * secret,
   unsigned char * dst = (unsigned char *)out;
   unsigned char a[GTLS_HASH_MAX];     /* A(i): a function of the secret */
   unsigned char block[GTLS_HASH_MAX]; /* one HMAC's worth of output */
-  GSEC_Hmac keyed;                    /* the secret's HMAC pads, absorbed once */
+  uint32_t id = gtls_hash_mac_id(hash);
   size_t done = 0;
   GTLS_Result result;
 
@@ -95,26 +98,23 @@ GTLS_Result gtls_tls12_prf(GTLS_Hash hash, const void * secret,
     (void)gsec_wipe(out, out_len);
     return GTLS_ERR_INVALID;
   }
-  result = gtls_from_gsec(gsec_hmac_init(&keyed, gtls_hash_mac_id(hash),
-      secret, secret_len));
   /* P_hash: A(0) = label + seed, A(i) = HMAC(secret, A(i-1)), and the
    * output is HMAC(secret, A(1) + label + seed) + HMAC(secret, A(2) + ...). */
-  if (result == GTLS_OK) {
-    result = mac(&keyed, NULL, 0, label, label_len, seed, seed_len, a);
-  }
+  result = mac(id, secret, secret_len, NULL, 0, label, label_len, seed,
+      seed_len, a);
   while (result == GTLS_OK && done < out_len) {
     size_t take = out_len - done < hlen ? out_len - done : hlen;
 
-    result = mac(&keyed, a, hlen, label, label_len, seed, seed_len, block);
+    result = mac(id, secret, secret_len, a, hlen, label, label_len, seed,
+        seed_len, block);
     if (result == GTLS_OK) {
       memcpy(dst + done, block, take);
       done += take;
       if (done < out_len) {
-        result = mac(&keyed, a, hlen, NULL, 0, NULL, 0, a);
+        result = mac(id, secret, secret_len, a, hlen, NULL, 0, NULL, 0, a);
       }
     }
   }
-  (void)gsec_wipe(&keyed, sizeof keyed);
   (void)gsec_wipe(a, sizeof a);
   (void)gsec_wipe(block, sizeof block);
   if (result != GTLS_OK) {
@@ -247,7 +247,7 @@ GTLS_Result gtls_tls12_finished_check(GTLS_Hash hash, const void * master,
   GSEC_Result same;
   GTLS_Result result;
 
-  if (gtls_hash_len(hash) == 0 || got == NULL) {
+  if (gtls_hash_len(hash) == 0 || master == NULL || th == NULL || got == NULL) {
     return GTLS_ERR_INVALID;
   }
   /* The length is public. The bytes are compared without branching on them. */

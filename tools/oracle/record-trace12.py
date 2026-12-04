@@ -10,7 +10,7 @@
 # published by the Free Software Foundation.
 """Record an OpenSSL TLS 1.2 handshake, byte for byte, as a known answer.
 
-    record-trace12.py [c02b|c030 ...]
+    record-trace12.py [c02b|c030|cca8 ...]
 
 OpenSSL is not linked. `s_server` and `s_client` run in the container image
 the interop gate uses (podman by default, or $GHOTI_CONTAINER_ENGINE), on the
@@ -61,6 +61,7 @@ OUT = os.path.join(ROOT, "tests", "data", "trace12")
 SUITES = {
     "c02b": ("ECDHE-ECDSA-AES128-GCM-SHA256", "p256", "www.example.com"),
     "c030": ("ECDHE-RSA-AES256-GCM-SHA384", "rsa", "rsa.example.com"),
+    "cca8": ("ECDHE-RSA-CHACHA20-POLY1305", "rsa", "rsa.example.com"),
 }
 # The key exchange is X25519. P-256 is offered as well because an ECDSA
 # certificate's curve must be one the client lists in supported_groups
@@ -110,7 +111,13 @@ class Relay:
         except OSError as e:
             self.error = "relay: nothing connected (%s)" % e
             return
-        server = socket.create_connection(("127.0.0.1", self.upstream))
+        try:
+            server = socket.create_connection(("127.0.0.1", self.upstream))
+        except OSError as e:
+            self.error = "relay: could not reach the server (%s)" % e
+            client.close()
+            self.listener.close()
+            return
         a = threading.Thread(target=self.pump, args=(client, server, self.c2s))
         b = threading.Thread(target=self.pump, args=(server, client, self.s2c))
         a.start()
@@ -155,6 +162,9 @@ def record(code, pems, work):
                                                "--network", "host"] + mounts + [IMAGE] + cli))
         client = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=60)
         relay.thread.join(timeout=20)
+        if relay.thread.is_alive():
+            raise RuntimeError("the relay was still passing bytes 20 s after the client ended; "
+                               "the capture would be truncated")
         try:
             server.wait(timeout=20)
         except subprocess.TimeoutExpired:

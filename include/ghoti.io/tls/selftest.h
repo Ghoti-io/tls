@@ -28,7 +28,9 @@
  * handshake itself has its known answers in the RFC 8448 traces under
  * tests/data/rfc8448; this checks that this build still derives the first two
  * secrets of those traces, which exercises HKDF, the label encoding and
- * SHA-256 together.
+ * SHA-256 together. It also derives one TLS 1.2 extended master secret and
+ * the start of its key block from a NIST ACVP (RFC 7627) case, which
+ * exercises the TLS 1.2 PRF.
  */
 
 #ifndef GHOTI_IO_GTLS_SELFTEST_H

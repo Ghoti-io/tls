@@ -27,8 +27,9 @@ No network and no container. The checks:
 
 3. The fuzz seeds are what tools/make-fuzz-seeds.py writes from the vectors.
 
-4. gtls_selftest still derives the two secrets it claims to, which is what its
-   header says it does.
+4. gtls_selftest still derives the two TLS 1.3 secrets and the TLS 1.2
+   master secret and key block it claims to, which is what its header says
+   it does.
 """
 
 import hashlib
@@ -44,7 +45,10 @@ RFC = ROOT / "tests" / "data" / "rfc8448" / "rfc8448.txt"
 FETCH = ROOT / "tools" / "fetch.sh"
 EXTRACT = ROOT / "tools" / "extract-rfc8448.py"
 NIST = ROOT / "tests" / "data" / "nist12"
-NIST_SOURCES = (NIST / "tls.rsp", NIST / "rfc7627.json")
+# Each committed NIST source, and the name its pin is assigned to in both
+# tools/fetch.sh (NAME=hex) and the extractor (NAME = "hex").
+NIST_SOURCES = ((NIST / "tls.rsp", "CAVP_RSP_PIN"),
+                (NIST / "rfc7627.json", "ACVP_PIN"))
 EXTRACT_NIST = ROOT / "tools" / "extract-nist12.py"
 
 DECL = re.compile(r"GTLS_API\b.*?\b(gtls_[a-z0-9_]+)\s*\(", re.S)
@@ -84,20 +88,33 @@ def main():
         sys.stderr.write(run.stderr)
         fail("the committed vectors are not what the pinned RFC yields")
 
-    # The NIST TLS 1.2 sources: each committed file's digest is pinned in both
-    # places, and the extractor reproduces the committed vectors from them.
-    for source in NIST_SOURCES:
+    # The NIST TLS 1.2 sources: each committed file's digest is the value
+    # assigned to its own pin's name in both places (a pin that names the
+    # other file does not count), and the extractor reproduces the committed
+    # vectors from them.
+    def named_pins(name):
+        found = []
+        for path, pattern in ((FETCH, r"^%s=([0-9a-f]{64})$"),
+                              (EXTRACT_NIST, r'^%s = "([0-9a-f]{64})"$')):
+            values = re.findall(pattern % re.escape(name),
+                                path.read_text(encoding="utf-8"), re.M)
+            if len(values) != 1:
+                fail("%s assigns %s %d times, not once"
+                     % (path.relative_to(ROOT), name, len(values)))
+            found.append((path, values[0]))
+        return found
+
+    for source, name in NIST_SOURCES:
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        for path in (FETCH, EXTRACT_NIST):
-            pins = re.findall(r"\b[0-9a-f]{64}\b", path.read_text(encoding="utf-8"))
-            if digest not in pins:
-                fail("%s does not pin %s, the digest of the committed %s"
-                     % (path.relative_to(ROOT), digest, source.relative_to(ROOT)))
+        for path, value in named_pins(name):
+            if value != digest:
+                fail("%s pins %s as %s, but the committed %s has digest %s"
+                     % (path.relative_to(ROOT), name, value,
+                        source.relative_to(ROOT), digest))
     # The archive tls.rsp came from is not committed, so its pin can only be
     # held to agree between the two files that name it.
-    zip_pin = re.search(r'CAVP_ZIP_PIN = "([0-9a-f]{64})"',
-                        EXTRACT_NIST.read_text(encoding="utf-8"))
-    if zip_pin is None or zip_pin.group(1) not in FETCH.read_text(encoding="utf-8"):
+    zips = named_pins("CAVP_ZIP_PIN")
+    if zips[0][1] != zips[1][1]:
         fail("tools/fetch.sh and tools/extract-nist12.py disagree on the pin of tls.zip")
     run = subprocess.run([sys.executable, str(EXTRACT_NIST), "--check"],
                          capture_output=True, text=True)
@@ -131,7 +148,9 @@ def main():
     # 4. The self-test.
     selftest = (ROOT / "src" / "core" / "selftest.c").read_text(encoding="utf-8")
     for needle in ("gtls_schedule_early", "gtls_derive_secret",
-                   "gtls_kat_early_secret", "gtls_kat_derived_secret"):
+                   "gtls_kat_early_secret", "gtls_kat_derived_secret",
+                   "gtls_tls12_master_secret", "gtls_tls12_key_block",
+                   "gtls_kat12_master_secret", "gtls_kat12_key_block"):
         if needle not in selftest:
             fail("gtls_selftest no longer uses %s" % needle)
 
