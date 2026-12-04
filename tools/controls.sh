@@ -438,6 +438,15 @@ server-sni-parse	src/server/server.c	    result = gtls_msg_parse_ch_server_name(
 write-output-cap	src/client/stream.c	  while (len > 0 \&\& c->wire.len < c->limits.max_output_bytes) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    /* The last number this key may use	  while (len > 0) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    /* The last number this key may use	testArgs	ConnectionArguments.*
 wipe-open-success-tail	src/record/record.c	  (void)gsec_wipe(pt + i - 1u, body - (i - 1u));\n  k->seq++;	  k->seq++;	testRecord	Records.AnOpenLeaves*
 wipe-open-padding-cap	src/record/record.c	    (void)gsec_wipe(pt, body);\n    return GTLS_ERR_LIMIT;	    return GTLS_ERR_LIMIT;	testRecord	Records.AnOpenThatFails*
+tls12-key-block-seed-order	src/schedule/schedule12.c	memcpy(seed, server_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, client_random,	memcpy(seed, client_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, server_random,	testSchedule12	Schedule12Nist.*:Traces/Schedule12Trace.Keys*
+tls12-ems-label	src/schedule/schedule12.c	"extended master secret"	"extended master secreT"	testSchedule12	Schedule12Nist.Acvp*
+tls12-finished-label	src/schedule/schedule12.c	"client finished"	"server finished"	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-finished-check	src/schedule/schedule12.c	        : (same == GSEC_ERR_MISMATCH ? GTLS_ERR_FINISHED : gtls_from_gsec(same));	        : GTLS_OK;	testSchedule12	Traces/Schedule12Trace.WrongFinished*
+tls12-finished-length	src/schedule/schedule12.c	if (got_len != GTLS_TLS12_VERIFY_LEN) {	if (got_len == 0) {	testSchedule12	Traces/Schedule12Trace.WrongFinished*
+tls12-key-split	src/schedule/schedule12.c	memcpy(out->server_key, block + klen, klen);	memcpy(out->server_key, block, klen);	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-gcm-salt-length	src/schedule/schedule12.c	      *iv_len = 4u; /* the implicit salt, RFC 5288 section 3 */	      *iv_len = 12u;	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-prf-wipe-on-failure	src/schedule/schedule12.c	    (void)gsec_wipe(out, out_len);\n    return GTLS_ERR_INVALID;	    return GTLS_ERR_INVALID;	testSchedule12	Schedule12Args.PrfRefusesAndWipes
+tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  if (!tls12_suite(	  if (!tls12_suite(	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
 PLANTS
 }
 

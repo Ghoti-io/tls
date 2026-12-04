@@ -37,6 +37,9 @@ accepts.
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
+| RFC 5246 | TLS 1.2: the PRF (section 5), the key block and its split (6.3), and `Finished` (7.4.9) | the key schedule only, for the six ECDHE AEAD suites below; no TLS 1.2 handshake or record layer yet, and the RFC 5246 master secret is not built (RFC 7627 replaces it) |
+| RFC 7627 | the extended master secret, the only TLS 1.2 master secret derived | |
+| RFC 5288, RFC 5289, RFC 7905 | the AES-GCM and ChaCha20-Poly1305 TLS 1.2 suites' key and IV lengths | |
 
 Algorithms are what `security` has: AES-128-GCM, AES-256-GCM,
 ChaCha20-Poly1305 (the core needs only each suite's hash and key length);
@@ -50,7 +53,7 @@ signature_algorithms because certificate chains still use it).
 
 | Directory | Holds |
 | --- | --- |
-| `src/schedule/` | HKDF-Expand-Label, Derive-Secret, the chain of secrets, the transcript hash, `Finished` |
+| `src/schedule/` | HKDF-Expand-Label, Derive-Secret, the chain of secrets, the transcript hash, `Finished`; and in `schedule12.c` the TLS 1.2 PRF, extended master secret, key block and `Finished` |
 | `src/msg/` | the byte buffer and reader, the ClientHello builder and its retry transform, one parser per message a client receives, a builder per message a server sends, a parser per extension a server reads out of a ClientHello |
 | `src/record/` | one direction of record protection: the AEAD key, IV and sequence number, seal and open, the key that follows a key |
 | `src/client/` | the context and connection objects, the client's state table, reassembly, chain verification, and the stream interface for both roles (`stream.c`) |
@@ -587,8 +590,63 @@ session blob's digest, the known-answer values of the self test), hash states ov
 handshake messages (`gtls_transcript_snapshot` and `gtls_binder_transcript` copy one
 and wipe the copy; the transcript is the handshake's bytes, so neither is key material),
 the HKDF label buffer, and whatever `security` and `certificate` keep inside their own
-calls. The cost of this arrangement is a few kilobytes per connection and one 16 KB
+calls. The TLS 1.2 key schedule's temporaries are on the stack too, because its functions
+take no work area: the keyed HMAC state and the A(i) and output blocks of the PRF, the
+key block `gtls_tls12_traffic_keys` splits, and the expected `Finished` of the check.
+Each is wiped on every path, and no test can see that it was; the outputs are wiped on
+failure, and the tests do see that. The cost of this arrangement is a few kilobytes per connection and one 16 KB
 buffer per stream connection that has read a protected record.
+
+## The TLS 1.2 key schedule
+
+`schedule.h` exports the TLS 1.2 key schedule beside the TLS 1.3 one. It is
+the derivation only: nothing yet negotiates TLS 1.2, and a context still
+refuses any version but 1.3.
+
+- **`gtls_tls12_prf`** is P_hash of RFC 5246 section 5 over HMAC-SHA-256 or
+  HMAC-SHA-384, the only two hashes `GTLS_Hash` has: every TLS 1.2 suite built
+  here names one of them. The keyed HMAC state is made once and copied for each
+  HMAC, and the output is cut at any length.
+- **`gtls_tls12_master_secret`** is the extended master secret of RFC 7627
+  section 4: the PRF over the pre-master secret with the label
+  "extended master secret" and the session hash, the transcript hash through
+  ClientKeyExchange, as the seed. **It is the only master secret derived.** The
+  RFC 5246 master secret, seeded with the two randoms only, does not bind the
+  master secret to the handshake that made it, which is the triple-handshake
+  attack; so a peer without the extension cannot be served, and there is no
+  function that derives the older secret. A test drives the PRF with the
+  "master secret" label directly to check NIST's vectors for it.
+- **`gtls_tls12_key_block`** is the PRF over the master secret with
+  "key expansion" and the server's random **before** the client's (RFC 5246
+  section 6.3), the reverse of the order in the older master secret.
+- **`gtls_tls12_traffic_keys`** splits the key block of one of the six suites,
+  `GTLS_Tls12Suite`: ECDHE_ECDSA and ECDHE_RSA with AES-128-GCM-SHA256 (0xC02B,
+  0xC02F), AES-256-GCM-SHA384 (0xC02C, 0xC030) and ChaCha20-Poly1305-SHA256
+  (0xCCA9, 0xCCA8). An AEAD suite has no MAC keys, so the block is the client's
+  write key, the server's, the client's IV and the server's. AES-GCM's IV is the
+  4-byte implicit salt of RFC 5288 section 3, to which each record adds an
+  8-byte explicit part; ChaCha20-Poly1305's is 12 bytes, XORed with the
+  sequence number (RFC 7905 section 2). Any other suite, a TLS 1.3 one
+  included, is `GTLS_ERR_INVALID`, and `gtls_suite_valid` still answers for
+  TLS 1.3 only.
+- **`Finished`** is internal, beside the TLS 1.3 one: twelve bytes of the PRF
+  over the master secret with "client finished" or "server finished" and the
+  transcript hash of every handshake message before it (RFC 5246 section
+  7.4.9). The check compares with `gsec_equal`; a `Finished` that differs, or
+  is not twelve bytes long (the length is public), is `GTLS_ERR_FINISHED`.
+
+Every function wipes its output when it fails and its secret temporaries on
+every path. A `NULL` pointer with a non-zero length, `GTLS_HASH_NONE`, an
+unknown suite and an empty output are `GTLS_ERR_INVALID`; `NULL` with a length
+of 0 is an empty input, which the PRF takes (HMAC allows an empty key).
+
+Two independent known answers check it, and each is described in
+[oracles.md](oracles.md): NIST's published vectors, and two recorded OpenSSL
+TLS 1.2 handshakes whose key block, both `Finished` messages and every
+encrypted record are reproduced byte for byte. `tools/controls.sh` plants a
+defect in each part (the key block's seed order, the labels, the split, the
+salt length, the `Finished` comparison and length, the wipes) and requires the
+test meant to catch it to fail.
 
 ## Known answers and the seams
 
@@ -783,7 +841,9 @@ covers here. The tag comparison is `security`'s, with its own gate there.
 ## Not here
 
 Client authentication and `CertificateRequest` (the server never sends one);
-TLS 1.2; `psk_ke` without ECDHE; external PSKs; a server-side ticket or session
+TLS 1.2 beyond its key schedule (no handshake, record layer or version
+negotiation for it yet), and the TLS 1.2 master secret without RFC 7627's
+extension, which will not be built; `psk_ke` without ECDHE; external PSKs; a server-side ticket or session
 cache and revocation of tickets (the way to refuse one is to retire its key);
 a replay store for early data (the callback is the seam; the store is the
 caller's, and a ticket not used for early data may be presented again until it

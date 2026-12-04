@@ -32,6 +32,10 @@
  *
  * The three TLS 1.3 suites differ here only in hash and key length; the AEAD
  * itself belongs to the record layer, which is a later piece.
+ *
+ * The TLS 1.2 schedule is here too: the PRF (RFC 5246 section 5), the
+ * extended master secret (RFC 7627), and the key block and its split into
+ * write keys and IVs for the six AEAD suites.
  */
 
 #ifndef GHOTI_IO_GTLS_SCHEDULE_H
@@ -121,6 +125,135 @@ GTLS_API GTLS_Result gtls_derive_secret(GTLS_Hash hash, const void * secret,
  */
 GTLS_API GTLS_Result gtls_traffic_keys(uint32_t suite, const void * secret,
     void * key, void * iv);
+
+/* ------------------------------------------------------------------ TLS 1.2 */
+
+/** A TLS 1.2 master secret is 48 bytes (RFC 5246 section 8.1). */
+#define GTLS_TLS12_MASTER_LEN 48u
+
+/** ClientHello.random and ServerHello.random are 32 bytes each. */
+#define GTLS_TLS12_RANDOM_LEN 32u
+
+/** A TLS 1.2 Finished carries 12 bytes of verify_data (RFC 5246 section 7.4.9). */
+#define GTLS_TLS12_VERIFY_LEN 12u
+
+/**
+ * @brief The TLS 1.2 cipher suites whose keys ::gtls_tls12_traffic_keys
+ * derives, by their IANA code point.
+ *
+ * Each is ECDHE with an AEAD: AES-GCM (RFC 5289) or ChaCha20-Poly1305
+ * (RFC 7905). No other TLS 1.2 suite is built; ::gtls_suite_valid is about
+ * TLS 1.3 only and is 0 for every one of these.
+ */
+typedef enum GTLS_Tls12Suite {
+  GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 = 0xC02B,       ///< P_SHA256, AES-128-GCM.
+  GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 = 0xC02C,       ///< P_SHA384, AES-256-GCM.
+  GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256 = 0xC02F,         ///< P_SHA256, AES-128-GCM.
+  GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384 = 0xC030,         ///< P_SHA384, AES-256-GCM.
+  GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 = 0xCCA8,   ///< P_SHA256, ChaCha20-Poly1305.
+  GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 = 0xCCA9  ///< P_SHA256, ChaCha20-Poly1305.
+} GTLS_Tls12Suite;
+
+/**
+ * @brief The write keys and IVs of both directions of a TLS 1.2 connection,
+ * as the key block is split for an AEAD suite (RFC 5246 section 6.3).
+ *
+ * An AEAD suite has no MAC keys, so the block is client_write_key,
+ * server_write_key, client_write_IV, server_write_IV, in that order.
+ *
+ * The IV is the suite's fixed part of the nonce:
+ * - AES-GCM: a 4-byte implicit salt, to which each record adds an 8-byte
+ *   explicit part (RFC 5288 section 3);
+ * - ChaCha20-Poly1305: a 12-byte IV, XORed with the sequence number
+ *   (RFC 7905 section 2).
+ *
+ * Key material: wipe it when done with it.
+ */
+typedef struct GTLS_Tls12Keys {
+  size_t key_len;                           ///< 16 or 32. Public.
+  size_t iv_len;                            ///< 4 (AES-GCM) or 12 (ChaCha20-Poly1305). Public.
+  unsigned char client_key[GTLS_KEY_MAX];   ///< client_write_key, @c key_len bytes.
+  unsigned char server_key[GTLS_KEY_MAX];   ///< server_write_key, @c key_len bytes.
+  unsigned char client_iv[GTLS_IV_LEN];     ///< client_write_IV, @c iv_len bytes.
+  unsigned char server_iv[GTLS_IV_LEN];     ///< server_write_IV, @c iv_len bytes.
+} GTLS_Tls12Keys;
+
+/**
+ * @brief The TLS 1.2 PRF: P_hash(secret, label + seed), truncated to
+ * @p out_len bytes (RFC 5246 section 5).
+ *
+ * A TLS 1.2 suite names the PRF's hash; every suite here uses SHA-256 or
+ * SHA-384. The label is ASCII without a terminating NUL, as the RFC writes it
+ * ("master secret", "key expansion", "client finished", ...).
+ *
+ * @param hash ::GTLS_HASH_SHA256 or ::GTLS_HASH_SHA384.
+ * @param secret The secret, @p secret_len bytes. NULL only when
+ *   @p secret_len is 0 (HMAC allows an empty key).
+ * @param label The label, @p label_len bytes. NULL only when @p label_len
+ *   is 0.
+ * @param seed The seed, @p seed_len bytes. NULL only when @p seed_len is 0.
+ * @param out Receives @p out_len bytes. Wiped on failure.
+ * @param out_len At least 1.
+ * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
+ */
+GTLS_API GTLS_Result gtls_tls12_prf(GTLS_Hash hash, const void * secret,
+    size_t secret_len, const char * label, size_t label_len, const void * seed,
+    size_t seed_len, void * out, size_t out_len);
+
+/**
+ * @brief The extended master secret (RFC 7627 section 4):
+ * PRF(pre_master_secret, "extended master secret", session_hash)[0..47].
+ *
+ * The only master secret this library derives. The RFC 5246 one, seeded with
+ * the two randoms, is not built: without the session hash it does not bind the
+ * master secret to the handshake that made it, which is the triple-handshake
+ * attack RFC 7627 closes.
+ *
+ * @param hash The suite's PRF hash.
+ * @param pms The pre-master secret: for ECDHE, the shared x-coordinate
+ *   (RFC 8422 section 5.10). Not empty.
+ * @param session_hash The transcript hash through ClientKeyExchange
+ *   (RFC 7627 section 3), ::gtls_hash_len of @p hash bytes.
+ * @param out48 Receives ::GTLS_TLS12_MASTER_LEN bytes. Wiped on failure.
+ * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
+ */
+GTLS_API GTLS_Result gtls_tls12_master_secret(GTLS_Hash hash, const void * pms,
+    size_t pms_len, const void * session_hash, void * out48);
+
+/**
+ * @brief The key block (RFC 5246 section 6.3):
+ * PRF(master_secret, "key expansion", server_random + client_random).
+ *
+ * Note the order of the seed: the server's random first, the reverse of the
+ * master secret's RFC 5246 seed.
+ *
+ * @param hash The suite's PRF hash.
+ * @param master48 The master secret, ::GTLS_TLS12_MASTER_LEN bytes.
+ * @param client_random ClientHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
+ * @param server_random ServerHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
+ * @param out Receives @p len bytes. Wiped on failure.
+ * @param len At least 1.
+ * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
+ */
+GTLS_API GTLS_Result gtls_tls12_key_block(GTLS_Hash hash, const void * master48,
+    const void * client_random, const void * server_random, void * out,
+    size_t len);
+
+/**
+ * @brief The key block of @p suite, split into both directions' write keys
+ * and IVs (RFC 5246 section 6.3; RFC 5288 section 3; RFC 7905 section 2).
+ *
+ * @param suite One of ::GTLS_Tls12Suite. Any other value is
+ *   ::GTLS_ERR_INVALID, a TLS 1.3 suite included.
+ * @param master48 The master secret, ::GTLS_TLS12_MASTER_LEN bytes.
+ * @param client_random ClientHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
+ * @param server_random ServerHello.random, ::GTLS_TLS12_RANDOM_LEN bytes.
+ * @param out Filled on success. Wiped whole on failure.
+ * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
+ */
+GTLS_API GTLS_Result gtls_tls12_traffic_keys(uint32_t suite,
+    const void * master48, const void * client_random,
+    const void * server_random, GTLS_Tls12Keys * out);
 
 #ifdef __cplusplus
 }

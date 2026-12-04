@@ -29,6 +29,7 @@ extern "C" {
 #include <deque>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -80,14 +81,25 @@ inline std::string to_hex(const Bytes & b) {
   return out;
 }
 
-/** One of the .vec files under tests/data/rfc8448, which tools/extract-rfc8448.py wrote. */
+/**
+ * One of the .vec files under tests/data: by default rfc8448, which
+ * tools/extract-rfc8448.py wrote; or another directory, such as nist12, which
+ * tools/extract-nist12.py wrote. A file of many cases names each vector
+ * `<case>.<field>` and states its case count in a `# cases: N` line, which
+ * is kept as declared_cases() (-1 when there is none).
+ */
 class Vec {
  public:
-  explicit Vec(const std::string & name) {
-    std::ifstream in(data_dir() + "/rfc8448/" + name + ".vec");
-    EXPECT_TRUE(in.good()) << name;
+  explicit Vec(const std::string & name) : Vec("rfc8448", name) {}
+  Vec(const std::string & dir, const std::string & name) {
+    std::ifstream in(data_dir() + "/" + dir + "/" + name + ".vec");
+    EXPECT_TRUE(in.good()) << dir << "/" << name;
     std::string line;
+    const std::string cases = "# cases: ";
     while (std::getline(in, line)) {
+      if (line.compare(0, cases.size(), cases) == 0) {
+        declared_ = std::stol(line.substr(cases.size()));
+      }
       if (line.empty() || line[0] == '#') {
         continue;
       }
@@ -95,6 +107,15 @@ class Vec {
       map_[line.substr(0, sp)] = from_hex(line.substr(sp + 1));
     }
   }
+  /** Every case name: the part of a vector's name before its last dot. */
+  std::vector<std::string> cases() const {
+    std::set<std::string> seen;
+    for (const auto & kv : map_) {
+      seen.insert(kv.first.substr(0, kv.first.rfind('.')));
+    }
+    return std::vector<std::string>(seen.begin(), seen.end());
+  }
+  long declared_cases() const { return declared_; }
   const Bytes & operator[](const std::string & key) const {
     auto it = map_.find(key);
     EXPECT_TRUE(it != map_.end()) << "no vector " << key;
@@ -106,6 +127,7 @@ class Vec {
 
  private:
   std::map<std::string, Bytes> map_;
+  long declared_ = -1;
 };
 
 inline Bytes cat(const Bytes & a, const Bytes & b) {

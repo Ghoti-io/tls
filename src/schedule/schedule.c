@@ -84,8 +84,8 @@ size_t gtls_hash_len(GTLS_Hash hash) {
   return 0u;
 }
 
-static uint32_t hkdf_id(GTLS_Hash hash) {
-  return hash == GTLS_HASH_SHA384 ? GSEC_HKDF_SHA384 : GSEC_HKDF_SHA256;
+uint32_t gtls_hash_mac_id(GTLS_Hash hash) {
+  return hash == GTLS_HASH_SHA384 ? GSEC_HMAC_SHA384 : GSEC_HMAC_SHA256;
 }
 
 GTLS_Result gtls_hkdf_expand_label(GTLS_Hash hash, const void * secret,
@@ -124,7 +124,7 @@ GTLS_Result gtls_hkdf_expand_label(GTLS_Hash hash, const void * secret,
     memcpy(info + n, context, context_len);
     n += context_len;
   }
-  result = gtls_from_gsec(gsec_hkdf_expand(hkdf_id(hash), secret, secret_len,
+  result = gtls_from_gsec(gsec_hkdf_expand(gtls_hash_mac_id(hash), secret, secret_len,
       info, n, out, out_len));
   if (result != GTLS_OK) {
     (void)gsec_wipe(out, out_len);
@@ -307,7 +307,7 @@ GTLS_Result gtls_schedule_early(GTLS_Schedule * s, GTLS_Hash hash) {
   s->hash = hash;
   s->hlen = gtls_hash_len(hash);
   /* A salt of length zero is HashLen zero bytes: the RFC's "0". */
-  result = gtls_from_gsec(gsec_hkdf_extract(hkdf_id(hash), NULL, 0, zeros,
+  result = gtls_from_gsec(gsec_hkdf_extract(gtls_hash_mac_id(hash), NULL, 0, zeros,
       s->hlen, s->early));
   if (result != GTLS_OK) {
     gtls_schedule_wipe(s);
@@ -329,7 +329,7 @@ GTLS_Result gtls_schedule_early_psk(GTLS_Schedule * s, GTLS_Hash hash,
   s->hash = hash;
   s->hlen = gtls_hash_len(hash);
   /* A salt of length zero is HashLen zero bytes: the RFC's "0". */
-  result = gtls_from_gsec(gsec_hkdf_extract(hkdf_id(hash), NULL, 0, psk,
+  result = gtls_from_gsec(gsec_hkdf_extract(gtls_hash_mac_id(hash), NULL, 0, psk,
       psk_len, s->early));
   if (result != GTLS_OK) {
     gtls_schedule_wipe(s);
@@ -371,7 +371,7 @@ GTLS_Result gtls_schedule_handshake(GTLS_Schedule * s, const void * ecdhe,
         s->derived);
   }
   if (result == GTLS_OK) {
-    result = gtls_from_gsec(gsec_hkdf_extract(hkdf_id(s->hash), s->derived,
+    result = gtls_from_gsec(gsec_hkdf_extract(gtls_hash_mac_id(s->hash), s->derived,
         s->hlen, ecdhe, ecdhe_len, s->handshake));
   }
   if (result == GTLS_OK) {
@@ -407,7 +407,7 @@ GTLS_Result gtls_schedule_master(GTLS_Schedule * s,
         empty, s->derived);
   }
   if (result == GTLS_OK) {
-    result = gtls_from_gsec(gsec_hkdf_extract(hkdf_id(s->hash), s->derived,
+    result = gtls_from_gsec(gsec_hkdf_extract(gtls_hash_mac_id(s->hash), s->derived,
         s->hlen, zeros, s->hlen, s->master));
   }
   if (result == GTLS_OK) {
@@ -562,7 +562,7 @@ GTLS_Result gtls_finished_verify_data(GTLS_Hash hash, const void * base_key,
   result = gtls_hkdf_expand_label(hash, base_key, hlen, "finished", NULL, 0,
       m->fkey, hlen);
   if (result == GTLS_OK) {
-    result = gtls_from_gsec(gsec_hmac(hkdf_id(hash), m->fkey, hlen, th, hlen, out));
+    result = gtls_from_gsec(gsec_hmac(gtls_hash_mac_id(hash), m->fkey, hlen, th, hlen, out));
   }
   (void)gsec_wipe(m->fkey, sizeof m->fkey);
   return result;

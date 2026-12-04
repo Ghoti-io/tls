@@ -234,4 +234,34 @@ GTLS_Result gtls_finished_verify_data(GTLS_Hash hash, const void * base_key,
 GTLS_Result gtls_finished_check(GTLS_Hash hash, const void * base_key,
     const void * th, const void * got, size_t got_len, GTLS_MacScratch * m);
 
+/**
+ * The security library's HMAC (and HKDF) id for @p hash. Only for a hash
+ * ::gtls_hash_len accepts; the callers check that first.
+ */
+uint32_t gtls_hash_mac_id(GTLS_Hash hash);
+
+/**
+ * TLS 1.2 `verify_data` for a Finished message (RFC 5246 section 7.4.9):
+ * PRF(@p master, "client finished" or "server finished", @p th)[0..11].
+ *
+ * @param hash The suite's PRF hash.
+ * @param master The master secret, ::GTLS_TLS12_MASTER_LEN bytes.
+ * @param is_client Nonzero for the client's Finished, zero for the server's.
+ * @param th The transcript hash of every handshake message before this
+ *   Finished, one digest of @p hash.
+ * @param out12 Receives ::GTLS_TLS12_VERIFY_LEN bytes. Wiped on failure.
+ */
+GTLS_Result gtls_tls12_finished_verify_data(GTLS_Hash hash, const void * master,
+    int is_client, const void * th, void * out12);
+
+/**
+ * Check a received TLS 1.2 verify_data without branching on its bytes.
+ *
+ * @return ::GTLS_OK, ::GTLS_ERR_FINISHED when it differs or is not
+ *   ::GTLS_TLS12_VERIFY_LEN bytes long, ::GTLS_ERR_INVALID for a bad
+ *   argument, or another failure of the primitives.
+ */
+GTLS_Result gtls_tls12_finished_check(GTLS_Hash hash, const void * master,
+    int is_client, const void * th, const void * got, size_t got_len);
+
 #endif /* GHOTI_IO_GTLS_SRC_SCHEDULE_SCHEDULE_INTERNAL_H */
