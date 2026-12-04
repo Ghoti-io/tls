@@ -240,6 +240,30 @@ GTLS_Result gtls_finished_check(GTLS_Hash hash, const void * base_key,
  */
 uint32_t gtls_hash_mac_id(GTLS_Hash hash);
 
+/** The AEAD a suite seals records with. */
+typedef enum GTLS_Aead {
+  GTLS_AEAD_NONE = 0,              /* not a suite, or no keys */
+  GTLS_AEAD_AES_GCM = 1,
+  GTLS_AEAD_CHACHA20 = 2
+} GTLS_Aead;
+
+/**
+ * What a TLS 1.2 suite built here is made of: the one table of them, which
+ * the key block's split and the record layer both read.
+ *
+ * @param suite One of ::GTLS_Tls12Suite.
+ * @param hash Receives the PRF hash. NULL is allowed.
+ * @param aead Receives the record AEAD. NULL is allowed.
+ * @param key_len Receives the write key's length, 16 or 32. NULL is allowed.
+ * @param iv_len Receives the write IV's length: 4 for AES-GCM, the implicit
+ *   salt (RFC 5288 section 3); 12 for ChaCha20-Poly1305 (RFC 7905 section 2).
+ *   NULL is allowed.
+ * @return 1 for a suite of ::GTLS_Tls12Suite, 0 for any other value, the
+ *   outputs then untouched.
+ */
+int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
+    size_t * key_len, size_t * iv_len);
+
 /**
  * TLS 1.2 `verify_data` for a Finished message (RFC 5246 section 7.4.9):
  * PRF(@p master, "client finished" or "server finished", @p th)[0..11].

@@ -127,14 +127,16 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
  * A limit of zero, for the fields below that say they take it.
  *
  * In a ::GTLS_Limits field 0 means "the default", so a caller who wants the
- * cap to be zero cannot write zero. For the seven fields that name this
+ * cap to be zero cannot write zero. For the eight fields that name this
  * constant, @c GTLS_LIMIT_ZERO (the largest 32-bit value) is resolved to a
  * real zero when a context is made: ::GTLS_Limits::max_record_padding,
  * ::GTLS_Limits::max_key_updates, ::GTLS_Limits::max_ticket_bytes,
- * ::GTLS_Limits::max_cookie_bytes, ::GTLS_Limits::max_early_data_bytes and
- * ::GTLS_Limits::max_early_skip_bytes. That also means a cap of 4294967295
- * cannot be written for those six (it is zero); no cap that large is useful,
- * since each is bounded by a smaller wire field. In every other field the
+ * ::GTLS_Limits::max_cookie_bytes, ::GTLS_Limits::max_early_data_bytes,
+ * ::GTLS_Limits::max_early_skip_bytes, ::GTLS_Limits::max_empty_records and
+ * ::GTLS_Limits::max_warning_alerts. That also means a cap of 4294967295
+ * cannot be written for those eight (it is zero); no cap that large is
+ * useful, since each is bounded by a smaller wire field or by what a peer
+ * can be allowed to repeat. In every other field the
  * value is an ordinary one. Most have no use for a zero (a handshake with no
  * messages). ::GTLS_Limits::max_tickets does, but only as a way to make every
  * client that offers a ticket fatal, which is not what "no resumption" means:
@@ -215,7 +217,12 @@ typedef struct GTLS_Limits {
    * caller reads. Default 65536.
    */
   uint32_t max_app_buffer;
-  /** Most KeyUpdate messages one connection accepts. Default 65536. ::GTLS_LIMIT_ZERO: the first KeyUpdate received is ::GTLS_ERR_LIMIT. */
+  /**
+   * Most KeyUpdate messages accepted in a row. Application data with content
+   * ends the run; nothing else does (an empty record between them does not,
+   * or empty records would launder a flood). Default 65536.
+   * ::GTLS_LIMIT_ZERO: the first KeyUpdate received is ::GTLS_ERR_LIMIT.
+   */
   uint32_t max_key_updates;
   /**
    * Most plaintext bytes of a client's early-data records a server discards
@@ -240,7 +247,9 @@ typedef struct GTLS_Limits {
   /**
    * Most zero-length application-data records accepted in a row. Such a
    * record costs the receiver a decryption and moves nothing forward, so a
-   * run of them is a flood. Application data with content ends the run.
+   * run of them is a flood. Application data with content ends the run;
+   * nothing else does (a KeyUpdate, an alert or any other record between
+   * them does not).
    * Past the cap the connection fails with ::GTLS_ERR_LIMIT and
    * `unexpected_message`. Default 32. ::GTLS_LIMIT_ZERO: the first empty
    * application-data record is ::GTLS_ERR_LIMIT.

@@ -1129,11 +1129,16 @@ Bytes sealed_by(GTLS_Conn * from, unsigned type, const Bytes & pt) {
 
 const Bytes kUserCanceled = {1, GTLS_ALERT_USER_CANCELED};
 
+/** @p c failed on what it was given: a cap, said with unexpected_message. */
+void expect_capped(GTLS_Conn * c) {
+  EXPECT_TRUE(gtls_conn_is_failed(c));
+  EXPECT_EQ(gtls_conn_failure(c), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_alert(c), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
 /** The server failed on what it was given: a cap, said with unexpected_message. */
 void expect_capped(Pair & p) {
-  EXPECT_TRUE(gtls_conn_is_failed(p.s.conn));
-  EXPECT_EQ(gtls_conn_failure(p.s.conn), GTLS_ERR_LIMIT);
-  EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  expect_capped(p.s.conn);
 }
 
 }  // namespace
@@ -1159,6 +1164,58 @@ TEST(Caps, ARunOfEmptyApplicationRecordsIsCappedAndContentEndsIt) {
     EXPECT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_ERR_LIMIT)
         << "the 33rd in a row";
     expect_capped(p);
+  }
+}
+
+TEST(Caps, OnlyApplicationDataWithContentEndsARunOfEmptyRecords) {
+  /* A KeyUpdate and an ignored warning between empty records are records
+   * with content, and still do not end the run: 16, a KeyUpdate, 8, a
+   * user_canceled, 8 make 32, and the next empty record is the 33rd. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  auto empties = [&](int n) {
+    for (int i = 0; i < n; i++) {
+      ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_OK) << i;
+    }
+  };
+  empties(16);
+  ASSERT_EQ(gtls_conn_key_update(p.c.conn, 0), GTLS_OK);
+  ASSERT_EQ(give(p.s.conn, take(p.c.conn)), GTLS_OK);
+  EXPECT_EQ(p.s.conn->key_updates, 1u);
+  empties(8);
+  ASSERT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_ALERT, kUserCanceled)), GTLS_OK);
+  empties(8);
+  EXPECT_EQ(give(p.s.conn, sealed_by(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_ERR_LIMIT)
+      << "the 33rd empty record since the last with content";
+  expect_capped(p);
+}
+
+TEST(Caps, AClientIsCappedTooWhenTheServerSends) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  {
+    Pair p(*cred);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    for (int i = 0; i < 32; i++) {
+      ASSERT_EQ(give(p.c.conn, sealed_by(p.s.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_OK) << i;
+    }
+    EXPECT_EQ(give(p.c.conn, sealed_by(p.s.conn, GTLS_CT_APPLICATION_DATA, Bytes())), GTLS_ERR_LIMIT);
+    expect_capped(p.c.conn);
+  }
+  {
+    Pair p(*cred);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    for (int i = 0; i < 4; i++) {
+      ASSERT_EQ(give(p.c.conn, sealed_by(p.s.conn, GTLS_CT_ALERT, kUserCanceled)), GTLS_OK) << i;
+    }
+    EXPECT_EQ(give(p.c.conn, sealed_by(p.s.conn, GTLS_CT_ALERT, kUserCanceled)), GTLS_ERR_LIMIT);
+    expect_capped(p.c.conn);
   }
 }
 

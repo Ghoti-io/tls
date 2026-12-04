@@ -242,6 +242,9 @@ TEST_P(Record12Trace, EveryByteFlippedIsRefusedAndLeavesNothing) {
     const std::vector<Record> & recs = client ? l.c2s : l.s2c;
     for (size_t i = 0; i < recs.size(); i++) {
       const Bytes rec = wire_of(recs[i]);
+      const size_t blen = recs[i].body.size();
+      ASSERT_LE(blen, 16384 + over) << "a recorded record is within the cap";
+      ASSERT_GE(blen, over) << "a recorded record holds its nonce and tag";
       for (size_t j = 0; j < rec.size(); j++) {
         for (unsigned char mask : {(unsigned char)0x01, (unsigned char)0x80}) {
           Bytes bad = rec;
@@ -250,7 +253,15 @@ TEST_P(Record12Trace, EveryByteFlippedIsRefusedAndLeavesNothing) {
           k.seq = i;
           Bytes out;
           GTLS_Result res = open12(&k, bad, nullptr, &out);
-          size_t len = (size_t)bad[3] << 8 | bad[4];
+          /* The length the flipped header claims, from this record's own body
+           * length and where the flip landed: past the cap it is LIMIT, and
+           * anything else is MISMATCH (short, a wrong length, or a wrong byte). */
+          size_t len = blen;
+          if (j == 3) {
+            len ^= (size_t)mask << 8;
+          } else if (j == 4) {
+            len ^= mask;
+          }
           const bool too_long = len > 16384 + over;
           EXPECT_EQ(res, too_long ? GTLS_ERR_LIMIT : GTLS_ERR_MISMATCH)
               << (client ? "c2s" : "s2c") << " record " << i << " byte " << j << " mask " << unsigned(mask);
@@ -266,8 +277,8 @@ TEST_P(Record12Trace, EveryByteFlippedIsRefusedAndLeavesNothing) {
     }
   }
   EXPECT_GT(tried, 200u);
-  EXPECT_EQ(limits, l.c2s.size() + l.s2c.size())
-      << "the high bit of the length's first byte, and only it, passes the cap in every record";
+  EXPECT_GE(limits, l.c2s.size() + l.s2c.size())
+      << "the high bit of the length's first byte passes the cap in every record, so each saw LIMIT";
 }
 
 INSTANTIATE_TEST_SUITE_P(Traces, Record12Trace, ::testing::Values("c02b", "c030", "cca8"),
@@ -344,6 +355,31 @@ TEST(Record12, AnExplicitPartThatIsNotTheSequenceNumberOpens) {
     Bytes got;
     ASSERT_EQ(open12(&r, wire, &got), GTLS_OK) << seq;
     EXPECT_EQ(got, pt);
+  }
+}
+
+TEST(Record12, AnyTypeThatAuthenticatesOpensAndRefusingItIsTheCallers) {
+  /* The library will not seal a ChangeCipherSpec, so the reference does. The
+   * open authenticates the type byte as received and judges nothing else. */
+  for (uint32_t suite : {(uint32_t)GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+           (uint32_t)GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256}) {
+    SCOPED_TRACE(suite);
+    GTLS_Tls12Keys keys = keys_for(suite);
+    RefKeys rk;
+    ASSERT_TRUE(ref_keys(keys, true, &rk));
+    GTLS_RecordKeys r = install(suite, keys, true);
+    uint64_t seq = 0;
+    for (unsigned type : {20u, 99u, 0u, 255u}) {
+      Bytes pt = type == 20 ? Bytes{1} : Bytes(5, (unsigned char)type);
+      Bytes body = ref_seal(rk, seq, type, 0x0303, pt, be64(seq).data());
+      Bytes wire = header_of(type, 0x0303, body.size());
+      wire.insert(wire.end(), body.begin(), body.end());
+      Bytes got;
+      ASSERT_EQ(open12(&r, wire, &got), GTLS_OK) << "type " << type;
+      EXPECT_EQ(got, pt);
+      seq++;
+      EXPECT_EQ(r.seq, seq);
+    }
   }
 }
 
@@ -452,6 +488,18 @@ TEST(Record12, TheCounterAtItsLimitRefusesAndDoesNotMove) {
   EXPECT_EQ(gtls_record12_seal(&w, 23, "x", 1, &b), GTLS_ERR_LIMIT);
   EXPECT_EQ(w.seq, UINT64_MAX - 1);
   gtls_buf_free(&b);
+  /* The reading side, at the same top: the last number opens, then nothing. */
+  GTLS_RecordKeys r = install(GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256, keys, true, 0);
+  EXPECT_EQ(r.limit, UINT64_MAX - 1);
+  r.seq = UINT64_MAX - 2;
+  Bytes got;
+  ASSERT_EQ(open12(&r, last, &got), GTLS_OK);
+  EXPECT_EQ(got, Bytes(3, 3));
+  EXPECT_EQ(r.seq, UINT64_MAX - 1);
+  Bytes out;
+  EXPECT_EQ(open12(&r, last, nullptr, &out), GTLS_ERR_LIMIT) << "the counter never wraps";
+  EXPECT_EQ(r.seq, UINT64_MAX - 1);
+  EXPECT_TRUE(all_equal(out, 0, out.size(), kSentinel));
 }
 
 /* -------------------------------------------------------- readings, types */

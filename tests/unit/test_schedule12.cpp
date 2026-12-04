@@ -438,6 +438,17 @@ TEST(Schedule12, EverySuiteSplitsItsKeyBlock) {
     SCOPED_TRACE(w.suite);
     /* A TLS 1.2 suite is not a TLS 1.3 one, and that answer did not move. */
     EXPECT_EQ(gtls_suite_valid(w.suite), 0);
+    /* The one table of suites, which the record layer reads too. */
+    GTLS_Hash ph = GTLS_HASH_NONE;
+    GTLS_Aead pa = GTLS_AEAD_NONE;
+    size_t pk = 0;
+    size_t pv = 0;
+    ASSERT_EQ(gtls_tls12_suite_params(w.suite, &ph, &pa, &pk, &pv), 1);
+    EXPECT_EQ(ph, w.hash);
+    EXPECT_EQ(pa, w.iv_len == 4 ? GTLS_AEAD_AES_GCM : GTLS_AEAD_CHACHA20);
+    EXPECT_EQ(pk, w.key_len);
+    EXPECT_EQ(pv, w.iv_len);
+    EXPECT_EQ(gtls_tls12_suite_params(w.suite, nullptr, nullptr, nullptr, nullptr), 1);
     GTLS_Tls12Keys k;
     std::memset(&k, 0xaa, sizeof k);
     ASSERT_EQ(gtls_tls12_traffic_keys(w.suite, master, cr, sr, &k), GTLS_OK);
@@ -553,6 +564,9 @@ TEST(Schedule12Args, TrafficKeysRefusesAndWipes) {
   for (uint32_t suite : {0u, 0x1301u, 0x1302u, 0x1303u, 0xC02Du, 0xC02Eu, 0xC031u, 0xCCAAu,
            0x009Cu, 0xC013u, 0x10000u | 0xC02Bu}) {
     bad(gtls_tls12_traffic_keys(suite, m, r, r, &k));
+    size_t untouched = 77;
+    EXPECT_EQ(gtls_tls12_suite_params(suite, nullptr, nullptr, &untouched, nullptr), 0) << suite;
+    EXPECT_EQ(untouched, 77u);
   }
   bad(gtls_tls12_traffic_keys(0xC02B, nullptr, r, r, &k));
   bad(gtls_tls12_traffic_keys(0xC02B, m, nullptr, r, &k));

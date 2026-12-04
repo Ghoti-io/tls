@@ -101,7 +101,7 @@ container (podman, or `$GHOTI_CONTAINER_ENGINE`) against `examples/echo.c` in
 both roles; it needs the image `libs/certificate` builds with `make
 oracle-build`, and fails rather than skipping when it cannot reach it.
 `make interop-plants` plants a defect at a time and requires the same cases to
-fail. `make test` runs no container. `make fuzz` runs the six fuzzers
+fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
 (`clang` with libFuzzer).
 
 ## The API in prose
@@ -200,9 +200,18 @@ the message interface (RFC 9001 section 8.3); a limit can be written as zero
 them, with a plant for each wipe. `make check-controls` runs every planted defect
 (`tools/controls.sh`) incrementally.
 
+**Built (2026-12-04):** the TLS 1.2 key schedule (the PRF, the extended
+master secret, the key block and `Finished`) and TLS 1.2 record protection
+(RFC 5246 AEAD records, AES-GCM with the sequence number as its explicit nonce,
+and ChaCha20-Poly1305), checked against NIST's vectors and three recorded
+OpenSSL handshakes; and two caps for both versions, on empty application
+records in a row and on ignored `user_canceled` warnings. Nothing negotiates
+TLS 1.2 yet: there is no TLS 1.2 handshake, and a context still refuses any
+version but 1.3.
+
 **Not built, in the order they are planned:** the `http`
-adapter; mutual authentication and revocation in the handshake; TLS 1.2;
-QUIC hardening and DTLS.
+adapter; mutual authentication and revocation in the handshake; the TLS 1.2
+handshake in both roles; QUIC hardening and DTLS.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

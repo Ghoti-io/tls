@@ -435,18 +435,19 @@ header as additional data, and the outer type says application data
   for a write (handshake records are not counted against it). A request is
   answered once however many arrive before the answer goes out, and not at all
   once this end has sent `close_notify`. `max_key_updates` caps the updates
-  that arrive with no application data of non-zero length between them (a
-  flood), not a connection's life: an empty record does not end the run, or
+  that arrive in a row (a flood), not a connection's life. Application data
+  with content ends the run; nothing else does, an empty record included, or
   empty records would launder a flood.
 - **Empty application data** is allowed, and worth nothing to whoever reads
-  it, so at most `max_empty_records` (default 32) arrive in a row; a record
-  with content ends the run.
+  it, so at most `max_empty_records` (default 32) arrive in a row. Application
+  data with content ends the run; nothing else does (a KeyUpdate, an alert or
+  any other record between them does not).
 - **Closing.** `close_notify` ends this end's writing and is read as the end of
   the peer's. Everything after it is ignored. Any other alert is fatal
   whatever its level says (`user_canceled` excepted), and is
   `GTLS_ERR_ALERT` with `gtls_conn_peer_alert`. `user_canceled` is ignored at
-  most `max_warning_alerts` times (default 4) in a connection. A stream that ends without
-  `close_notify` is `GTLS_ERR_TRUNCATED`, which is not `GTLS_ERR_CLOSED`, and
+  most `max_warning_alerts` times (default 4) in a connection. A stream that
+  ends without `close_notify` is `GTLS_ERR_TRUNCATED`, which is not `GTLS_ERR_CLOSED`, and
   fails the connection without an alert (there is no one to tell).
 - **Compatibility mode** (RFC 8446 appendix D.4): a client that asked for it
   sends the dummy change_cipher_spec before its first protected record, and a
@@ -690,8 +691,10 @@ RFC 5246 section 6.2.3.3. Nothing drives it yet: no handshake negotiates TLS
 - **Opening** builds the additional data from the type and version bytes as
   received. A body too short for the nonce and tag is `GTLS_ERR_MISMATCH`; one
   whose plaintext would pass 2^14 bytes is `GTLS_ERR_LIMIT` (`record_overflow`)
-  before anything is decrypted. An empty plaintext opens: refusing an empty
-  handshake or alert fragment is the caller's job.
+  before anything is decrypted. Whatever type the header carries is
+  authenticated, ChangeCipherSpec and unknown types included, and an empty
+  plaintext opens: refusing a protected ChangeCipherSpec, an unknown type, or
+  an empty handshake or alert fragment is the caller's job.
 - **Sealing** takes only alert, handshake and application data. A
   ChangeCipherSpec is never protected, because nothing renegotiates.
 - **The ChangeCipherSpec switch**, at the record level, is installing the next
@@ -701,13 +704,17 @@ RFC 5246 section 6.2.3.3. Nothing drives it yet: no handshake negotiates TLS
   CVE-2014-0224, and one out of place) is the handshake's decision, made with
   the TLS 1.2 state machine.
 - **The counter and the failures** follow TLS 1.3's: the sequence number
-  advances only on success; a counter at its limit is `GTLS_ERR_LIMIT`, and a
-  limit of 0 is the largest the counter allows; a failed open wipes what it
-  decrypted, a failed seal leaves the output buffer as it was, and the nonce
-  work area is wiped after every call. The key-usage limit is not set below the
-  caller's `max_records_per_key`, as TLS 1.3 does not: its default, 2^24, is
-  under RFC 9325 section 4.4's 2^24.5 records for AES-GCM, and ChaCha20 has the
-  same cap so that there is one rule.
+  advances only on success, and a counter at its limit is `GTLS_ERR_LIMIT`. A
+  failed open wipes what it decrypted, a failed seal leaves the output buffer
+  as it was, and the nonce work area is wiped after every call.
+- **The key-usage limit is the caller's.** The limit given at install is the
+  only one applied; a limit of 0 means the counter's own bound (2^64 - 2
+  records), not any AEAD's key-usage limit. So a caller sealing with AES-GCM
+  passes `max_records_per_key`, as the TLS 1.3 connection does. Its default,
+  2^24, is below the 2^24.5 records RFC 9325 section 4.4 allows AES-GCM.
+  ChaCha20-Poly1305 has no such need, and gets the same cap so that there is
+  one rule. The library does not lower a caller's limit for either AEAD, and
+  neither does TLS 1.3's record layer.
 
 The three recorded OpenSSL handshakes check it: every protected record of both
 directions opens to the plaintext an independent reference in the test finds,
@@ -716,9 +723,15 @@ calls the AEADs directly. A ChaCha20-Poly1305 record sealed again is OpenSSL's
 byte for byte; an AES-GCM one is the reference's record with the explicit part
 set to the sequence number. `tools/controls.sh` plants a defect in each field
 of the additional data, the explicit part, the salt, the ChaCha20 nonce, the
-size cap, the counter limits, the refusal of the other reading's keys, the
-types sealed, the counter at install and the nonce wipes, and requires the
-test meant to catch it to fail.
+size cap and the short-body check, the counter limits, the refusal of the
+other reading's keys, the types sealed, the install's checks of the key and IV
+lengths, its wipe and its counter, the header-length check and the nonce
+wipes, and requires the test meant to catch it to fail. Two wipes have no
+plant, because no test can see them fail: the wipe of the plaintext after an
+open whose tag does not verify (`security`'s AEADs already zero their output
+on a bad tag, as with TLS 1.3), and the wipe of the record's space after a
+seal fails (the AEAD refuses only a key or nonce this code did not make, so
+the path cannot be reached).
 
 ## Known answers and the seams
 
@@ -918,8 +931,9 @@ covers here. The tag comparison is `security`'s, with its own gate there.
 
 Client authentication and `CertificateRequest` (the server never sends one);
 TLS 1.2 beyond its key schedule and record protection (no handshake,
-ChangeCipherSpec handling or version negotiation for it yet), and the TLS 1.2 master secret without RFC 7627's
-extension, which will not be built; `psk_ke` without ECDHE; external PSKs; a server-side ticket or session
+ChangeCipherSpec handling or version negotiation for it yet), and the TLS 1.2
+master secret without RFC 7627's extension, which will not be built;
+`psk_ke` without ECDHE; external PSKs; a server-side ticket or session
 cache and revocation of tickets (the way to refuse one is to retire its key);
 a replay store for early data (the callback is the seam; the store is the
 caller's, and a ticket not used for early data may be presented again until it

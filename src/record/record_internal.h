@@ -57,6 +57,7 @@
 #include <ghoti.io/tls/schedule.h>
 
 #include "../msg/msg_internal.h"
+#include "../schedule/schedule_internal.h"
 
 #include <ghoti.io/security/aes_gcm.h>
 
@@ -90,13 +91,6 @@
 /** Bytes of TLS 1.2 additional data: seq_num, type, version, length (RFC 5246 section 6.2.3.3). */
 #define GTLS_RECORD12_AAD 13u
 
-/** The AEAD a ::GTLS_RecordKeys seals with, resolved from its suite at install. */
-typedef enum GTLS_RecordAead {
-  GTLS_RECORD_AEAD_NONE = 0,       /* no keys */
-  GTLS_RECORD_AEAD_AES_GCM = 1,
-  GTLS_RECORD_AEAD_CHACHA20 = 2
-} GTLS_RecordAead;
-
 /** One direction's record protection. Holds a key: wipe it with ::gtls_record_keys_wipe. */
 typedef struct GTLS_RecordKeys {
   int active;                      /* 0 until keys are installed */
@@ -104,7 +98,7 @@ typedef struct GTLS_RecordKeys {
   unsigned version;
   /** A TLS 1.3 ::GTLS_Suite or a TLS 1.2 ::GTLS_Tls12Suite, as ::GTLS_RecordKeys::version says. */
   uint32_t suite;
-  GTLS_RecordAead aead;
+  GTLS_Aead aead;                  /* resolved from the suite at install */
   size_t key_len;                  /* bytes of key used: 16 or 32 */
   unsigned char key[GTLS_KEY_MAX];
   /** The static IV; for a TLS 1.2 AES-GCM suite, the 4-byte salt and zeros. */
@@ -170,7 +164,8 @@ GTLS_Result gtls_record_plain(unsigned type, unsigned version, const void * pt,
  * @param ct The ciphertext, tag included, as many bytes as the header says.
  * @param max_padding The most zero padding accepted.
  * @param pt Receives the content, at most ::GTLS_RECORD_PLAIN_MAX bytes; at
- *   least ::GTLS_RECORD_CIPHER_MAX bytes of room.
+ *   least ::GTLS_RECORD_CIPHER_MAX bytes of room. Must not overlap @p header
+ *   or @p ct.
  * @param inner_type Receives the content type found inside.
  * @return ::GTLS_OK; ::GTLS_ERR_LIMIT for a ciphertext past the cap, padding
  *   past @p max_padding, content past the plaintext cap, or a counter at its
@@ -199,8 +194,11 @@ GTLS_Result gtls_record_open(GTLS_RecordKeys * k, const unsigned char * header,
  *   @p suite: its key and IV lengths must be the suite's.
  * @param client_write Nonzero for the client's write key and IV (what the
  *   client seals and the server opens), zero for the server's.
- * @param limit The record count after which the key must not be used again;
- *   0 means the largest the counter allows.
+ * @param limit The record count after which the key must not be used again.
+ *   0 means the counter's own bound (2^64 - 2 records), not any AEAD's
+ *   key-usage limit: nothing here applies one by itself, so a caller sealing
+ *   with AES-GCM passes its `max_records_per_key` (RFC 9325 section 4.4 puts
+ *   the AES-GCM limit at 2^24.5 records).
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a NULL pointer, a suite that is
  *   not a TLS 1.2 one built here, or lengths that are not the suite's.
  */
@@ -234,6 +232,12 @@ GTLS_Result gtls_record12_seal(GTLS_RecordKeys * k, unsigned type,
 /**
  * Open a protected TLS 1.2 record.
  *
+ * It authenticates whatever type byte the header carries, ChangeCipherSpec
+ * (20) and types that mean nothing included: a record whose tag verifies
+ * opens. Refusing a protected ChangeCipherSpec, an unknown type, and an empty
+ * handshake or alert fragment is the caller's job, which knows the state the
+ * connection is in.
+ *
  * The additional data is built from the header's type and version bytes as
  * received and the length of the plaintext the body holds. For AES-GCM the
  * explicit nonce is read from the body and need not be the sequence number:
@@ -245,7 +249,8 @@ GTLS_Result gtls_record12_seal(GTLS_RecordKeys * k, unsigned type,
  *   ciphertext and its 16-byte tag; for ChaCha20-Poly1305 the ciphertext and
  *   its tag.
  * @param pt Receives the plaintext; at least ::GTLS_RECORD_PLAIN_MAX bytes of
- *   room. On failure every byte this function wrote is wiped.
+ *   room. Must not overlap @p header or @p body. On failure every byte this
+ *   function wrote is wiped.
  * @param pt_len Receives the plaintext's length, which may be 0: refusing an
  *   empty handshake or alert fragment is the caller's job.
  * @return ::GTLS_OK; ::GTLS_ERR_LIMIT for a body whose plaintext would pass

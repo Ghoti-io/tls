@@ -37,8 +37,6 @@
 #include <ghoti.io/security/chacha20_poly1305.h>
 #include <ghoti.io/security/secret.h>
 
-#include <ghoti.io/tls/schedule.h>
-
 #include <string.h>
 
 void gtls_record_keys_wipe(GTLS_RecordKeys * k) {
@@ -65,8 +63,8 @@ static int is12(const GTLS_RecordKeys * k) {
 static void reading13(GTLS_RecordKeys * k, uint32_t suite) {
   k->version = GTLS_RECORD_V13;
   k->suite = suite;
-  k->aead = suite == GTLS_SUITE_CHACHA20_POLY1305_SHA256 ? GTLS_RECORD_AEAD_CHACHA20
-      : GTLS_RECORD_AEAD_AES_GCM;
+  k->aead = suite == GTLS_SUITE_CHACHA20_POLY1305_SHA256 ? GTLS_AEAD_CHACHA20
+      : GTLS_AEAD_AES_GCM;
   k->key_len = gtls_suite_key_len(suite);
 }
 
@@ -74,7 +72,7 @@ static void reading13(GTLS_RecordKeys * k, uint32_t suite) {
 static GTLS_Result prepare(GTLS_RecordKeys * k) {
   GTLS_Result result = GTLS_OK;
 
-  if (k->aead == GTLS_RECORD_AEAD_AES_GCM) {
+  if (k->aead == GTLS_AEAD_AES_GCM) {
     result = gtls_from_gsec(gsec_aes_gcm_init(&k->gcm, k->key, k->key_len));
   }
   if (result != GTLS_OK) {
@@ -159,7 +157,7 @@ static void build_nonce(const GTLS_RecordKeys * k, unsigned char * nonce) {
 static GTLS_Result aead_seal(const GTLS_RecordKeys * k, const unsigned char * nonce,
     const unsigned char * aad, size_t aad_len, const unsigned char * in, size_t n,
     unsigned char * ct, unsigned char * tag) {
-  if (k->aead == GTLS_RECORD_AEAD_CHACHA20) {
+  if (k->aead == GTLS_AEAD_CHACHA20) {
     return gtls_from_gsec(gsec_chacha20_poly1305_encrypt(k->key, nonce, aad,
         aad_len, in, n, ct, tag));
   }
@@ -171,7 +169,7 @@ static GTLS_Result aead_seal(const GTLS_RecordKeys * k, const unsigned char * no
 static GTLS_Result aead_open(const GTLS_RecordKeys * k, const unsigned char * nonce,
     const unsigned char * aad, size_t aad_len, const unsigned char * ct, size_t n,
     unsigned char * pt, const unsigned char * tag) {
-  if (k->aead == GTLS_RECORD_AEAD_CHACHA20) {
+  if (k->aead == GTLS_AEAD_CHACHA20) {
     return gtls_from_gsec(gsec_chacha20_poly1305_decrypt(k->key, nonce, aad,
         aad_len, ct, n, pt, tag));
   }
@@ -347,34 +345,11 @@ GTLS_Result gtls_record_open(GTLS_RecordKeys * k, const unsigned char * header,
 
 /* ------------------------------------------------------------------ TLS 1.2 */
 
-/** The AEAD and key length of a TLS 1.2 suite (RFC 5289, RFC 7905); 0 for any other. */
-static int suite12(uint32_t suite, GTLS_RecordAead * aead, size_t * key_len) {
-  switch (suite) {
-    case GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:
-    case GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256:
-      *aead = GTLS_RECORD_AEAD_AES_GCM;
-      *key_len = 16u;
-      return 1;
-    case GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:
-    case GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384:
-      *aead = GTLS_RECORD_AEAD_AES_GCM;
-      *key_len = 32u;
-      return 1;
-    case GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:
-    case GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
-      *aead = GTLS_RECORD_AEAD_CHACHA20;
-      *key_len = 32u;
-      return 1;
-    default:
-      return 0;
-  }
-}
-
 GTLS_Result gtls_record12_keys_install(GTLS_RecordKeys * k, uint32_t suite,
     const GTLS_Tls12Keys * keys, int client_write, uint64_t limit) {
-  GTLS_RecordAead aead = GTLS_RECORD_AEAD_NONE;
+  GTLS_Aead aead = GTLS_AEAD_NONE;
   size_t key_len = 0;
-  size_t iv_len;
+  size_t iv_len = 0;
 
   if (k == NULL) {
     return GTLS_ERR_INVALID;
@@ -382,10 +357,9 @@ GTLS_Result gtls_record12_keys_install(GTLS_RecordKeys * k, uint32_t suite,
   /* The keys k held go first, whatever follows: a switch that fails must not
    * leave the old state in use. */
   gtls_record_keys_wipe(k);
-  if (keys == NULL || !suite12(suite, &aead, &key_len)) {
+  if (keys == NULL || !gtls_tls12_suite_params(suite, NULL, &aead, &key_len, &iv_len)) {
     return GTLS_ERR_INVALID;
   }
-  iv_len = aead == GTLS_RECORD_AEAD_AES_GCM ? GTLS_RECORD12_SALT : GTLS_IV_LEN;
   if (keys->key_len != key_len || keys->iv_len != iv_len) {
     return GTLS_ERR_INVALID;
   }
@@ -425,7 +399,7 @@ static void aad12(uint64_t seq, const unsigned char * type_version, size_t len,
  * 4-byte salt, then the 8-byte @p explicit_part (RFC 5288 section 3).
  */
 static void nonce12(GTLS_RecordKeys * k, const unsigned char * explicit_part) {
-  if (k->aead == GTLS_RECORD_AEAD_CHACHA20) {
+  if (k->aead == GTLS_AEAD_CHACHA20) {
     build_nonce(k, k->nonce); /* RFC 7905 section 2 */
     return;
   }
@@ -461,7 +435,7 @@ GTLS_Result gtls_record12_seal(GTLS_RecordKeys * k, unsigned type,
   if (k->seq >= k->limit) {
     return GTLS_ERR_LIMIT; /* refused, never wrapped */
   }
-  explicit_len = k->aead == GTLS_RECORD_AEAD_AES_GCM ? GTLS_RECORD12_EXPLICIT : 0u;
+  explicit_len = k->aead == GTLS_AEAD_AES_GCM ? GTLS_RECORD12_EXPLICIT : 0u;
   body = explicit_len + pt_len + GTLS_RECORD_TAG;
   total = GTLS_RECORD_HEADER + body;
   result = record_room(out, total);
@@ -508,7 +482,7 @@ GTLS_Result gtls_record12_open(GTLS_RecordKeys * k, const unsigned char * header
       !is12(k) || (((size_t)header[3] << 8) | header[4]) != body_len) {
     return GTLS_ERR_INVALID;
   }
-  explicit_len = k->aead == GTLS_RECORD_AEAD_AES_GCM ? GTLS_RECORD12_EXPLICIT : 0u;
+  explicit_len = k->aead == GTLS_AEAD_AES_GCM ? GTLS_RECORD12_EXPLICIT : 0u;
   if (body_len > GTLS_RECORD_PLAIN_MAX + explicit_len + GTLS_RECORD_TAG) {
     return GTLS_ERR_LIMIT; /* the plaintext would pass 2^14: record_overflow */
   }

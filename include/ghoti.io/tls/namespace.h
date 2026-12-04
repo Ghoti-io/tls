@@ -43,6 +43,7 @@
 /// @cond HIDDEN_SYMBOLS
 
 /* Types. */
+#define GTLS_Aead GHOTIIO_TLS(GTLS_Aead)
 #define GTLS_Allocator GHOTIIO_TLS(GTLS_Allocator)
 #define GTLS_AntiReplayFn GHOTIIO_TLS(GTLS_AntiReplayFn)
 #define GTLS_Buf GHOTIIO_TLS(GTLS_Buf)
@@ -74,7 +75,6 @@
 #define GTLS_PskParams GHOTIIO_TLS(GTLS_PskParams)
 #define GTLS_RandomFn GHOTIIO_TLS(GTLS_RandomFn)
 #define GTLS_Reader GHOTIIO_TLS(GTLS_Reader)
-#define GTLS_RecordAead GHOTIIO_TLS(GTLS_RecordAead)
 #define GTLS_RecordKeys GHOTIIO_TLS(GTLS_RecordKeys)
 #define GTLS_Result GHOTIIO_TLS(GTLS_Result)
 #define GTLS_Role GHOTIIO_TLS(GTLS_Role)
@@ -270,6 +270,7 @@
 #define gtls_tls12_key_block GHOTIIO_TLS(gtls_tls12_key_block)
 #define gtls_tls12_master_secret GHOTIIO_TLS(gtls_tls12_master_secret)
 #define gtls_tls12_prf GHOTIIO_TLS(gtls_tls12_prf)
+#define gtls_tls12_suite_params GHOTIIO_TLS(gtls_tls12_suite_params)
 #define gtls_tls12_traffic_keys GHOTIIO_TLS(gtls_tls12_traffic_keys)
 #define gtls_traffic_keys GHOTIIO_TLS(gtls_traffic_keys)
 #define gtls_transcript_init GHOTIIO_TLS(gtls_transcript_init)

@@ -444,10 +444,10 @@ tls12-finished-label	src/schedule/schedule12.c	"client finished"	"server finishe
 tls12-finished-check	src/schedule/schedule12.c	        : (same == GSEC_ERR_MISMATCH ? GTLS_ERR_FINISHED : gtls_from_gsec(same));	        : GTLS_OK;	testSchedule12	Traces/Schedule12Trace.WrongFinished*
 tls12-finished-length	src/schedule/schedule12.c	if (got_len != GTLS_TLS12_VERIFY_LEN) {	if (got_len == 0) {	testSchedule12	Traces/Schedule12Trace.WrongFinished*
 tls12-key-split	src/schedule/schedule12.c	memcpy(out->server_key, block + klen, klen);	memcpy(out->server_key, block, klen);	testSchedule12	Traces/Schedule12Trace.Keys*
-tls12-gcm-salt-length	src/schedule/schedule12.c	      *iv_len = 4u; /* the implicit salt, RFC 5288 section 3 */	      *iv_len = 12u;	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-gcm-salt-length	src/schedule/schedule12.c	      v = 4u; /* the implicit salt, RFC 5288 section 3 */	      v = 12u;	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-prf-wipe-on-failure	src/schedule/schedule12.c	    (void)gsec_wipe(out, out_len);\n    return GTLS_ERR_INVALID;	    return GTLS_ERR_INVALID;	testSchedule12	Schedule12Args.PrfRefusesAndWipes
-tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  if (!tls12_suite(	  if (!tls12_suite(	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
-tls12-chacha-iv-length	src/schedule/schedule12.c	      *iv_len = 12u; /* RFC 7905 section 2 */	      *iv_len = 4u;	testSchedule12	Traces/Schedule12Trace.Keys*
+tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  if (!gtls_tls12_suite_params(	  if (!gtls_tls12_suite_params(	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
+tls12-chacha-iv-length	src/schedule/schedule12.c	      v = 12u; /* RFC 7905 section 2 */	      v = 4u;	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-prf-chaining	src/schedule/schedule12.c	        result = mac(id, secret, secret_len, a, hlen, NULL, 0, NULL, 0, a);	        result = GTLS_OK;	testSchedule12	Schedule12Nist.*
 tls12-key-expansion-label	src/schedule/schedule12.c	"key expansion"	"key expansioN"	testSchedule12	Schedule12Nist.*
 tls12-ems-seed	src/schedule/schedule12.c	      sizeof kExtendedMaster - 1u, session_hash, hlen, out48,	      sizeof kExtendedMaster - 1u, session_hash, hlen / 2u, out48,	testSchedule12	Schedule12Nist.Acvp*
@@ -474,6 +474,10 @@ warning-alert-cap	src/client/stream.c	if (++c->warnings > c->limits.max_warning_
 key-update-run-content	src/client/stream.c	if (++c->empty_run > c->limits.max_empty_records) {	c->ku_run = 0;\n        if (++c->empty_run > c->limits.max_empty_records) {	testStream	Caps.EmptyRecordsBetweenKeyUpdates*
 limits-empty-records-zero	src/core/core.c	GTLS_RESOLVE_ZERO(max_empty_records)	GTLS_RESOLVE(max_empty_records)	testCore	Limits.AZeroCap*
 limits-warning-alerts-zero	src/core/core.c	GTLS_RESOLVE_ZERO(max_warning_alerts)	GTLS_RESOLVE(max_warning_alerts)	testCore	Limits.AZeroCap*
+tls12-install-wipe	src/record/record.c	gtls_record_keys_wipe(k);\n  if (keys == NULL \|\|	if (keys == NULL \|\|	testRecord12	Record12.InstallRefuses*
+tls12-install-lengths	src/record/record.c	if (keys->key_len != key_len \|\| keys->iv_len != iv_len) {	if (0) {	testRecord12	Record12.InstallRefuses*
+tls12-short-body	src/record/record.c	if (body_len < explicit_len + GTLS_RECORD_TAG) {	if (body_len < GTLS_RECORD_TAG) {	testRecord12	Record12.TheSizeBoundsAreTheRfcs
+empty-run-past-key-update	src/client/stream.c	c->key_updates++;	c->key_updates++;\n  c->empty_run = 0;	testStream	Caps.OnlyApplicationDataWithContent*
 PLANTS
 }
 

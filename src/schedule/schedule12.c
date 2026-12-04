@@ -159,31 +159,51 @@ GTLS_Result gtls_tls12_key_block(GTLS_Hash hash, const void * master48,
       sizeof kKeyExpansion - 1u, seed, sizeof seed, out, len);
 }
 
-/** The PRF hash, key length and fixed IV length of a TLS 1.2 suite; 0 if unknown. */
-static int tls12_suite(uint32_t suite, GTLS_Hash * hash, size_t * key_len,
-    size_t * iv_len) {
+int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
+    size_t * key_len, size_t * iv_len) {
+  GTLS_Hash h;
+  GTLS_Aead a;
+  size_t k;
+  size_t v;
+
   switch (suite) {
     case GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:
     case GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256:
-      *hash = GTLS_HASH_SHA256;
-      *key_len = 16u;
-      *iv_len = 4u; /* the implicit salt, RFC 5288 section 3 */
-      return 1;
+      h = GTLS_HASH_SHA256;
+      a = GTLS_AEAD_AES_GCM;
+      k = 16u;
+      v = 4u; /* the implicit salt, RFC 5288 section 3 */
+      break;
     case GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:
     case GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384:
-      *hash = GTLS_HASH_SHA384;
-      *key_len = 32u;
-      *iv_len = 4u;
-      return 1;
+      h = GTLS_HASH_SHA384;
+      a = GTLS_AEAD_AES_GCM;
+      k = 32u;
+      v = 4u;
+      break;
     case GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:
     case GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
-      *hash = GTLS_HASH_SHA256;
-      *key_len = 32u;
-      *iv_len = 12u; /* RFC 7905 section 2 */
-      return 1;
+      h = GTLS_HASH_SHA256;
+      a = GTLS_AEAD_CHACHA20;
+      k = 32u;
+      v = 12u; /* RFC 7905 section 2 */
+      break;
     default:
       return 0;
   }
+  if (hash != NULL) {
+    *hash = h;
+  }
+  if (aead != NULL) {
+    *aead = a;
+  }
+  if (key_len != NULL) {
+    *key_len = k;
+  }
+  if (iv_len != NULL) {
+    *iv_len = v;
+  }
+  return 1;
 }
 
 GTLS_Result gtls_tls12_traffic_keys(uint32_t suite, const void * master48,
@@ -200,7 +220,7 @@ GTLS_Result gtls_tls12_traffic_keys(uint32_t suite, const void * master48,
     return GTLS_ERR_INVALID;
   }
   (void)gsec_wipe(out, sizeof *out);
-  if (!tls12_suite(suite, &hash, &klen, &ivlen) || master48 == NULL ||
+  if (!gtls_tls12_suite_params(suite, &hash, NULL, &klen, &ivlen) || master48 == NULL ||
       client_random == NULL || server_random == NULL) {
     return GTLS_ERR_INVALID;
   }
