@@ -1034,7 +1034,14 @@ P-384 key, which 1.2 allows), a client offering both versions to a server with
 1.2 alone, ALPN, the `server_name` acknowledgement (which `s_server` sends
 only when it has a second identity to choose by name), and a name `s_server`
 has no identity for, which it answers with a warning `unrecognized_name`
-ahead of its ServerHello and then completes with its default identity. The version and suite
+ahead of its ServerHello and then completes with its default identity. A
+client with 1.2 alone also meets a default `s_server`, which has both
+versions and so answers 1.2 with the 1.2 downgrade sentinel in its random,
+which such a client takes as what it is. `signature_algorithms_cert` is run
+under both versions: listed, the path passes; unlisted, `s_server` itself
+finds no chain it may send and refuses with `handshake_failure` before this
+client could, which shows it read the extension as sent (the client's own
+refusal of such a path is in the unit tests). The version and suite
 `s_server` reports must be the ones the client reports; its 1.2 report does
 not name the group, so a group case gives the server that group alone. The
 refusals: a server without extended master secret (this client's
@@ -1046,9 +1053,10 @@ tests have that), a server that renegotiates (the client's warning
 connection with `handshake_failure`, which RFC 5246 leaves to the server), no
 common scheme or suite, a name that does not match and an unknown anchor. A
 client with TLS 1.3 alone still refuses a 1.2 server (`refuse-tls12-only`).
-Four interop plants are for 1.2: a client Finished under the server's label,
+Five interop plants are for 1.2: a client Finished under the server's label,
 the ServerKeyExchange signature checked over the wrong random, a ServerHello
-without extended master secret taken, and a HelloRequest left unanswered.
+without extended master secret taken, a HelloRequest left unanswered, and
+the 1.2 sentinel taken as a downgrade by a client that offered 1.2 alone.
 
 **Resumption is in the population, in both roles.** This library's server
 issues tickets under a key the example program draws, and a first `s_client`

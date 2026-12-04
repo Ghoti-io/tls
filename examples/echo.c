@@ -46,8 +46,12 @@
  *   --suites LIST    comma-separated: aes128, aes256, chacha
  *   --groups LIST    comma-separated: x25519, p256, p384
  *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519,
- *                    and with TLS 1.2 enabled pkcs256, pkcs384, pkcs512,
- *                    ecdsa512
+ *                    pkcs256, pkcs384, pkcs512 (handshake signatures with
+ *                    TLS 1.2 enabled; certificate signatures under either
+ *                    version), and with TLS 1.2 alone ecdsa512
+ *   --sigalgs-cert LIST  signature_algorithms_cert, the same names: the
+ *                    schemes the server's certificate path must be signed
+ *                    with (client)
  *   --suites12 LIST  the TLS 1.2 suites a client offers, comma-separated:
  *                    ecdsa-aes128, ecdsa-aes256, ecdsa-chacha, rsa-aes128,
  *                    rsa-aes256, rsa-chacha
@@ -89,8 +93,10 @@
  *                    connection; if the server refuses them it sends them
  *                    again as ordinary data (client)
  *
- * On success it prints one line, `ok`, then what was negotiated (the version
- * last, as its code point: 0304 or 0303), and exits 0
+ * On success it prints one line, `ok`, then what was negotiated: the suite,
+ * group and ALPN protocol, the resumption and early-data counts, `sni=1` when
+ * the server acknowledged the name (a client) or `sni=0`, and the version
+ * last, as its code point (0304 or 0303); and exits 0
  * (one line for each connection, when there are several). On failure it
  * prints `failed`, the reason, and the alerts, and exits 1.
  */
@@ -180,8 +186,10 @@ typedef struct Options {
   size_t suite12_count;
   GTLS_Group groups[3];
   size_t group_count;
-  GCERT_SigScheme sigs[9];
+  GCERT_SigScheme sigs[10];
   size_t sig_count;
+  GCERT_SigScheme cert_sigs[10];
+  size_t cert_sig_count;
   unsigned versions;   /* a GTLS_VERSION_* mask; 0 for the library's default */
   const char * message;
   const char * expect;
@@ -463,13 +471,22 @@ static int parse_options(int argc, char ** argv, Options * o) {
         o->versions |= (unsigned)tmp[k];
       }
     } else if (word_is(a, "--sigalgs")) {
-      int tmp[9];
+      int tmp[10];
 
-      if (parse_list(v, sig_names, sig_values, 10, tmp, &o->sig_count, 9) != 0) {
+      if (parse_list(v, sig_names, sig_values, 10, tmp, &o->sig_count, 10) != 0) {
         return -1;
       }
       for (size_t k = 0; k < o->sig_count; k++) {
         o->sigs[k] = (GCERT_SigScheme)tmp[k];
+      }
+    } else if (word_is(a, "--sigalgs-cert")) {
+      int tmp[10];
+
+      if (parse_list(v, sig_names, sig_values, 10, tmp, &o->cert_sig_count, 10) != 0) {
+        return -1;
+      }
+      for (size_t k = 0; k < o->cert_sig_count; k++) {
+        o->cert_sigs[k] = (GCERT_SigScheme)tmp[k];
       }
     } else {
       return -1;
@@ -690,6 +707,8 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
   config.group_count = o->group_count;
   config.sig_algs = o->sig_count != 0 ? o->sigs : NULL;
   config.sig_alg_count = o->sig_count;
+  config.sig_algs_cert = o->cert_sig_count != 0 ? o->cert_sigs : NULL;
+  config.sig_alg_cert_count = o->cert_sig_count;
   config.middlebox_compat = o->compat;
   if (o->versions != 0) {
     config.versions = o->versions;

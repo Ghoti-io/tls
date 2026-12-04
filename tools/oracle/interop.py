@@ -234,6 +234,15 @@ def population():
                           expect_alpn="h2"))
         cases.append(Case(role, "alpn-second", alpn_ours=["http/1.1"], alpn_theirs=["h2", "http/1.1"],
                           expect_alpn="http/1.1"))
+        if role == "client":
+            # signature_algorithms_cert: the p256 chain's CA signs with ECDSA P-256 SHA-256. Listed,
+            # the path passes; with only P-384's code listed (under 1.3 it names the curve) s_server
+            # finds no chain to send and refuses (see the TLS 1.2 cases).
+            cases.append(Case(role, "sigalgs-cert-listed", kind="p256",
+                              ours_extra=["--sigalgs-cert", "p256,ed25519"]))
+            cases.append(Case(role, "refuse-sigalgs-cert-unlisted", kind="p256",
+                              ours_extra=["--sigalgs-cert", "p384,ed25519"], expect="refuse", peer_alert=40,
+                              theirs_has=["no suitable signature algorithm"]))
         if role == "client":   # OpenSSL's server list wins over ours
             cases.append(Case(role, "alpn-server-order", alpn_ours=["http/1.1", "h2"],
                               alpn_theirs=["h2", "http/1.1"], expect_alpn="h2"))
@@ -395,6 +404,18 @@ def population12():
     c12("sni-silent", kind="rsa", expect_sni=0)
     c12("sni-acknowledged", kind="rsa", expect_sni=1,
         theirs_extra=["-servername", KINDS["rsa"], "-cert2", "/pki/rsa-leaf.pem", "-key2", "/pki/rsa-key.pem"])
+    # A 1.2-only client and a server with both versions: s_server answers 1.2 with the TLS 1.2
+    # downgrade sentinel in its random (RFC 8446 section 4.1.3), which a client that offered 1.2
+    # alone takes as what it is.
+    c12("only-to-a-dual-server", tls12=False)
+    c12("only-to-a-dual-server-rsa", kind="rsa", tls12=False)
+    # signature_algorithms_cert under 1.2: the rsa chain's CA signs with PKCS#1 SHA-256.
+    # Unlisted, s_server refuses first: it reads signature_algorithms_cert when it picks its chain and
+    # has none to offer ("no suitable signature algorithm"), so this client's own refusal of such a
+    # path is reached only in the unit tests. The case shows OpenSSL read the extension as sent.
+    c12("sigalgs-cert-listed", kind="rsa", ours_extra=["--sigalgs-cert", "pkcs256"])
+    c12("refuse-sigalgs-cert-unlisted", kind="rsa", ours_extra=["--sigalgs-cert", "pss256,pkcs384"],
+        expect="refuse", peer_alert=40, theirs_has=["no suitable signature algorithm"])
     # A name the server has no identity for: s_server warns unrecognized_name (RFC 6066 section 3), in
     # the clear after its ServerHello, at the warning level unless told -servername_fatal, and carries
     # on with its default identity. Under 1.2 the warning is ignored and the handshake completes.
@@ -602,7 +623,8 @@ def check_negotiated(case, ours, theirs_text, errors):
     if said != case.expect_alpn:
         errors.append("OpenSSL says it selected ALPN %r, wanted %r" % (said, case.expect_alpn))
     if "version" in ours:
-        want = "0303" if case.versions and case.tls12 else "0304"
+        # 1.2 when the server has 1.2 alone, or the client offers 1.2 alone.
+        want = "0303" if case.versions and (case.tls12 or "13" not in case.versions.split(",")) else "0304"
         if ours["version"] != want:
             errors.append("version %s, wanted %s" % (ours["version"], want))
         # s_server names the version in its -rev report; the mode early data needs prints none, and
@@ -1306,6 +1328,10 @@ PLANTS = {
                                  ["client/tls12-default-p256", "client/tls12-default-rsa", "client/tls12-scheme-pkcs256"]),
     "tls12-ems-required": ("src/client/client.c", "if ((sh->flags & GTLS_SH_FLAG_EMS) == 0) {", "if (0) {",
                            ["client/tls12-refuse-no-ems"]),
+    "tls12-sentinel-only-client": ("src/client/client.c",
+                                   "(sentinel == 2 && (c->context->versions & GTLS_VERSION_TLS13) != 0)",
+                                   "sentinel == 2",
+                                   ["client/tls12-only-to-a-dual-server", "client/tls12-only-to-a-dual-server-rsa"]),
     "tls12-no-renegotiation": ("src/client/stream.c",
                                "result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, GTLS_ALERT_NO_RENEGOTIATION);",
                                "result = GTLS_OK;", ["client/tls12-refuse-renegotiation"]),
