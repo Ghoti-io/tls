@@ -329,7 +329,9 @@ typedef struct GTLS_ServerHello {
   size_t key_exchange_len;
   const unsigned char * cookie;
   size_t cookie_len;
-  unsigned unknown_ext;             /* first extension type not understood */
+  unsigned unknown_ext;             /* first extension type neither version knows; a 1.2-only one is not
+                                       named here but flagged (GTLS_SH_FLAGS_TLS12), and the 1.3 path
+                                       refuses those flags as it refuses an unknown one */
   unsigned psk_identity;            /* pre_shared_key: the identity selected */
   /* The bodies of the TLS 1.2 extensions, as received, for the flags above. */
   const unsigned char * ems;

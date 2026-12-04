@@ -487,6 +487,14 @@ TEST(ServerHello, FlagsPskAndUnknownExtensionsInsteadOfIgnoringThem) {
   EXPECT_NE(s.flags & GTLS_SH_FLAG_PSK, 0u);
   EXPECT_NE(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
   EXPECT_EQ(s.unknown_ext, 0x1234u);
+  /* A 1.2-only extension is flagged, not unknown: under 1.3 the client
+   * refuses the flag as it refuses an unknown extension. */
+  body = server_hello_body({versions13(), ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes())});
+  ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &s), GTLS_OK);
+  EXPECT_NE(s.flags & GTLS_SH_FLAG_EMS, 0u);
+  EXPECT_NE(s.flags & GTLS_SH_FLAGS_TLS12, 0u);
+  EXPECT_EQ(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
+  EXPECT_EQ(s.unknown_ext, 0u);
 }
 
 TEST(ServerHello, NoExtensionBlockIsAnOlderServerNotAParseError) {
