@@ -1086,8 +1086,18 @@ granted when the server did not select it. (A ticket under a key the server no
 longer has is refused by the lookup and by the AEAD alike, so no one plant
 breaks that case; `tools/controls.sh` plants the unit tests.)
 
+**What the harness types into OpenSSL waits for OpenSSL, not for a clock.**
+Each line typed into `s_client` or `s_server` goes in once the output it
+depends on has appeared (the echo of the line before, `KEYUPDATE`, the
+negotiated cipher, the warning a refused renegotiation draws, or the saved
+session file), or once the program has exited, or after a bounded wait of 15
+seconds, past which the case goes on and its verdict says what happened. A
+fixed delay before closing the input is what it replaced: a container slower
+to start than the delay could have its input closed before its handshake was done,
+and the case would fail for a reason that was not in the library.
+
 **Early data is in the population, in both roles** (25 cases; the population is
-160, of which 143 interoperate and 17 are refused for their declared reasons).
+167, of which 148 interoperate and 19 are refused for their declared reasons).
 The second connection of a resumption sends bytes ahead of the server's answer:
 accepted for every suite and group, with ALPN and in compatibility mode; refused
 by a HelloRetryRequest, by a replay (the third connection offers the first's

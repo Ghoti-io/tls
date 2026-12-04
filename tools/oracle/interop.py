@@ -67,6 +67,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -79,8 +80,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 160   # cases a full run must have run
-PASS_FLOOR = 143         # and how many of them must have interoperated
+POPULATION_FLOOR = 167   # cases a full run must have run
+PASS_FLOOR = 148         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -211,7 +212,7 @@ class Case:
         # (each a line, after a pause), and whether the server must have acknowledged the name.
         self.versions = versions
         self.suite12 = suite12
-        self.theirs_input = list(theirs_input)
+        self.theirs_input = list(theirs_input)   # (line, what s_server prints before it is typed)
         self.expect_sni = expect_sni
 
 
@@ -435,7 +436,7 @@ def population12():
     # A server that renegotiates ("r" typed into s_server sends a HelloRequest): the client answers with
     # a warning no_renegotiation (RFC 5246 section 7.2.2), which OpenSSL reports, and OpenSSL then ends
     # the connection with handshake_failure, which RFC 5246 section 7.4.1.1 leaves to the server.
-    c12("refuse-renegotiation", theirs_input=["r", "olleh"], expect="refuse", our_alert=0, peer_alert=40,
+    c12("refuse-renegotiation", theirs_input=[("r", "CIPHER is"), ("olleh", "no renegotiation")], expect="refuse", our_alert=0, peer_alert=40,
         theirs_has=["no renegotiation"])
     c12("refuse-no-common-scheme", kind="rsa", scheme="ed25519", expect="refuse", peer_alert=40)
     c12("refuse-no-common-suite", kind="rsa", suite12="ecdsa-aes128", expect="refuse", peer_alert=40)
@@ -510,6 +511,99 @@ def wait_listening(port, proc, seconds=25):
             probe.close()
         time.sleep(0.1)
     return False
+
+
+STEP_TIMEOUT = 15   # the most one typed line waits for what it waits for
+
+
+class Typist:
+    """A process (an OpenSSL program in the container) whose stdin this harness
+    types into and whose output it watches. Each line goes in once what it waits
+    for has shown in the output, or the process has ended, or STEP_TIMEOUT has
+    passed: never after a fixed delay, which a loaded machine outruns (a
+    container that took longer than the delay to start had its input closed
+    before its handshake was done)."""
+
+    def __init__(self, cmd):
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT)
+        self.buf = bytearray()
+        self.eof = False
+        self.cv = threading.Condition()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                b = os.read(fd, 65536)
+            except OSError:
+                b = b""
+            with self.cv:
+                if not b:
+                    self.eof = True
+                    self.cv.notify_all()
+                    return
+                self.buf += b
+                self.cv.notify_all()
+
+    def text(self):
+        with self.cv:
+            return self.buf.decode("utf-8", "replace")
+
+    def wait_for(self, ready, seconds=STEP_TIMEOUT):
+        """True once ready(output) holds; False when the process ended or the time ran out first."""
+        end = time.time() + seconds
+        with self.cv:
+            while True:
+                if ready(self.buf.decode("utf-8", "replace")):
+                    return True
+                left = end - time.time()
+                if self.eof or left <= 0:
+                    return False
+                self.cv.wait(left)
+
+    def type(self, line):
+        try:
+            self.proc.stdin.write((line + "\n").encode())
+            self.proc.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError, ValueError):
+            return False   # it has gone; what it said is in its output
+
+    def finish(self, seconds=CASE_TIMEOUT):
+        """Close its input, wait for it to end (killing it past @p seconds), and return all it said."""
+        try:
+            self.proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        try:
+            self.proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.reader.join(timeout=10)
+        return self.text()
+
+
+def line_seen(word):
+    """Ready once a line that is exactly @p word has been printed: the echo of what was typed."""
+    pat = re.compile(r"(^|\n)%s\r?\n" % re.escape(word))
+    return lambda t: pat.search(t) is not None
+
+
+def text_seen(word):
+    return lambda t: word in t
+
+
+def type_and_wait(typist, steps):
+    """Each step is (line, ready): type the line, then wait until ready(output)."""
+    for line, ready in steps:
+        if not typist.type(line):
+            break
+        if not typist.wait_for(ready):
+            break
 
 
 _counter = [0]
@@ -790,9 +884,13 @@ def run_case(case, echo, pems, tmp):
         cmd = [ENGINE, "run"] + (["-i"] if typed else []) + ["--rm", "--name", name, "--network", "host", "-v",
                                                             mount, IMAGE] + srv
         theirs_out = os.path.join(tmp, "theirs.out")
-        with open(theirs_out, "w") as to:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if typed else None, stdout=to,
-                                    stderr=subprocess.STDOUT, text=True)
+        typist = None
+        if typed:
+            typist = Typist(cmd)   # its output is read through the pipe, and written to theirs_out at the end
+            proc = typist.proc
+        else:
+            with open(theirs_out, "w") as to:
+                proc = subprocess.Popen(cmd, stdout=to, stderr=subprocess.STDOUT, text=True)
         try:
             if not wait_listening(port, proc):
                 return Outcome(False, "OpenSSL s_server did not start listening")
@@ -805,14 +903,13 @@ def run_case(case, echo, pems, tmp):
                 ours_cmd += ["--key-update"]
             ours_cmd += echo_args(case, "client", port) + case.ours_extra + ["127.0.0.1", str(port)]
             if typed:
-                # Typed into s_server once the handshake has had time to finish, a line at a time.
+                # Typed into s_server a line at a time, each once s_server has printed what it waits for
+                # (bounded by STEP_TIMEOUT; past it the line is typed anyway, and the verdict says what
+                # happened).
                 ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                for line in case.theirs_input:
-                    time.sleep(1.0)
-                    try:
-                        proc.stdin.write(line + "\n")
-                        proc.stdin.flush()
-                    except BrokenPipeError:
+                for line, ready in case.theirs_input:
+                    typist.wait_for(text_seen(ready))
+                    if not typist.type(line):
                         break   # s_server has gone; what it said is in its output
                 try:
                     out, err = ours_proc.communicate(timeout=CASE_TIMEOUT)
@@ -820,11 +917,8 @@ def run_case(case, echo, pems, tmp):
                     ours_proc.kill()
                     out, err = ours_proc.communicate()
                     err += "\n(our client was still waiting)"
-                try:
-                    proc.stdin.close()
-                except BrokenPipeError:
-                    pass
                 r = subprocess.CompletedProcess(ours_cmd, ours_proc.returncode, out, err)
+                typist.finish(10)   # its input closes once our client is done, as s_server expects
             else:
                 r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
             try:
@@ -832,11 +926,16 @@ def run_case(case, echo, pems, tmp):
             except subprocess.TimeoutExpired:
                 pass
         finally:
+            if typist:
+                typist.finish(10)   # closes its input; kills it past the bound
             subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        if typist:
+            with open(theirs_out, "w") as to:
+                to.write(typist.text())
         theirs = open(theirs_out).read()
         ours_text = r.stdout + r.stderr
         if r.returncode == 0:
@@ -886,15 +985,16 @@ def run_case(case, echo, pems, tmp):
             cli += ["-sigalgs", case.theirs_sigalgs or SCHEMES[case.scheme][0]]
         if case.alpn_theirs:
             cli += ["-alpn", ",".join(case.alpn_theirs)]
-        script = "printf '%s\\n'; sleep 0.4; " % message
+        # The line, and each step after it, typed once the one before has come back: s_client
+        # prints the echo it reads, and KEYUPDATE when it has sent one.
+        steps = [(message, line_seen(message))]
         if case.key_update:
-            script += "printf 'K\\n'; sleep 0.4; printf 'again\\n'; sleep 0.4; "
-        script += "sleep 0.6"
+            steps += [("K", text_seen("KEYUPDATE")), ("again", line_seen("again"))]
         extra_mount = ["-v", "%s:/work:z" % tmp] if case.resume else []
-        sh = "(%s) | %s 2>&1" % (script, " ".join(shell_quote(x) for x in
-                                                  [ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host",
-                                                   "-v", mount] + extra_mount + [IMAGE] + cli))
-        r = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=CASE_TIMEOUT)
+        typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount] +
+                        extra_mount + [IMAGE] + cli)
+        type_and_wait(typist, steps)
+        r = subprocess.CompletedProcess(cli, 0, typist.finish(), "")
         try:
             out, err = ours_proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:
@@ -1057,11 +1157,12 @@ def run_resume_case(case, echo, pems, tmp):
             cli += ["-sess_out", "/work/sess.pem"] if n == 1 else ["-sess_in", "/work/sess.pem", "-trace"]
             if case.early and n > 1:
                 cli += ["-early_data", "/work/early.txt"]
-            sh = "(printf 'hello\\n'; sleep 0.4; sleep 1.4) | %s 2>&1" % " ".join(shell_quote(x) for x in
-                 [ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
-                  "-v", "%s:/work:z" % tmp, IMAGE] + cli)
-            r = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=CASE_TIMEOUT)
-            results.append(r.stdout)
+            typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
+                             "-v", "%s:/work:z" % tmp, IMAGE] + cli)
+            # This server sends its tickets right after the handshake, so by the time the echo is back
+            # s_client has read them and saved the session: the echo is the readiness for both.
+            type_and_wait(typist, [("hello", line_seen("hello"))])
+            results.append(typist.finish())
         try:
             out, err = ours_proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:
@@ -1110,8 +1211,19 @@ def get_session(case, pems, tmp):
                "openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
                "-servername", case.server_name, "-verify_return_error", "-no_ign_eof", "-tls1_3",
                "-sess_out", "/work/sess.pem"]
-        sh = "(printf 'x\\n'; sleep 1.5) | %s 2>&1" % " ".join(shell_quote(x) for x in cli)
-        r = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=CASE_TIMEOUT)
+        # The session is saved when its ticket arrives, after the handshake: wait for the saved
+        # session (s_client writes it whole from its callback and prints nothing), not a delay.
+        saved = os.path.join(tmp, "sess.pem")
+
+        def session_saved(_):
+            try:
+                with open(saved) as f:
+                    return "-----END SSL SESSION PARAMETERS-----" in f.read()
+            except OSError:
+                return False
+        typist = Typist(cli)
+        type_and_wait(typist, [("x", session_saved)])
+        r = subprocess.CompletedProcess(cli, 0, typist.finish(), "")
     finally:
         subprocess.run([ENGINE, "rm", "-f", cname], capture_output=True)
         subprocess.run([ENGINE, "rm", "-f", sname], capture_output=True)
