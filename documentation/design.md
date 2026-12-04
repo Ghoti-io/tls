@@ -536,7 +536,8 @@ header as additional data, and the outer type says application data
 | a KeyUpdate that is not 0 or 1 | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | more KeyUpdates than `max_key_updates` with no application data of non-zero length between them | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | more than `max_empty_records` empty application-data records in a row | `GTLS_ERR_LIMIT` | `unexpected_message` |
-| more `user_canceled` alerts than `max_warning_alerts` in a connection | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| more ignored warnings than `max_warning_alerts` in a connection (`user_canceled`; under TLS 1.2 also `unrecognized_name` and the certificate warnings) | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| (client, TLS 1.2) a warning-level alert of an always-fatal type, of a type neither RFC 5246 nor RFC 6066 names, or `no_renegotiation` | `GTLS_ERR_ALERT` | none |
 | the peer sent a fatal alert | `GTLS_ERR_ALERT` | none |
 | the stream ended without close_notify | `GTLS_ERR_TRUNCATED` | none |
 
@@ -547,7 +548,7 @@ context is made: `max_record_padding` (a record with any padding is
 `GTLS_ERR_LIMIT`, `record_overflow`), `max_key_updates` (the first KeyUpdate
 received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_empty_records` (the
 first empty application-data record is `GTLS_ERR_LIMIT`, `unexpected_message`),
-`max_warning_alerts` (the first `user_canceled` is `GTLS_ERR_LIMIT`,
+`max_warning_alerts` (the first ignored warning is `GTLS_ERR_LIMIT`,
 `unexpected_message`), `max_renegotiations` (the first HelloRequest after a
 TLS 1.2 handshake is `GTLS_ERR_LIMIT`, `unexpected_message`),
 `max_ticket_bytes` (a client
@@ -820,9 +821,19 @@ There is no KeyUpdate: when the next record would reach
 `max_records_per_key`, a write sends `close_notify` under the last number the
 key may use and returns `GTLS_ERR_LIMIT`, and the caller reconnects. A
 HelloRequest is answered with a warning `no_renegotiation`, up to
-`max_renegotiations` (default 4); past that the connection fails. A
-`user_canceled` alert is ignored only at the warning level, which under 1.2
-means something; a fatal one ends the connection.
+`max_renegotiations` (default 4); past that the connection fails. Under 1.2
+alert levels mean something, and a server may warn and go on: a warning-level
+alert of a type RFC 5246 section 7.2.2 and RFC 6066 leave to the warning
+level (`user_canceled`, `unrecognized_name`, and the certificate complaints
+42 to 46) is ignored and counted against `max_warning_alerts`, in the clear
+during the handshake as well as under the keys (ignoring needs no
+authentication). A client that offered 1.2 reads alerts this way from the
+start, before the server has chosen a version: `s_server` sends a warning
+`unrecognized_name` for a name it has no identity for while it reads the
+ClientHello, ahead of its ServerHello. After a HelloRetryRequest, which means
+1.3, it does not. An always-fatal type sent as a warning is fatal, and so
+is a warning `no_renegotiation`, since this client never asks; so is any type
+neither RFC names, and every fatal alert.
 
 **Secrets.** The premaster secret is wiped once the master secret is made,
 the key block once both directions are installed, and the master secret once
@@ -949,7 +960,7 @@ check of the ServerKeyExchange (curve, scheme offered and fitting, the ECDSA
 leaf's curve, the signature and the randoms it covers), the CertificateRequest
 refusal, the session hash, the server's Finished, the ChangeCipherSpec's state
 and its sending, the record version, the HelloRequest rules (ignored during
-the handshake, answered, capped), the level of `user_canceled`, the key-usage
+the handshake, answered, capped), the warning alerts 1.2 ignores and the ones it does not, the key-usage
 close, the 1.2 seal, `signature_algorithms_cert` (and the issuer curve each
 1.3 ECDSA scheme names, over test chains whose curve and hash disagree), and the context's rules (the message interface, a
 server, QUIC, ECDSA with SHA-512, the handshake-scheme rule, a session offer).
@@ -991,8 +1002,10 @@ rule, the identity choice).
 `s_server -tls1_2`: each of the six suites, each group, each signature scheme
 on the key kind it needs (PKCS#1 among them, and ECDSA with SHA-256 from a
 P-384 key, which 1.2 allows), a client offering both versions to a server with
-1.2 alone, ALPN, and the `server_name` acknowledgement (which `s_server` sends
-only when it has a second identity to choose by name). The version and suite
+1.2 alone, ALPN, the `server_name` acknowledgement (which `s_server` sends
+only when it has a second identity to choose by name), and a name `s_server`
+has no identity for, which it answers with a warning `unrecognized_name`
+ahead of its ServerHello and then completes with its default identity. The version and suite
 `s_server` reports must be the ones the client reports; its 1.2 report does
 not name the group, so a group case gives the server that group alone. The
 refusals: a server without extended master secret (this client's

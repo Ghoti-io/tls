@@ -511,7 +511,14 @@ tls12-sig-algs-cert-curve-p256	src/client/verify.c	if (issuer->key == GCERT_X509
 tls12-ccs-state	src/client/stream.c	if (c->state != GTLS_STATE_WAIT_CCS12 \|\| c->in.len != 0 \|\| n != 1u \|\| body[0] != 1u) {	if (n != 1u \|\| body[0] != 1u) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/Ccs*
 tls12-record-version	src/client/stream.c	if (h[1] != 3u \|\| (c->version == 0x0303u \&\& h[2] != 3u)) {	if (h[1] != 3u) {	testClient12	Records12.AfterTheServerHelloEveryRecordSaysTls12
 tls12-ccs-sent	src/client/stream.c	result = put_plain(c, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, \&one, 1);\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	result = GTLS_OK; (void)one;\n    if (result != GTLS_OK) {\n      return result;\n    }\n    c->ccs_sent = 1;	testClient12	Records12.TheClientsFlightIsPlainKeyExchangeThenChangeCipherSpecThenSealedFinished
-tls12-user-canceled-level	src/client/stream.c	(c->version != 0x0303u \|\| body[0] == GTLS_ALERT_WARNING)) {	1) {	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
+tls12-user-canceled-level	src/client/stream.c	body[1] == GTLS_ALERT_USER_CANCELED \&\& c->version != 0x0303u) {	body[1] == GTLS_ALERT_USER_CANCELED) {	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
+tls12-warning-level	src/client/stream.c	if (tls12_alert_levels(c) \&\& body[0] == GTLS_ALERT_WARNING \&\&	if (tls12_alert_levels(c) \&\&	testClient12	Records12.A*
+tls12-warning-types	src/client/stream.c	tls12_warning_ignorable(body[1])) {	(tls12_warning_ignorable(body[1]) \|\| 1)) {	testClient12	Records12.A*
+tls12-warning-unrecognized-name	src/client/stream.c	case 112u: /* unrecognized_name */	/* planted */	testClient12	Records12.A*
+tls12-warning-certificate	src/client/stream.c	case 45u: /* certificate_expired */	/* planted */	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
+tls12-warning-before-hello	src/client/stream.c	(c->version == 0u \&\& !c->retried \&\& (c->context->versions \& GTLS_VERSION_TLS12) != 0));	0);	testClient12	Records12.AWarning*
+tls12-warning-not-after-retry	src/client/stream.c	(c->version == 0u \&\& !c->retried \&\&	(c->version == 0u \&\&	testClient12	Records12.AWarning*
+tls12-warning-cap	src/client/stream.c	if (++c->warnings > c->limits.max_warning_alerts) {	if (0) {	testClient12	Records12.A*
 tls12-write-limit-close	src/client/stream.c	if (c->version == 0x0303u \&\& c->sec.wr.seq + 1u >= c->sec.wr.limit) {	if (0) {	testClient12	Records12.AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit
 tls12-seal-form	src/client/stream.c	    return gtls_record12_seal(\&c->sec.wr, type, data, n, \&c->wire);	    return gtls_record_seal(\&c->sec.wr, type, data, n, 0, \&c->wire);	testClient12	Handshake12.EverySuiteGroupAndFittingSchemeOverEveryKeyKind
 tls12-message-interface	src/client/client.c	  return (c->context->versions \& GTLS_VERSION_TLS12) != 0;\n}	  return (c->context->versions \& GTLS_VERSION_TLS12) != 0 \&\& 0;\n}	testClient	Context12.WithTls12TheMessageInterfaceIsRefusedAndTheStreamWorks

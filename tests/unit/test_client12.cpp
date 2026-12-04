@@ -297,21 +297,31 @@ TEST(Records12, AnAlertBeforeTheChangeCipherSpecEndsTheHandshakeAndIsNotAClose) 
 }
 
 TEST(Records12, AlertsUnderKeysFollowTheLevelRules) {
-  /* user_canceled at warning level is ignored and counted; at fatal level,
-   * and any other warning (no_renegotiation included), is fatal. */
-  {
+  /* A warning of a type RFC 5246 section 7.2.2 or RFC 6066 leaves to the
+   * warning level is ignored, and every one counts against the cap. */
+  for (unsigned type : {90u, 112u, 42u, 43u, 44u, 45u, 46u}) {
     Run12 t("ed");
     t.c.limits.max_warning_alerts = 2;
     ASSERT_EQ(t.go(), GTLS_OK);
-    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 90})), GTLS_OK);
-    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 90})), GTLS_OK);
-    EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 90})), GTLS_ERR_LIMIT);
+    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, static_cast<unsigned char>(type)})), GTLS_OK)
+        << type;
+    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 90})), GTLS_OK) << type;
+    Bytes data = t.server->seal(GTLS_CT_APPLICATION_DATA, Bytes{'h', 'i'});
+    ASSERT_EQ(t.c.feed(data), GTLS_OK) << type << ": the connection carries on";
+    EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 112})), GTLS_ERR_LIMIT)
+        << type << ": the third ignored warning is past a cap of 2";
     EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
   }
-  for (const Bytes & a : {Bytes{2, 90}, Bytes{1, 100}, Bytes{1, 42}, Bytes{2, 40}}) {
+  /* The fatal level is fatal; so is an always-fatal type sent as a warning, a
+   * type neither RFC names, and a warning no_renegotiation (this client never
+   * asks). */
+  for (const Bytes & a : {Bytes{2, 90}, Bytes{2, 112}, Bytes{2, 42}, Bytes{2, 40}, Bytes{1, 100},
+           Bytes{1, 10}, Bytes{1, 20}, Bytes{1, 40}, Bytes{1, 47}, Bytes{1, 48}, Bytes{1, 50},
+           Bytes{1, 51}, Bytes{1, 70}, Bytes{1, 80}, Bytes{1, 109}, Bytes{1, 110}, Bytes{1, 111},
+           Bytes{1, 113}, Bytes{1, 41}, Bytes{1, 200}}) {
     Run12 t("ed");
     ASSERT_EQ(t.go(), GTLS_OK);
-    EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, a)), GTLS_ERR_ALERT) << int(a[1]);
+    EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, a)), GTLS_ERR_ALERT) << int(a[0]) << "," << int(a[1]);
     EXPECT_EQ(gtls_conn_peer_alert(t.c.conn), a[1]);
   }
   for (const Bytes & a : {Bytes{}, Bytes{1}, Bytes{1, 0, 0}}) {
@@ -319,6 +329,76 @@ TEST(Records12, AlertsUnderKeysFollowTheLevelRules) {
     ASSERT_EQ(t.go(), GTLS_OK);
     EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, a)), GTLS_ERR_CORRUPT) << a.size();
     EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_DECODE_ERROR);
+  }
+}
+
+TEST(Records12, AWarningInTheClearDuringTheHandshakeIsIgnoredAndCounted) {
+  /* s_server warns unrecognized_name for a name it has no identity for
+   * (RFC 6066 section 3), in the clear, after its ServerHello. */
+  {
+    Run12 t("ed");
+    t.o.separate_records = true;
+    t.o.after_first_record = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    ASSERT_EQ(t.go(), GTLS_OK);
+    EXPECT_TRUE(gtls_conn_is_connected(t.c.conn));
+    EXPECT_EQ(gtls_conn_peer_alert(t.c.conn), 0u);
+  }
+  {
+    Run12 t("ed");
+    t.c.limits.max_warning_alerts = GTLS_LIMIT_ZERO;
+    t.o.separate_records = true;
+    t.o.after_first_record = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    EXPECT_EQ(t.go(), GTLS_ERR_LIMIT) << "counted, so a cap of zero refuses the first";
+    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  for (const Bytes & a : {Bytes{1, 40}, Bytes{1, 100}, Bytes{2, 112}}) {
+    Run12 t("ed");
+    t.o.separate_records = true;
+    t.o.after_first_record = plain_record(GTLS_CT_ALERT, 0x0303, a);
+    EXPECT_EQ(t.go(), GTLS_ERR_ALERT) << int(a[0]) << "," << int(a[1]);
+    EXPECT_EQ(gtls_conn_peer_alert(t.c.conn), a[1]);
+  }
+  /* OpenSSL's s_server warns while it reads the ClientHello, so the warning
+   * comes ahead of the ServerHello, before the version is chosen: a client
+   * that offered 1.2 reads it by the 1.2 rules, and a 1.3-only one does not. */
+  for (unsigned v : {GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    Run12 t("ed");
+    t.c.cfg.versions = v;
+    t.o.before_first_record = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    ASSERT_EQ(t.go(), GTLS_OK) << v;
+    EXPECT_TRUE(gtls_conn_is_connected(t.c.conn)) << v;
+  }
+  {
+    Run12 t("ed");
+    t.c.limits.max_warning_alerts = GTLS_LIMIT_ZERO;
+    t.o.before_first_record = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    EXPECT_EQ(t.go(), GTLS_ERR_LIMIT) << "counted ahead of the ServerHello too";
+  }
+  {
+    Run12 t("ed");
+    t.c.cfg.versions = GTLS_VERSION_TLS13;
+    t.o.before_first_record = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    EXPECT_EQ(t.go(), GTLS_ERR_ALERT) << "a 1.3-only client: every alert but a closure is fatal";
+    EXPECT_EQ(gtls_conn_peer_alert(t.c.conn), 112u);
+  }
+  {
+    /* A HelloRetryRequest chose 1.3: a client that offered both reads a
+     * warning after it by the 1.3 rules. */
+    std::unique_ptr<Cred> cred = file_cred("ed");
+    Pair p(*cred);
+    GTLS_Group want = GTLS_GROUP_SECP256R1;
+    p.ccfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+    p.scfg.groups = &want;
+    p.scfg.group_count = 1;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.carry(p.c, p.s, 0);
+    p.carry(p.s, p.c, 0);
+    ASSERT_EQ(p.c.feed_result, GTLS_OK);
+    ASSERT_TRUE(gtls_conn_retried(p.c.conn));
+    Bytes alert = plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 112});
+    size_t used = 0;
+    EXPECT_EQ(gtls_conn_stream_feed(p.c.conn, alert.data(), alert.size(), p.now, &used), GTLS_ERR_ALERT);
+    EXPECT_EQ(gtls_conn_peer_alert(p.c.conn), 112u);
   }
 }
 

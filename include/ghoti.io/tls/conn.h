@@ -62,9 +62,12 @@
  * returns ::GTLS_ERR_LIMIT, and the caller makes a new connection. A
  * HelloRequest from the server is answered with a warning
  * `no_renegotiation` and the connection carries on, up to
- * ::GTLS_Limits::max_renegotiations; nothing renegotiates. A
- * `user_canceled` alert is ignored only at the warning level, which TLS 1.2
- * gives a meaning; at the fatal level it ends the connection like any other.
+ * ::GTLS_Limits::max_renegotiations; nothing renegotiates. TLS 1.2 gives
+ * alert levels a meaning: a warning whose type may be a warning
+ * (`user_canceled`, `unrecognized_name`, the certificate complaints) is
+ * ignored, up to ::GTLS_Limits::max_warning_alerts. An always-fatal type
+ * sent as a warning, a warning `no_renegotiation` (this client never asks),
+ * and every fatal alert end the connection.
  */
 
 #ifndef GHOTI_IO_GTLS_CONN_H

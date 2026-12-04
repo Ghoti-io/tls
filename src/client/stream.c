@@ -375,11 +375,60 @@ static GTLS_Result on_ccs12(GTLS_Conn * c, const unsigned char * body, size_t n)
   return GTLS_OK;
 }
 
+/**
+ * 1 for an alert type TLS 1.2 lets a peer send as a warning and carry on
+ * after: the certificate complaints and user_canceled (RFC 5246 section
+ * 7.2.2) and unrecognized_name (RFC 6066 section 3). Every type those RFCs
+ * call always fatal, every type they do not name, and no_renegotiation (this
+ * client never asks, so it can only be an answer to nothing) are not.
+ */
+static int tls12_warning_ignorable(unsigned type) {
+  switch (type) {
+    case 42u: /* bad_certificate */
+    case 43u: /* unsupported_certificate */
+    case 44u: /* certificate_revoked */
+    case 45u: /* certificate_expired */
+    case 46u: /* certificate_unknown */
+    case GTLS_ALERT_USER_CANCELED:
+    case 112u: /* unrecognized_name */
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/** Ignore one warning alert; but only so many, or ignoring is a loop a peer can drive. */
+static GTLS_Result ignore_warning(GTLS_Conn * c) {
+  if (++c->warnings > c->limits.max_warning_alerts) {
+    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  return GTLS_OK;
+}
+
+/**
+ * 1 when alert levels mean something: under TLS 1.2, and on a client that
+ * offered 1.2 before the server has chosen (a server warns while it reads
+ * the ClientHello, ahead of its ServerHello). A retry means 1.3.
+ */
+static int tls12_alert_levels(const GTLS_Conn * c) {
+  return c->role == GTLS_ROLE_CLIENT &&
+      (c->version == 0x0303u ||
+          (c->version == 0u && !c->retried && (c->context->versions & GTLS_VERSION_TLS12) != 0));
+}
+
 static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     int authenticated) {
   if (n != 2u) {
     /* An alert is one record of two bytes, never split and never empty. */
     return gtls_conn_fail(c, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+  }
+  if (tls12_alert_levels(c) && body[0] == GTLS_ALERT_WARNING &&
+      tls12_warning_ignorable(body[1])) {
+    /* TLS 1.2 has alert levels that mean something, and a server may warn
+     * and go on: an unrecognized_name at the warning level in the clear,
+     * ahead of the ServerHello, is ordinary (RFC 6066 section 3). Ignored,
+     * so it needs no authentication; and counted. */
+    return ignore_warning(c);
   }
   if (!authenticated) {
     /* Nobody vouched for this record. It can end the handshake, which anyone
@@ -393,18 +442,14 @@ static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     c->peer_closed = 1; /* close_notify */
     return GTLS_OK;
   }
-  if (body[1] == GTLS_ALERT_USER_CANCELED &&
-      (c->version != 0x0303u || body[0] == GTLS_ALERT_WARNING)) {
-    /* A warning that closure follows (section 6.1), ignored; but only so
-     * many times, or ignoring it is a loop a peer can drive. TLS 1.2 has
-     * alert levels that mean something: there only the warning is. */
-    if (++c->warnings > c->limits.max_warning_alerts) {
-      return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
-    }
-    return GTLS_OK;
+  if (body[1] == GTLS_ALERT_USER_CANCELED && c->version != 0x0303u) {
+    /* A warning that closure follows (section 6.1), ignored and counted.
+     * TLS 1.2's warnings are above: a fatal user_canceled there is fatal. */
+    return ignore_warning(c);
   }
   /* Every other alert is fatal, whatever its level says (section 6). Under
-   * 1.2 that includes a warning no_renegotiation: this client never asks. */
+   * 1.2 that includes an always-fatal type sent as a warning, and a warning
+   * no_renegotiation: this client never asks. */
   c->peer_alert = body[1];
   return gtls_conn_fail(c, GTLS_ERR_ALERT, GTLS_ALERT_NONE);
 }

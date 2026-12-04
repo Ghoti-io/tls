@@ -258,11 +258,16 @@ typedef struct GTLS_Limits {
    */
   uint32_t max_empty_records;
   /**
-   * Most warning alerts one connection ignores in all: `user_canceled`, the
-   * only alert that is neither a closure nor fatal. Past the cap the
-   * connection fails with ::GTLS_ERR_LIMIT and `unexpected_message`.
-   * Default 4. ::GTLS_LIMIT_ZERO: the first `user_canceled` is
-   * ::GTLS_ERR_LIMIT.
+   * Most warning alerts one connection ignores in all. Under TLS 1.3 that
+   * is `user_canceled`, the only alert that is neither a closure nor fatal.
+   * Under TLS 1.2 it is every warning-level alert whose type may be a
+   * warning (`user_canceled`, `unrecognized_name`, and the certificate
+   * complaints `bad_certificate`, `unsupported_certificate`,
+   * `certificate_revoked`, `certificate_expired` and
+   * `certificate_unknown`), whether it comes in the clear during the
+   * handshake or under the keys after it. Past the cap the connection fails
+   * with ::GTLS_ERR_LIMIT and `unexpected_message`. Default 4.
+   * ::GTLS_LIMIT_ZERO: the first ignored warning is ::GTLS_ERR_LIMIT.
    */
   uint32_t max_warning_alerts;
   /**

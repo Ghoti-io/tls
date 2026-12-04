@@ -395,6 +395,12 @@ def population12():
     c12("sni-silent", kind="rsa", expect_sni=0)
     c12("sni-acknowledged", kind="rsa", expect_sni=1,
         theirs_extra=["-servername", KINDS["rsa"], "-cert2", "/pki/rsa-leaf.pem", "-key2", "/pki/rsa-key.pem"])
+    # A name the server has no identity for: s_server warns unrecognized_name (RFC 6066 section 3), in
+    # the clear after its ServerHello, at the warning level unless told -servername_fatal, and carries
+    # on with its default identity. Under 1.2 the warning is ignored and the handshake completes.
+    c12("sni-mismatch-warning", kind="rsa", expect_sni=0,
+        theirs_extra=["-servername", "other.example.com", "-cert2", "/pki/rsa-leaf.pem",
+                      "-key2", "/pki/rsa-key.pem"])
     # The refusals, each with the alert this side sent or was sent.
     c12("refuse-no-ems", theirs_extra=["-no_ems"], expect="refuse", our_alert=40)
     # A server with TLS 1.1 at most. It refuses first, so no 1.1 ServerHello reaches the client (its
