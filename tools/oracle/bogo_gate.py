@@ -56,8 +56,9 @@ expects unless its reason says what the runner wants instead.
   --plant NAME   build a scratch copy of the tree with a defect planted (see
                  PLANTS), and require each runner test it names to pass
                  unplanted, as pinned, and to fail planted with the shim's
-                 own error line: a crash or a shim that never started is
-                 not the defect caught.
+                 own error line, or as a handshake it completed and should
+                 have refused: a crash or a shim that never started is not
+                 the defect caught.
   --anchors      check the pins' form and that they agree with each other,
                  that the floor is what results.txt pins, that every reason
                  reasons.txt gives is one the shim can give, that the runner
@@ -145,6 +146,16 @@ def shim_error(err):
         if l.startswith("gtls: "):
             return l
     return None
+
+
+def shim_spoke(err):
+    """
+    Whether a failure is the shim's own verdict, which is what a plant must
+    show: its `gtls:` error line, or an unexpected success, where the shim
+    ran the handshake to the end and accepted what the planted defect let
+    through (a removed check says nothing; it only stops refusing).
+    """
+    return shim_error(err) is not None or err.split("\n", 1)[0].strip().startswith("unexpected success")
 
 
 def normalize(text):
@@ -617,10 +628,11 @@ def plant_run(name, pinned, args):
             elif bad.get(t) != "FAIL":
                 print("plant %s: %s is still %s with the defect planted" % (name, t, bad.get(t)))
                 status = 1
-            elif shim_error(berr.get(t, "")) is None:
-                print("plant %s: %s fails with the defect planted, but not with the shim's own error line "
-                      "(a crash, a shim that did not start, or one that said nothing), so the defect was not "
-                      "what was caught: %s" % (name, t, signature(berr.get(t, ""))))
+            elif not shim_spoke(berr.get(t, "")):
+                print("plant %s: %s fails with the defect planted, but neither with the shim's own error line "
+                      "nor as a handshake the shim completed and should have refused (a crash, a shim that "
+                      "did not start, or one that said nothing), so the defect was not what was caught: %s"
+                      % (name, t, signature(berr.get(t, ""))))
                 status = 1
             else:
                 print("plant %s: %s passes, and fails with the defect planted (%s)"

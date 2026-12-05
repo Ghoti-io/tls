@@ -1899,8 +1899,10 @@ label, and TLS 1.3's finished key label. `make test` checks that each
 plant's text still occurs exactly once and that the rule runs every plant.
 
 A plant counts as caught only when the test fails with the shim's own error
-line: a shim that crashed, never started or said nothing has not shown the
-defect.
+line, or as an unexpected success, where the shim completed a handshake it
+should have refused (a plant that removes a check makes the shim accept, not
+complain): a shim that crashed, never started or said nothing has not shown
+the defect.
 
 `make check-bogo` needs `PREFIX`, the fetched runner as fetched and the Go
 image; with any of them missing it says which, says that the gate was not
