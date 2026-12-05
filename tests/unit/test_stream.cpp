@@ -435,6 +435,40 @@ TEST(Stream, WhatIsNotARecordIsRefusedAtOnce) {
   }
 }
 
+TEST(Stream, AnEmptyAlertInTheClearIsUnexpected) {
+  /* Before any key: the same rule as under one (RFC 8446 section 5.4), in
+   * each role. An empty alert is unexpected_message; one of the wrong size
+   * is decode_error, here as under keys. */
+  struct Case {
+    Bytes alert;
+    GTLS_Result result;
+    unsigned sent;
+  };
+  const Case cases[] = {
+      {Bytes{}, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+      {Bytes{2}, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
+      {Bytes{2, 40, 0}, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
+  };
+  for (const Case & k : cases) {
+    std::unique_ptr<Cred> cred = ed_cred();
+    {
+      Pair p(*cred);
+      ASSERT_EQ(p.build(), GTLS_OK);
+      EXPECT_EQ(give(p.s.conn, plain_record(GTLS_CT_ALERT, 0x0303, k.alert)), k.result)
+          << "server, before the ClientHello, " << k.alert.size();
+      EXPECT_EQ(gtls_conn_alert(p.s.conn), k.sent) << k.alert.size();
+    }
+    {
+      Pair p(*cred);
+      ASSERT_EQ(p.build(), GTLS_OK);
+      (void)take(p.c.conn);   /* the ClientHello, which the server never sees */
+      EXPECT_EQ(give(p.c.conn, plain_record(GTLS_CT_ALERT, 0x0303, k.alert)), k.result)
+          << "client, waiting for the ServerHello, " << k.alert.size();
+      EXPECT_EQ(gtls_conn_alert(p.c.conn), k.sent) << k.alert.size();
+    }
+  }
+}
+
 TEST(Stream, TheKeysAreUsedOnlyForWhatTheyProtect) {
   std::unique_ptr<Cred> cred = ed_cred();
   /* application data, plaintext, before any keys */

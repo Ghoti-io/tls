@@ -343,6 +343,9 @@ early-read-overrun	src/client/stream.c	c->early_in.len < cap ? c->early_in.len :
 early-resend-overrun	src/client/stream.c	c->early_sent.len < cap ? c->early_sent.len : cap;	c->early_sent.len < cap + 1u ? c->early_sent.len : cap + 1u;	testEarly	EarlyRead.*
 early-read-wipe	src/client/stream.c	    (void)gsec_wipe(c->early_in.data + keep, take);\n	    (void)keep;\n	testEarly	EarlyRead.*
 early-resend-wipe	src/client/stream.c	    (void)gsec_wipe(c->early_sent.data + keep, take); /* the stale copy the move left */\n	    (void)keep;\n	testEarly	EarlyRead.*
+alert-empty	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testStream	Stream.AnEmpty*
+alert-empty-tls12-server	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testServer12	Server12After.AnEmptyAlertIsUnexpectedAndOneOfTheWrongSizeMalformed
+alert-empty-tls12-client	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
 early-write-zero	src/client/stream.c	  if (len == 0) {\n    return GTLS_OK;\n  }\n  /* The ClientHello goes first, and the dummy record after it. */	  /* The ClientHello goes first, and the dummy record after it. */	testEarly	Early.*
 early-eoed-in-handshake	src/server/server.c	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED) {	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED \&\& type != GTLS_HS_END_OF_EARLY_DATA) {	testEarly	EarlyEnd.*
 early-feed-ends-epoch	src/client/client.c	if (len > 0 \&\& (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) \|\|	if (len > 0 \&\& (0 \|\|	testEarly	EarlyEnd.EndOfEarlyDataAndFinishedInOneEarlyRecord*

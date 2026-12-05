@@ -1299,6 +1299,35 @@ TEST(Server12After, AnyOtherHandshakeMessageIsUnexpected) {
   }
 }
 
+TEST(Server12After, AnEmptyAlertIsUnexpectedAndOneOfTheWrongSizeMalformed) {
+  /* Under the client's keys: an empty alert record is unexpected_message, as
+   * an empty handshake record is (RFC 8446 section 5.4's rule, which serves
+   * TLS 1.2 too, where neither may be sent: RFC 5246 section 6.2.1); one of
+   * one or three bytes is decode_error. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  struct Case {
+    Bytes alert;
+    GTLS_Result result;
+    unsigned sent;
+  };
+  const Case cases[] = {
+      {Bytes{}, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+      {Bytes{1}, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
+      {Bytes{1, 0, 0}, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.alert.size());
+    Pair p(*cred);
+    p.ccfg.versions = GTLS_VERSION_TLS12;
+    p.scfg.versions = GTLS_VERSION_TLS12;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    EXPECT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_ALERT, k.alert)), k.result);
+    EXPECT_EQ(gtls_conn_alert(p.s.conn), k.sent);
+  }
+}
+
 TEST(Server12After, TheKeyUsageLimitClosesTheServersSide) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   Pair p(*cred);
