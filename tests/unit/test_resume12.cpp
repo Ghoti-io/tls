@@ -384,6 +384,27 @@ TEST(Resume12, TheAbbreviatedFlightMayComeAByteAtATimeOrAMessageARecord) {
   }
 }
 
+TEST(Resume12, TheAccessorsOfAResumedConnection) {
+  /* What conn.h says of a resumed 1.2 client: connected, 1.2, no retry, no
+   * server_name acknowledgement, and no certificate, since none was sent. */
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  ASSERT_EQ(t.resume(is.master), GTLS_OK);
+  EXPECT_EQ(gtls_conn_resumed(t.c.conn), 1);
+  EXPECT_EQ(gtls_conn_is_connected(t.c.conn), 1);
+  EXPECT_EQ(gtls_conn_version(t.c.conn), 0x0303u);
+  EXPECT_EQ(gtls_conn_retried(t.c.conn), 0);
+  int ack = -1;
+  ASSERT_EQ(gtls_conn_server_name_acknowledged(t.c.conn, &ack), GTLS_OK);
+  EXPECT_EQ(ack, 0);
+  const unsigned char * der = nullptr;
+  size_t n = 1;
+  ASSERT_EQ(gtls_conn_peer_certificate(t.c.conn, &der, &n), GTLS_OK);
+  EXPECT_EQ(n, 0u);
+}
+
 TEST(Resume12, ResumedTheClientsWriteKeyHasTheKeyUsageLimit) {
   /* The abbreviated handshake installs its keys on its own path; the limit
    * binds there as after a full handshake: the Finished, two records of

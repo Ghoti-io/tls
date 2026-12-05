@@ -247,9 +247,21 @@ for every condition that resumes or falls back and every refusal, and against
 OpenSSL in both roles for every suite, ALPN, a client or server with both
 versions, and the cases that must fall back to a full handshake.
 
+**Built (2026-12-05):** TLS 1.2 under the fuzzers and the controls. The seeds
+of the fuzzers that drive a handshake are real 1.2 conversations in both
+roles, full and abbreviated, and the seed corpus must reach every 1.2 state;
+a ninth fuzzer, `fuzz_record12`, checks 1.2 record protection against an
+independent reference and ChangeCipherSpec handling inside a connection.
+Every TLS 1.2 check the design names has a planted defect that a named test
+is seen to catch, and `documentation/design.md` tables them, with the known
+TLS 1.2 attacks and how each is refused.
+
 **Not built, in the order they are planned:** the `http`
 adapter; mutual authentication and revocation in the handshake; QUIC
-hardening and DTLS.
+hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
+`documentation/design.md`: CBC and RSA key transport suites, DHE,
+renegotiation, compression, heartbeat, versions below 1.2,
+`TLS_FALLBACK_SCSV` and a server-side session-id cache.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

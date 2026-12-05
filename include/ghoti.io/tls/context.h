@@ -158,7 +158,7 @@ typedef struct GTLS_ContextConfig {
   size_t alpn_count;              ///< Length of @p alpn. Default 0: none offered, or none selected.
   const GTLS_Suite * suites;      ///< The TLS 1.3 suites, in preference order (a server's order wins). Default: AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM. A context without TLS 1.3 refuses a list (::GTLS_ERR_INVALID) rather than ignoring it; TLS 1.2's are ::tls12_suites.
   size_t suite_count;             ///< Length of @p suites.
-  const GTLS_Group * groups;      ///< Groups, in preference order. Default: X25519, P-256, P-384.
+  const GTLS_Group * groups;      ///< Groups, in preference order. Default: X25519, P-256, P-384. Under TLS 1.2 the same list is `supported_groups` (a client) or the curves a server picks its ServerKeyExchange's from, and an ECDSA key's curve must be among the client's.
   size_t group_count;             ///< Length of @p groups.
   /**
    * Signature schemes to offer (a client) or to sign with, in preference
@@ -213,6 +213,9 @@ typedef struct GTLS_ContextConfig {
    * Non-zero to send a random 32-byte legacy_session_id and so look like
    * the handshake middleboxes were built around (RFC 8446 appendix D.4).
    * Zero, the default, sends an empty one, which is what QUIC requires.
+   * Under TLS 1.2 a hello that offers a ticket carries a random session id
+   * whatever this says (RFC 5077 section 3.4), and one that offers a
+   * session-id session carries that id.
    */
   int middlebox_compat;
   const GTLS_Limits * limits;     ///< NULL for the defaults. Copied.
@@ -247,8 +250,8 @@ typedef struct GTLS_ContextConfig {
   const GTLS_TicketKey * ticket_keys; ///< The keyring, copied. The newest key valid at the time seals; every unexpired one opens. NULL with a count of 0: no tickets.
   size_t ticket_key_count;        ///< Length of @p ticket_keys: at most ::GTLS_TICKET_KEYS_MAX, names distinct.
   unsigned ticket_count;          ///< NewSessionTicket messages sent after each TLS 1.3 handshake (the default of 1 is set by ::gtls_context_config_default; 0 disables them, in both versions). A TLS 1.2 handshake sends one, in the handshake, whatever the count above 0 (RFC 5077 section 3.3). At most ::GTLS_Limits::max_tickets and ::GTLS_TICKET_COUNT_MAX.
-  uint32_t ticket_lifetime;       ///< Seconds a ticket is good for, sent to the client. 0: ::GTLS_TICKET_LIFETIME_DEFAULT. At most ::GTLS_TICKET_LIFETIME_MAX.
-  uint32_t ticket_age_window;     ///< Seconds the age a client reports may differ from the server's own. 0: ::GTLS_TICKET_AGE_WINDOW_DEFAULT. At most ::GTLS_TICKET_AGE_WINDOW_MAX.
+  uint32_t ticket_lifetime;       ///< Seconds a ticket is good for, sent to the client (under TLS 1.2 as the NewSessionTicket's lifetime hint), and the age past which this server resumes none it sealed, in either version. 0: ::GTLS_TICKET_LIFETIME_DEFAULT. At most ::GTLS_TICKET_LIFETIME_MAX.
+  uint32_t ticket_age_window;     ///< Seconds the age a client reports may differ from the server's own. 0: ::GTLS_TICKET_AGE_WINDOW_DEFAULT. At most ::GTLS_TICKET_AGE_WINDOW_MAX. TLS 1.3 only: a TLS 1.2 client reports no age, and its ticket is judged by when it was sealed.
   /** @} */
   /**
    * @name Early data (0-RTT), RFC 8446 section 2.3
@@ -259,7 +262,10 @@ typedef struct GTLS_ContextConfig {
    * sets ::max_early_data to offer early data when the session it resumes
    * permits it, up to that many bytes; a client refuses ::anti_replay
    * (::GTLS_ERR_INVALID). Both are at most ::GTLS_Limits::max_early_data_bytes
-   * (::GTLS_ERR_LIMIT otherwise).
+   * (::GTLS_ERR_LIMIT otherwise). TLS 1.2 has no early data: a TLS 1.2 session
+   * permits none, a server that settles on 1.2 accepts none, and a client
+   * whose early data meets a TLS 1.2 ServerHello fails with
+   * ::GTLS_ERR_PROTOCOL (`protocol_version`).
    * @{ */
   uint32_t max_early_data;        ///< 0: none (the default).
   GTLS_AntiReplayFn anti_replay;  ///< A server's replay decision.

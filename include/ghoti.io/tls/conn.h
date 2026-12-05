@@ -66,12 +66,17 @@
  * ::GTLS_Limits::max_renegotiations, which also counts the ones ignored
  * during the handshake; a server answers a ClientHello after the handshake
  * the same way, under the same cap. Nothing renegotiates, and a server sends
- * no session ticket on a TLS 1.2 connection. TLS 1.2 gives
+ * no session ticket after a TLS 1.2 handshake: its one ticket, when the
+ * client asked for one, goes in the handshake (RFC 5077 section 3.3), and a
+ * resumption sends none. TLS 1.2 gives
  * alert levels a meaning: a warning whose type may be a warning
  * (`user_canceled`, `unrecognized_name`, the certificate complaints) is
  * ignored, up to ::GTLS_Limits::max_warning_alerts. An always-fatal type
  * sent as a warning, a warning `no_renegotiation` (this library never asks,
  * in either role), and every fatal alert end the connection.
+ *
+ * Where a function below behaves differently under TLS 1.2, its comment says
+ * so under "TLS 1.2".
  */
 
 #ifndef GHOTI_IO_GTLS_CONN_H
@@ -151,6 +156,11 @@ GTLS_API void gtls_conn_free(GTLS_Conn * conn);
  * server has nothing to send first: it arms the connection to accept a
  * ClientHello, and does no drawing.
  *
+ * TLS 1.2: the same call starts a connection driven through record.h, whose
+ * hello comes out of ::gtls_conn_stream_output as a record. A client with TLS 1.2
+ * alone draws no key here: its hello carries no key share, and its ephemeral
+ * key is drawn when the ServerKeyExchange names the curve.
+ *
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID if already started;
  *   ::GTLS_ERR_FAILED if the connection has already failed;
  *   ::GTLS_ERR_IO if the generator failed; ::GTLS_ERR_OOM. After a failure
@@ -176,6 +186,10 @@ GTLS_API GTLS_Result gtls_conn_start(GTLS_Conn * conn);
  *   ::gtls_conn_peer_certificate return ::GTLS_ERR_FAILED; the accessors that
  *   report the failure, and ::gtls_conn_pending_output and
  *   ::gtls_conn_consume_output, keep working.
+ *
+ * TLS 1.2: ::GTLS_ERR_INVALID, without failing the connection, for any
+ * connection whose context enables TLS 1.2, whichever version it would
+ * settle on; it is fed through ::gtls_conn_stream_feed.
  */
 GTLS_API GTLS_Result gtls_conn_feed(GTLS_Conn * conn, GTLS_Epoch epoch,
     const void * data, size_t len, int64_t unix_time);
@@ -186,6 +200,9 @@ GTLS_API GTLS_Result gtls_conn_feed(GTLS_Conn * conn, GTLS_Epoch epoch,
  * The pointer is valid until the next call that changes the connection.
  * @p len is 0 when there is nothing. Handshake bytes only: the caller frames
  * them as records or CRYPTO frames.
+ *
+ * TLS 1.2: ::GTLS_ERR_INVALID for a connection whose context enables TLS 1.2;
+ * its output is ::gtls_conn_stream_output's.
  *
  * @return ::GTLS_OK or ::GTLS_ERR_INVALID.
  */
@@ -198,6 +215,9 @@ GTLS_API GTLS_Result gtls_conn_pending_output(const GTLS_Conn * conn,
  * A short write is therefore never a protocol event: consume what was
  * written and ask again.
  *
+ * TLS 1.2: ::GTLS_ERR_INVALID for a connection whose context enables TLS 1.2
+ * (::gtls_conn_stream_consume instead).
+ *
  * @return ::GTLS_OK, or ::GTLS_ERR_INVALID when @p n exceeds what is pending.
  */
 GTLS_API GTLS_Result gtls_conn_consume_output(GTLS_Conn * conn,
@@ -205,6 +225,10 @@ GTLS_API GTLS_Result gtls_conn_consume_output(GTLS_Conn * conn,
 
 /**
  * @brief 1 when the handshake has completed and the application secrets exist.
+ *
+ * TLS 1.2: 1 once both Finished messages are done, the peer's verified and
+ * this end's queued; there are no application secrets, only the record keys,
+ * which the stream interface holds.
  */
 GTLS_API int gtls_conn_is_connected(const GTLS_Conn * conn);
 
@@ -244,6 +268,9 @@ GTLS_API unsigned gtls_conn_alert(const GTLS_Conn * conn);
  * nothing ends it by message, so it is wiped by the first ::gtls_conn_feed
  * after the call in which the handshake secrets were derived.
  *
+ * TLS 1.2 has no traffic secrets to hand out: ::GTLS_ERR_INVALID for any
+ * connection whose context enables it.
+ *
  * @param epoch ::GTLS_EPOCH_EARLY, ::GTLS_EPOCH_HANDSHAKE or ::GTLS_EPOCH_APPLICATION.
  * @param out Receives one digest of the suite's hash; at least
  *   ::GTLS_HASH_MAX bytes unless @p cap is exact.
@@ -282,7 +309,9 @@ GTLS_API GTLS_Group gtls_conn_group(const GTLS_Conn * conn);
  *
  * @param protocol Receives a pointer into the connection, valid until it is
  *   freed; NULL with @p len 0 when none was chosen or EncryptedExtensions has
- *   not arrived.
+ *   not arrived (TLS 1.2: the ServerHello, which carries the choice). On a
+ *   resumed TLS 1.2 connection it is the protocol this ServerHello chose,
+ *   which need not be the session's.
  * @param len Receives its length. Not NULL.
  * @return ::GTLS_OK, ::GTLS_ERR_INVALID, or ::GTLS_ERR_FAILED.
  */
@@ -292,7 +321,9 @@ GTLS_API GTLS_Result gtls_conn_alpn(const GTLS_Conn * conn,
 /**
  * @brief Whether the server acknowledged the server_name it was sent.
  *
- * @param out Receives 1 or 0 (0 until EncryptedExtensions has arrived).
+ * @param out Receives 1 or 0 (0 until EncryptedExtensions has arrived; under
+ *   TLS 1.2, the ServerHello, and always 0 on a resumed 1.2 connection, where
+ *   an acknowledgement is refused).
  * @return ::GTLS_OK, ::GTLS_ERR_INVALID, or ::GTLS_ERR_FAILED.
  */
 GTLS_API GTLS_Result gtls_conn_server_name_acknowledged(const GTLS_Conn * conn,
@@ -319,7 +350,12 @@ GTLS_API GTLS_Result gtls_conn_server_name(const GTLS_Conn * conn,
  */
 GTLS_API GTLS_Result gtls_conn_identity(const GTLS_Conn * conn, size_t * index);
 
-/** @brief 1 when a HelloRetryRequest was answered, or sent. */
+/**
+ * @brief 1 when a HelloRetryRequest was answered, or sent.
+ *
+ * TLS 1.2: always 0, since a HelloRetryRequest means TLS 1.3 and a second
+ * ClientHello never settles on 1.2.
+ */
 GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
 
 /**
@@ -328,8 +364,10 @@ GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
  * with a length of 0.
  *
  * Before that, though the chain may already have been accepted, it is NULL:
- * the certificate is trusted only after CertificateVerify and Finished. A
- * failed connection answers ::GTLS_ERR_FAILED.
+ * the certificate is trusted only after CertificateVerify and Finished (TLS
+ * 1.2: the ServerKeyExchange's signature and the server's Finished). A
+ * failed connection answers ::GTLS_ERR_FAILED. A resumed connection, of either
+ * version, had no Certificate, so its length is 0 there too.
  *
  * @param der Receives a pointer into the connection, valid until it is
  *   freed; NULL until the connection is connected.
@@ -395,6 +433,13 @@ GTLS_API int gtls_conn_resumed(const GTLS_Conn * conn);
  * ::GTLS_Limits::max_tickets; tickets with a lifetime of 0, which the server
  * asks to be discarded, are not kept. 0 for a server and for a failed
  * connection (which has wiped them).
+ *
+ * TLS 1.2: at most one, kept when the handshake completes: the session of a
+ * NewSessionTicket with a ticket in it, or, after a full handshake without
+ * one, a session of the server's session id when it gave one
+ * (::GTLS_SESSION12_ID_LIFETIME of life). An abbreviated handshake keeps a
+ * new session only from a renewal ticket; resumed by id, it keeps the
+ * session the caller already holds.
  */
 GTLS_API size_t gtls_conn_session_count(const GTLS_Conn * conn);
 

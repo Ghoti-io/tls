@@ -43,7 +43,8 @@
  *   --ca FILE        a DER trust anchor                         (client)
  *   --server-name N  the name to send and verify, default HOST  (client)
  *   --alpn NAME      a protocol to offer (client) or accept (server)
- *   --suites LIST    comma-separated: aes128, aes256, chacha
+ *   --suites LIST    the TLS 1.3 suites, comma-separated: aes128, aes256,
+ *                    chacha (refused with TLS 1.2 alone)
  *   --groups LIST    comma-separated: x25519, p256, p384
  *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519,
  *                    pkcs256, pkcs384, pkcs512 (handshake signatures with
