@@ -332,7 +332,7 @@ void record_clients() {
   {
     Sim12Options o = ed;
     o.finished_len = 13;
-    client_vs_sim("finished-13", "The server's Finished one byte long.", o);
+    client_vs_sim("finished-13", "The server's Finished one byte too long.", o);
   }
   {
     Sim12Options o = ed;
@@ -625,7 +625,7 @@ void record_servers() {
     server_vs_sim("bad-finished", "The client's Finished with a byte flipped.", 0, hello12({0xC02B}), co);
     co.flip_finished = false;
     co.finished_len = 13;
-    server_vs_sim("finished-13", "The client's Finished one byte long.", 0, hello12({0xC02B}), co);
+    server_vs_sim("finished-13", "The client's Finished one byte too long.", 0, hello12({0xC02B}), co);
   }
   {
     Sim12ClientOptions co;

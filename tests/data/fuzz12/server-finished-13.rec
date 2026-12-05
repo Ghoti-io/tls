@@ -1,4 +1,4 @@
-# The client's Finished one byte long.
+# The client's Finished one byte too long.
 # Written by testFuzzseeds12 (GTLS_FUZZ12_RECORD=1); tools/make-fuzz-seeds.py makes the seeds.
 role server
 options 04
