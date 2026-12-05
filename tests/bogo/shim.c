@@ -105,6 +105,8 @@
 #define MAX_ITEMS 256
 #define MAX_CONNS 8
 #define IO_TIMEOUT_MS 30000
+/* After a failure, how long the peer may stay quiet before the shim closes. */
+#define LINGER_QUIET_MS 1000
 #define SHIM_INITIAL_WRITE "hello"
 #define EARLY_DATA_MAX 16384u
 
@@ -1720,6 +1722,30 @@ static int peer_cert_matches(const GTLS_Conn * conn, const char * path) {
   return same;
 }
 
+/**
+ * Close after a failure without a reset. The alert the library queued is
+ * sent, the write side is shut, and what the peer still sends is read and
+ * dropped until it closes or goes quiet: closing a socket with unread bytes
+ * in it sends a reset, which can reach the peer while it is still writing
+ * and before it has read the alert, so that it reports the reset and not
+ * the alert.
+ */
+static void close_after_failure(Io * io) {
+  unsigned char sink[4096];
+  struct pollfd p;
+
+  (void)io_flush(io);
+  (void)shutdown(io->fd, SHUT_WR);
+  p.fd = io->fd;
+  p.events = POLLIN;
+  for (;;) {
+    p.revents = 0;
+    if (poll(&p, 1, LINGER_QUIET_MS) <= 0 || recv(io->fd, sink, sizeof sink, 0) <= 0) {
+      return;
+    }
+  }
+}
+
 /** The checks a test asks for once the handshake is done. Returns 0, or 1 having said why. */
 static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int n, int early_offered,
     int session_offered) {
@@ -2174,6 +2200,9 @@ done:
         status = 1;
       }
     }
+  }
+  if (io.fd >= 0 && status != 0 && io.conn != NULL) {
+    close_after_failure(&io);
   }
   gtls_conn_free(io.conn);
   if (io.fd >= 0) {
