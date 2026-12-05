@@ -284,6 +284,7 @@ static GTLS_Result read_offer12(GTLS_Conn * c, Offer * o) {
   if (!o->t12.ems) {
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
   }
+  c->ems12 = 1; /* the ServerHello always echoes it */
   if (!o->t12.renegotiation && !o->t12.renegotiation_scsv) {
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
   }

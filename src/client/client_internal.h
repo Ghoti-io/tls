@@ -291,6 +291,7 @@ struct GTLS_Conn {
   GTLS_Group share_group;     /* the group of the share last sent */
   GTLS_Group hrr_group;
   int retried;
+  int ems12;                  /* TLS 1.2: both hellos carried extended_master_secret (RFC 7627) */
 
   GTLS_Buf in;                /* the message being assembled, header included */
   GTLS_Buf out[GTLS_EPOCH_COUNT];

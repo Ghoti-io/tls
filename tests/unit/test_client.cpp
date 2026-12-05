@@ -717,6 +717,7 @@ TEST(Conn, NullConnectionIsSafeToAskAbout) {
   int ack = 0;
   EXPECT_EQ(gtls_conn_server_name_acknowledged(nullptr, &ack), GTLS_ERR_INVALID);
   EXPECT_FALSE(gtls_conn_retried(nullptr));
+  EXPECT_FALSE(gtls_conn_extended_master_secret(nullptr));
   size_t n;
   const unsigned char * p;
   EXPECT_EQ(gtls_conn_alpn(nullptr, &p, &n), GTLS_ERR_INVALID);

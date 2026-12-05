@@ -1037,6 +1037,7 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   if (sh->ems_len != 0) {
     return gtls_conn_fail(c, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
   }
+  c->ems12 = 1; /* the client always offers it */
   /* RFC 5746 section 3.4: missing is a server that may renegotiate
    * insecurely; anything but an empty renegotiated_connection is a
    * handshake failure. */
@@ -2506,6 +2507,11 @@ GTLS_Result gtls_conn_server_name_acknowledged(const GTLS_Conn * c, int * out) {
 
 int gtls_conn_retried(const GTLS_Conn * c) {
   return c != NULL && c->retried;
+}
+
+int gtls_conn_extended_master_secret(const GTLS_Conn * c) {
+  return gtls_conn_is_connected(c) &&
+      (c->version == 0x0304u || (c->version == 0x0303u && c->ems12));
 }
 
 GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,

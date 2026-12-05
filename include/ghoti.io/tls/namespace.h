@@ -123,6 +123,7 @@
 #define gtls_conn_early_resend GHOTIIO_TLS(gtls_conn_early_resend)
 #define gtls_conn_early_status GHOTIIO_TLS(gtls_conn_early_status)
 #define gtls_conn_expected_epoch GHOTIIO_TLS(gtls_conn_expected_epoch)
+#define gtls_conn_extended_master_secret GHOTIIO_TLS(gtls_conn_extended_master_secret)
 #define gtls_conn_fail GHOTIIO_TLS(gtls_conn_fail)
 #define gtls_conn_fail_parse GHOTIIO_TLS(gtls_conn_fail_parse)
 #define gtls_conn_failure GHOTIIO_TLS(gtls_conn_failure)

@@ -229,6 +229,25 @@ TEST(Server12Flight, ThisLibrarysClientAcceptsTheFlight) {
   }
 }
 
+/* RFC 7627: a TLS 1.2 connection reports the extended master secret once it
+ * is connected, at both ends, as a TLS 1.3 one does; neither end does before. */
+TEST(Server12Version, BothEndsReportTheirExtendedMasterSecretOnceConnected) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  for (unsigned v : {static_cast<unsigned>(GTLS_VERSION_TLS12), static_cast<unsigned>(GTLS_VERSION_TLS13)}) {
+    SCOPED_TRACE(v);
+    Pair p(*cred);
+    p.ccfg.versions = v;
+    p.scfg.versions = v;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    EXPECT_FALSE(gtls_conn_extended_master_secret(p.c.conn));
+    EXPECT_FALSE(gtls_conn_extended_master_secret(p.s.conn));
+    p.run();
+    ASSERT_TRUE(p.connected());
+    EXPECT_TRUE(gtls_conn_extended_master_secret(p.c.conn));
+    EXPECT_TRUE(gtls_conn_extended_master_secret(p.s.conn));
+  }
+}
+
 TEST(Server12Version, Tls13IsStillPreferredWhenBothEndsCanDoIt) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   {

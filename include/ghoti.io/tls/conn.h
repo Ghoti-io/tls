@@ -359,6 +359,19 @@ GTLS_API GTLS_Result gtls_conn_identity(const GTLS_Conn * conn, size_t * index);
 GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
 
 /**
+ * @brief 1 when the connection's keys are bound to the handshake that made
+ * them: a TLS 1.3 connection (RFC 8446 section 7.1 derives every secret from
+ * the transcript), or a TLS 1.2 one whose master secret is the extended
+ * master secret of RFC 7627.
+ *
+ * Here a TLS 1.2 handshake completes only with the extended master secret,
+ * full or resumed (a hello without the extension is refused, and a session
+ * resumes only if it had one), so this is 1 for every connected connection.
+ * It is 0 before the handshake has completed and after a failure.
+ */
+GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
+
+/**
  * @brief The server's end-entity certificate, once the handshake has completed.
  * A server has none to show: it never asks for the client's, so this is NULL
  * with a length of 0.
