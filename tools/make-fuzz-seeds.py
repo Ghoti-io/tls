@@ -357,6 +357,10 @@ def main():
     srv["whole-act-eof"] = bytes([0xa0]) + c_ch + c_fin + c_app
     srv["whole-small-limits"] = bytes([0x40]) + c_ch + c_fin + c_app
     srv["whole-bytewise"] = bytes([0x02]) + c_ch + c_fin + c_app + c_alert
+    # A feed byte (0xF8-0xFF, which no record starts with) behind the options:
+    # its low three bits pick the client harness's feed sizes.
+    srv["whole-in-twos"] = bytes([0x00, 0xFA]) + c_ch + c_fin + c_app + c_alert
+    srv["whole-in-threes"] = bytes([0x00, 0xFB]) + c_ch + c_fin + c_app + c_alert
     srv["truncated-hello"] = bytes([0x80]) + c_ch[:len(c_ch) // 2]
     srv["eof-before-anything"] = bytes([0x80])
     srv["retry-from-simple-hello"] = bytes([0x10]) + c_ch
@@ -925,8 +929,9 @@ def main():
     se["serialise-sha384"] = bytes([0x77]) + bytes(range(1, 30))
 
     # TLS 1.2: the recorded conversations. server_one reads bit 2 as a TLS 1.2
-    # server (bit 1 a byte at a time, bit 5 act, bit 6 small limits, bit 7 the
-    # end of the stream); client_one bit 5 as a TLS 1.2 client (bit 0 offering
+    # server (bit 1 a byte at a time, or a feed byte 0xF8-0xFF after the
+    # options; bit 5 act, bit 6 small limits, bit 7 the end of the stream);
+    # client_one bit 5 as a TLS 1.2 client (bit 0 offering
     # 1.3 too, bits 1-3 the feed size, bit 4 small limits, bit 6 a session,
     # bit 7 by id); client_stream_one bit 4 (bit 0 offering 1.3 too, bits 1-3
     # the feed size, bit 5 act, bit 6 small limits, bit 7 the end).
@@ -946,6 +951,7 @@ def main():
                 sv["tls12-" + stem + "-small-limits"] = bytes([opt | 0x40]) + whole
                 sv["tls12-" + stem + "-truncated"] = bytes([opt | 0x80]) + whole[:len(whole) // 2]
                 sv["tls12-" + stem + "-server-enables-13"] = bytes([opt | 0x01]) + whole
+                sv["tls12-" + stem + "-in-fives"] = bytes([opt, 0xFC]) + whole
         else:
             dual = int(rec["dual"])
             session = int(rec["session"])

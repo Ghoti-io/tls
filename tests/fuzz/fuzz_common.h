@@ -1122,11 +1122,33 @@ inline void finish12(GTLS_Conn * conn, bool act, bool eof) {
   (void)gtls_conn_suite(conn);
 }
 
+/** The feed sizes of the client harnesses, and of the server ones behind a feed byte (server_feed). */
+static const size_t kFeedSizes[8] = {0, 1, 2, 3, 5, 16, 100, 0};
+
+/**
+ * How a server harness feeds its stream: in steps of the size returned
+ * (0: at once), from @p data + *@p skip. Bit 1 of the options byte is whole
+ * or a byte at a time; but when the byte after the options is 0xF8 to 0xFF,
+ * that byte is a feed byte instead, its low three bits picking from
+ * kFeedSizes, and the stream starts behind it. No stream of records starts
+ * with such a byte (a content type is 20 to 24), so this takes nothing from
+ * what bit 1 and the stream already mean.
+ */
+inline size_t server_feed(const uint8_t * data, size_t size, size_t * skip) {
+  if (size >= 2 && data[1] >= 0xF8u) {
+    *skip = 2;
+    return kFeedSizes[data[1] & 7u];
+  }
+  *skip = size >= 1 ? 1 : 0;
+  return (data[0] & 0x02u) != 0 ? 1u : 0u;
+}
+
 /**
  * The TLS 1.2 server, fed a stream of records: server_one with bit 2 set,
- * the other bits as Server12End says, and bits 1 (feed a byte at a time), 5
- * (act on a completed handshake: write, a key update it must refuse, close)
- * and 7 (the end of the stream) as server_one reads them.
+ * the other bits as Server12End says, and bits 1 (feed a byte at a time, or
+ * the feed byte server_feed reads), 5 (act on a completed handshake: write,
+ * a key update it must refuse, close) and 7 (the end of the stream) as
+ * server_one reads them.
  */
 inline int server12_one(const uint8_t * data, size_t size) {
   const unsigned opt = data[0];
@@ -1135,7 +1157,9 @@ inline int server12_one(const uint8_t * data, size_t size) {
   unsigned run_states = 0;
   GTLS_State last_live = gtls_conn_state(s.conn);
   Bytes first_out;
-  feed12(s.conn, data + 1, size - 1, (opt & 0x02u) != 0 ? 1u : 0u, &run_states, &last_live, &first_out);
+  size_t skip = 1;
+  const size_t chunk = server_feed(data, size, &skip);
+  feed12(s.conn, data + skip, size - skip, chunk, &run_states, &last_live, &first_out);
   GTLS_Conn * c = s.conn;
   if (c->version == 0x0303u) {
     facts12() |= FACT_S12_OFFER;
@@ -1155,13 +1179,13 @@ inline int server12_one(const uint8_t * data, size_t size) {
   /* Refused by the ClientKeyExchange handler: a parse or a point it refuses
    * (decode_error, illegal_parameter), not another message in that state
    * (unexpected_message), with a ClientKeyExchange in the input. The state is
-   * noted between feed calls only, so a run fed whole (bit 1 clear) goes
-   * from the hello to the refusal in one call and never counts here: only a
-   * seed fed a byte at a time reaches this fact. */
+   * noted between feed calls only, so a run fed whole goes from the hello
+   * to the refusal in one call and never counts here: only a seed fed in
+   * steps reaches this fact. */
   const unsigned cke_alert = gtls_conn_alert(c);
   if (gtls_conn_is_failed(c) && last_live == GTLS_STATE_S_WAIT_CKE &&
       (cke_alert == GTLS_ALERT_DECODE_ERROR || cke_alert == GTLS_ALERT_ILLEGAL_PARAMETER) &&
-      has_message12(data + 1, size - 1, GTLS_HS_CLIENT_KEY_EXCHANGE)) {
+      has_message12(data + skip, size - skip, GTLS_HS_CLIENT_KEY_EXCHANGE)) {
     facts12() |= FACT_S12_CKE_REFUSED;
   }
   finish12(c, (opt & 0x20u) != 0, (opt & 0x80u) != 0);
@@ -1695,8 +1719,9 @@ inline int record12_one(const uint8_t * data, size_t size) {
 
 /**
  * The server, fed a stream of records. Input: an options byte, then the raw
- * bytes of the stream. Options: bit 0 picks the HelloRetryRequest trace's
- * ClientHellos and keys, bit 1 the feed size (whole, or a byte at a time),
+ * bytes of the stream (or a feed byte and then the stream: server_feed).
+ * Options: bit 0 picks the HelloRetryRequest trace's ClientHellos and keys,
+ * bit 1 the feed size (whole, or a byte at a time, unless a feed byte says),
  * bit 2 a TLS 1.2 server (see server12_one, where the other bits are read as
  * it says), bit 3 a server with two suites whose connection cannot issue a
  * ticket, bit 4 a server that wants only P-256 (so the RFC's X25519 share is
@@ -1718,8 +1743,8 @@ inline int server_one(const uint8_t * data, size_t size) {
   if (!tr.ok || tr.cert_der.empty()) {
     die("the RFC 8448 vectors could not be read");
   }
-  static const size_t chunks[2] = {0, 1};
-  const size_t chunk = chunks[(opt >> 1) & 1u];
+  size_t skip = 1;
+  const size_t chunk = server_feed(data, size, &skip);
   /* Bit 3: a server that offers two of the three suites (no AES-256) and whose
    * connection will not carry a ticket as large as the smallest it seals, so a
    * ticket for the missing suite meets the context's list and a handshake that
@@ -1817,8 +1842,8 @@ inline int server_one(const uint8_t * data, size_t size) {
   }
   note(conn);
 
-  const uint8_t * in = data + 1;
-  const size_t in_len = size - 1;
+  const uint8_t * in = data + skip;
+  const size_t in_len = size - skip;
   size_t at = 0;
   unsigned char rd[256];
   while (at < in_len && !gtls_conn_is_failed(conn)) {

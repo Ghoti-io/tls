@@ -224,6 +224,35 @@ TEST(FuzzSeeds, TheRefusedClientKeyExchangeFactIsItsHandlersRefusal) {
       << "a feed of one call is not seen in the state; the fact is the bytewise seeds'";
 }
 
+/* A server harness's feed byte, after the options, picks the client
+ * harness's feed sizes; a stream byte there leaves bit 1 to say. */
+TEST(FuzzSeeds, AServerFeedByteGivesTheClientsFeedSizes) {
+  size_t skip = 0;
+  for (unsigned b = 0xF8; b <= 0xFF; b++) {
+    const uint8_t in[3] = {0x00, static_cast<uint8_t>(b), GTLS_CT_HANDSHAKE};
+    EXPECT_EQ(gtlsfuzz::server_feed(in, sizeof in, &skip), gtlsfuzz::kFeedSizes[b & 7u]) << b;
+    EXPECT_EQ(skip, 2u);
+  }
+  const uint8_t whole[2] = {0x00, GTLS_CT_HANDSHAKE};
+  const uint8_t bytewise[2] = {0x02, GTLS_CT_HANDSHAKE};
+  EXPECT_EQ(gtlsfuzz::server_feed(whole, sizeof whole, &skip), 0u);
+  EXPECT_EQ(skip, 1u);
+  EXPECT_EQ(gtlsfuzz::server_feed(bytewise, sizeof bytewise, &skip), 1u);
+  EXPECT_EQ(skip, 1u);
+  /* Fed whole, the server goes from the hello to connected in one call; fed
+   * three bytes at a time, it is seen waiting for the client's Finished. */
+  const std::string dir = gtlstest::data_dir() + "/../fuzz/corpus/server/";
+  for (const char * name : {"seed-whole", "seed-whole-in-threes"}) {
+    const gtlsfuzz::Bytes b = read(dir + name);
+    ASSERT_GT(b.size(), 2u) << name;
+    gtlsfuzz::visited() = 0;
+    gtlsfuzz::server_one(b.data(), b.size());
+    EXPECT_EQ((gtlsfuzz::visited() & (1u << GTLS_STATE_S_WAIT_FIN)) != 0, std::string(name) != "seed-whole")
+        << name;
+    EXPECT_NE(gtlsfuzz::visited() & (1u << GTLS_STATE_CONNECTED), 0u) << name;
+  }
+}
+
 TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
   const unsigned client_states = (1u << GTLS_STATE_NEW) | (1u << GTLS_STATE_WAIT_SH) |
       (1u << GTLS_STATE_WAIT_SH2) | (1u << GTLS_STATE_WAIT_EE) | (1u << GTLS_STATE_WAIT_CERT) |
