@@ -435,7 +435,9 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
  * a pre_shared_key brought up to date (the binders and ages change with the
  * transcript). Anything else is illegal_parameter, a change in the order of
  * the extensions included ("the same ClientHello without modification"),
- * and so is early_data in the second hello (section 4.2.10).
+ * and so is early_data in the second hello (section 4.2.10): the walk below
+ * passes over the first hello's early_data and only the second's padding, so
+ * an early_data there has nothing to match.
  */
 static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o) {
   GTLS_ClientHello first;
@@ -444,9 +446,6 @@ static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o) {
   size_t j;
   int psk_kept;
 
-  if (o->early_data) {
-    return gtls_conn_illegal(c);
-  }
   if (gtls_msg_parse_client_hello(c->hello.data + 4, c->hello.len - 4u, &l,
           &first) != GTLS_OK) {
     return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);

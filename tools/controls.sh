@@ -143,7 +143,7 @@ early-skip-ends-on-open	src/client/stream.c	c->early_skip = 0; /* a record that 
 early-skip-cap	src/client/stream.c	if (cost > budget - c->early_skipped) {	if (0) {	testPsk
 early-skip-after-retry	src/client/stream.c	if (c->early_skip \&\& epoch == GTLS_EPOCH_INITIAL \&\& type == GTLS_CT_APPLICATION_DATA) {	if (0) {	testPsk
 early-skip-header	src/client/stream.c	!(c->early_skip \&\& type == GTLS_CT_APPLICATION_DATA)	1	testPsk
-retry-early-data	src/server/server.c	if (o->early_data) {\n    return gtls_conn_illegal(c);	if (0) {\n    return gtls_conn_illegal(c);	testPsk
+retry-early-data	src/server/server.c	while (j < o->ch.ext_count \&\& o->ch.exts[j].type == GTLS_EXT_PADDING) {	while (j < o->ch.ext_count \&\& (o->ch.exts[j].type == GTLS_EXT_PADDING \|\| o->ch.exts[j].type == GTLS_EXT_EARLY_DATA)) {	testPsk
 retry-ends-skip	src/server/server.c	    c->early_skip = 0;\n  } else {	    (void)0;\n  } else {	testPsk
 retry-may-drop-early-data	src/server/server.c	first.exts[i].type == GTLS_EXT_EARLY_DATA \|\|	0 \|\|	testPsk
 retry-may-drop-psk	src/server/server.c	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept)	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept \&\& 0)	testPsk
