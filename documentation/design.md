@@ -512,7 +512,9 @@ header as additional data, and the outer type says application data
   header with `record_overflow` before the body is read; and under TLS 1.3 the
   content, its type and its padding at most 2^14 + 1 together (RFC 8446
   section 5.4), so padding does not stretch a record, refused with
-  `record_overflow` once the record has authenticated. A handshake message
+  `record_overflow` once the record has authenticated, before its bytes
+  are looked at (one too long is `record_overflow` even when it is all
+  zeros and so has no content type). A handshake message
   may be split across records, but nothing else may come between its pieces
   (no dummy change_cipher_spec, no alert, no application data: `unexpected_message`)
   and it may not span a key change; a KeyUpdate must be the last message of

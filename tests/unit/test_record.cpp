@@ -467,6 +467,27 @@ TEST(Records, AnOpenThatFailsLeavesNothingOfTheDecryptedRecordInTheCallersBuffer
   EXPECT_TRUE(all_equal(buf, 0, 30, 0));
   EXPECT_TRUE(all_equal(buf, 30, buf.size(), kSentinel));
 
+  /* Authentic and past the 2^14 + 1 bytes of a TLSInnerPlaintext: the
+   * content, which is not zero, is wiped as well. */
+  {
+    GTLS_RecordKeys y;
+    ASSERT_EQ(gtls_record_keys_from_raw(&y, GTLS_SUITE_AES_128_GCM_SHA256, key.data(), iv.data(), 0), GTLS_OK);
+    const size_t inner_len = 16384 + 2;
+    Bytes in(inner_len, 0x61);
+    in.back() = GTLS_CT_APPLICATION_DATA;
+    size_t clen = inner_len + 16;
+    Bytes hdr = {0x17, 3, 3, static_cast<unsigned char>(clen >> 8), static_cast<unsigned char>(clen)};
+    Bytes sealed(clen);
+    ASSERT_EQ(gsec_aes_gcm_encrypt(key.data(), 16, iv.data(), 12, hdr.data(), 5, in.data(), inner_len,
+                  sealed.data(), sealed.data() + inner_len, 16),
+        GSEC_OK);
+    Bytes whole = hdr;
+    whole.insert(whole.end(), sealed.begin(), sealed.end());
+    EXPECT_EQ(open_into_sentinel(&y, whole, 1u << 20, &buf, &n, &type), GTLS_ERR_LIMIT);
+    EXPECT_TRUE(all_equal(buf, 0, inner_len, 0)) << "past the inner-plaintext cap";
+    EXPECT_TRUE(all_equal(buf, inner_len, buf.size(), kSentinel));
+  }
+
   /* Refused before any decryption: nothing was written, so nothing to wipe. */
   Bytes big(GTLS_RECORD_CIPHER_MAX + 1, 0);
   buf.assign(GTLS_RECORD_CIPHER_MAX, kSentinel);
@@ -534,6 +555,25 @@ TEST(Records, TheCapsOnSizeAreTheRfcs) {
     GTLS_Result want = inner_len == 16384 + 1 ? GTLS_OK : GTLS_ERR_LIMIT;
     EXPECT_EQ(gtls_record_open(&z, hdr.data(), sealed.data(), clen, 16384, got.data(), &n, &type), want)
         << inner_len;
+  }
+  /* The same size all zeros: past the size cap and also without a content
+   * type. The size is checked first, so it is record_overflow (GTLS_ERR_LIMIT)
+   * whatever the bytes are, not unexpected_message for the missing type; at
+   * 2^14 + 1 bytes the missing type is what is left to refuse. */
+  for (size_t inner_len : {size_t(16384 + 1), size_t(16384 + 2)}) {
+    GTLS_RecordKeys z;
+    ASSERT_EQ(gtls_record_keys_from_raw(&z, GTLS_SUITE_AES_128_GCM_SHA256, key.data(), iv.data(), 0), GTLS_OK);
+    Bytes inner(inner_len, 0);
+    size_t clen = inner_len + 16;
+    Bytes hdr = {0x17, 3, 3, static_cast<unsigned char>(clen >> 8), static_cast<unsigned char>(clen)};
+    Bytes sealed(clen);
+    ASSERT_EQ(gsec_aes_gcm_encrypt(key.data(), 16, iv.data(), 12, hdr.data(), 5, inner.data(), inner_len,
+                  sealed.data(), sealed.data() + inner_len, 16),
+        GSEC_OK);
+    Bytes got(GTLS_RECORD_CIPHER_MAX);
+    GTLS_Result want = inner_len == 16384 + 1 ? GTLS_ERR_PROTOCOL : GTLS_ERR_LIMIT;
+    EXPECT_EQ(gtls_record_open(&z, hdr.data(), sealed.data(), clen, 1u << 20, got.data(), &n, &type), want)
+        << "all zeros, " << inner_len;
   }
 }
 

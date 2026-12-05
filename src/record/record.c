@@ -323,6 +323,15 @@ GTLS_Result gtls_record_open(GTLS_RecordKeys * k, const unsigned char * header,
     (void)gsec_wipe(pt, body);
     return result;
   }
+  /* The whole TLSInnerPlaintext, padding included, is at most 2^14 + 1
+   * bytes (RFC 8446 section 5.4); a peer that pads past it is refused as a
+   * record past its size, as one with too much content is. The size is
+   * judged before the bytes, so a record too long is record_overflow
+   * whatever it holds, a missing content type included. */
+  if (body > GTLS_RECORD_PLAIN_MAX + 1u) {
+    (void)gsec_wipe(pt, body);
+    return GTLS_ERR_LIMIT;
+  }
   /* The record is authentic from here, so scanning it for the content type
    * reveals nothing an attacker chose: the last nonzero byte is the type
    * and the zeros after it are the padding (section 5.4). */
@@ -333,10 +342,7 @@ GTLS_Result gtls_record_open(GTLS_RecordKeys * k, const unsigned char * header,
     return GTLS_ERR_PROTOCOL;
   }
   pad = body - i;
-  /* The whole TLSInnerPlaintext, padding included, is at most 2^14 + 1
-   * bytes (RFC 8446 section 5.4); a peer that pads past it is refused as a
-   * record past its size, as one with too much content is. */
-  if (pad > max_padding || body > GTLS_RECORD_PLAIN_MAX + 1u) {
+  if (pad > max_padding) {
     (void)gsec_wipe(pt, body);
     return GTLS_ERR_LIMIT;
   }

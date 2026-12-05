@@ -79,7 +79,8 @@ record-nonce	src/record/record.c	nonce[GTLS_IV_LEN - 1u - i] ^= (unsigned char)(
 record-nonce-byte-order	src/record/record.c	(unsigned char)(k->seq >> (8u * i));	(unsigned char)(k->seq >> (8u * (7u - i)));	testRecord
 traffic-update-label	src/record/record.c	"traffic upd"	"traffic upx"	testRecord
 record-padding-strip	src/record/record.c	for (i = body; i > 0 \&\& pt[i - 1u] == 0; i--) {	for (i = body; i > 0 \&\& 0; i--) {	testRecord
-record-padding-cap	src/record/record.c	if (pad > max_padding \|\| body > GTLS_RECORD_PLAIN_MAX + 1u) {	if ((pad > max_padding \|\| body > GTLS_RECORD_PLAIN_MAX + 1u) \&\& 0) {	testRecord
+record-padding-cap	src/record/record.c	if (pad > max_padding) {	if (pad > max_padding \&\& 0) {	testRecord
+record-inner-cap	src/record/record.c	if (body > GTLS_RECORD_PLAIN_MAX + 1u) {	if (0) {	testRecord
 record-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return GTLS_ERR_LIMIT;\n  }\n  if (out->err != GTLS_OK) {	if (0) {\n    return GTLS_ERR_LIMIT;\n  }\n  if (out->err != GTLS_OK) {	testRecord
 record-type-zero	src/record/record.c	(void)gsec_wipe(pt, body);\n    return GTLS_ERR_PROTOCOL;	(void)gsec_wipe(pt, body);\n    return GTLS_ERR_MISMATCH;	testRecord
 record-authentication	src/record/record.c	if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, body);\n    return result;\n  }	if (0) {\n    (void)gsec_wipe(pt, body);\n    return result;\n  }	testRecord
@@ -439,7 +440,8 @@ server-sigs-list	src/server/server.c	  result = gtls_msg_parse_ch_u16_list(e, o-
 server-sni-parse	src/server/server.c	    result = gtls_msg_parse_ch_server_name(e, \&o->host);\n    if (result != GTLS_OK) {\n      return gtls_conn_fail_parse(c, result);\n    }	    result = gtls_msg_parse_ch_server_name(e, \&o->host);	testServer	ServerHello.EveryRefusal*
 write-output-cap	src/client/stream.c	  while (len > 0 \&\& c->wire.len < c->limits.max_output_bytes) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	  while (len > 0) {\n    size_t n = len < GTLS_RECORD_PLAIN_MAX ? len : GTLS_RECORD_PLAIN_MAX;\n\n    if (c->version == 0x0303u	testArgs	ConnectionArguments.*
 wipe-open-success-tail	src/record/record.c	  (void)gsec_wipe(pt + i - 1u, body - (i - 1u));\n  k->seq++;	  k->seq++;	testRecord	Records.AnOpenLeaves*
-wipe-open-padding-cap	src/record/record.c	    (void)gsec_wipe(pt, body);\n    return GTLS_ERR_LIMIT;	    return GTLS_ERR_LIMIT;	testRecord	Records.AnOpenThatFails*
+wipe-open-padding-cap	src/record/record.c	if (pad > max_padding) {\n    (void)gsec_wipe(pt, body);\n    return GTLS_ERR_LIMIT;	if (pad > max_padding) {\n    return GTLS_ERR_LIMIT;	testRecord	Records.AnOpenThatFails*
+wipe-open-inner-cap	src/record/record.c	if (body > GTLS_RECORD_PLAIN_MAX + 1u) {\n    (void)gsec_wipe(pt, body);\n    return GTLS_ERR_LIMIT;	if (body > GTLS_RECORD_PLAIN_MAX + 1u) {\n    return GTLS_ERR_LIMIT;	testRecord	Records.AnOpenThatFails*
 tls12-key-block-seed-order	src/schedule/schedule12.c	memcpy(seed, server_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, client_random,	memcpy(seed, client_random, GTLS_TLS12_RANDOM_LEN);\n  memcpy(seed + GTLS_TLS12_RANDOM_LEN, server_random,	testSchedule12	Schedule12Nist.*:Traces/Schedule12Trace.Keys*
 tls12-ems-label	src/schedule/schedule12.c	"extended master secret"	"extended master secreT"	testSchedule12	Schedule12Nist.Acvp*
 tls12-finished-label	src/schedule/schedule12.c	"client finished"	"server finished"	testSchedule12	Traces/Schedule12Trace.Keys*
