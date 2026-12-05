@@ -637,15 +637,30 @@ TEST(Schedule12Args, FinishedRefusesAndWipes) {
 /* The temporaries of the PRF, the key block and the Finished check are in the
  * caller's GTLS_Prf12Scratch, so a test can see each of them wiped: the
  * keyed HMAC state, A(i), the output block, the key block before its split
- * and the expected verify_data. Each call is made into a zeroed area, which
- * each function writes (every case below reaches the member) and must leave
- * zero again, whether it succeeded or refused. A connection passes its own
- * (GTLS_Scratch::prf12), which every loopback test asks after every call. */
+ * and the expected verify_data. Each call that succeeds is made into a
+ * zeroed area, which it writes (every case below reaches the member) and
+ * must leave zero again. Every refusal happens on the arguments, before any
+ * work: no refusal is possible once a temporary holds a secret (an HMAC over
+ * a live context does not fail), so a refused call is made into an area
+ * filled with a pattern and must leave it exactly as it was, which fails if
+ * a refusal ever moves after the work starts without a wipe. A connection
+ * passes its own (GTLS_Scratch::prf12), which every loopback test asks after
+ * every call. */
 namespace schedule12test {
 
 struct Area {
   GTLS_Prf12Scratch w;
   Area() { std::memset(&w, 0, sizeof w); }
+  explicit Area(unsigned char fill) { std::memset(&w, fill, sizeof w); }
+  /* Every byte still the fill: the call wrote nothing. */
+  void expect_untouched(unsigned char fill, const char * what) const {
+    const unsigned char * p = reinterpret_cast<const unsigned char *>(&w);
+    size_t changed = 0;
+    for (size_t i = 0; i < sizeof w; i++) {
+      changed += p[i] != fill;
+    }
+    EXPECT_EQ(changed, 0u) << what << ": a refusal wrote into the work area";
+  }
   /* The members, one by one, so a failure names the one left behind. */
   void expect_zero(const char * what) const {
     EXPECT_TRUE(all_zero(&w.hmac, sizeof w.hmac)) << what << ": the HMAC state";
@@ -676,11 +691,11 @@ TEST(Schedule12Wipe, ThePrfLeavesItsHmacStateAndBlocksZero) {
       EXPECT_FALSE(all_zero(out.data(), out.size()));
     }
   }
-  Area refused;
+  Area refused(0xa5);
   unsigned char out[16];
   EXPECT_EQ(gtls_tls12_prf_in(GTLS_HASH_NONE, secret.data(), secret.size(), "x", 1, nullptr, 0, out,
                 sizeof out, &refused.w), GTLS_ERR_INVALID);
-  refused.expect_zero("a refused PRF");
+  refused.expect_untouched(0xa5, "a refused PRF");
   EXPECT_EQ(gtls_tls12_prf_in(GTLS_HASH_SHA256, secret.data(), secret.size(), "x", 1, nullptr, 0, out,
                 sizeof out, nullptr), GTLS_ERR_INVALID)
       << "no work area is refused";
@@ -706,14 +721,14 @@ TEST(Schedule12Wipe, TheMasterSecretAndTheKeysLeaveTheirWorkAreaZero) {
     std::memset(&k, 0, sizeof k);
     std::memset(&want, 0, sizeof want);
   }
-  Area refused;
+  Area refused(0xa5);
   GTLS_Tls12Keys k;
   unsigned char master[GTLS_TLS12_MASTER_LEN];
   EXPECT_EQ(gtls_tls12_traffic_keys_in(0x1301u, pms.data(), cr.data(), sr.data(), &k, &refused.w),
       GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_tls12_master_secret_in(GTLS_HASH_SHA256, nullptr, 32, session_hash.data(), master,
                 &refused.w), GTLS_ERR_INVALID);
-  refused.expect_zero("refused calls");
+  refused.expect_untouched(0xa5, "refused calls");
 }
 
 TEST(Schedule12Wipe, TheFinishedCheckLeavesTheExpectedValueZero) {

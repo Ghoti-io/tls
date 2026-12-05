@@ -820,6 +820,7 @@ prf12-no-area-wipe	src/schedule/schedule12.c	if (out == NULL \|\| out_len == 0) 
 master12-no-area-wipe	src/schedule/schedule12.c	if (out48 == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (w == NULL \|\| hlen == 0	if (out48 == NULL \|\| w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (hlen == 0	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
 keys12-no-area-wipe	src/schedule/schedule12.c	(void)gsec_wipe(out, sizeof *out);\n  if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }	if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  (void)gsec_wipe(out, sizeof *out);	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
 finished12-no-area-wipe	src/schedule/schedule12.c	if (out12 == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (w == NULL \|\| hlen == 0	if (out12 == NULL \|\| w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (hlen == 0	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
+master12-refusal-writes	src/schedule/schedule12.c	if (w == NULL \|\| hlen == 0 \|\| pms == NULL	if (w != NULL) {\n    w->a[0] = 1u;\n  }\n  if (w == NULL \|\| hlen == 0 \|\| pms == NULL	testSchedule12	Schedule12Wipe.TheMasterSecretAndTheKeysLeaveTheirWorkAreaZero
 PLANTS
 }
 
