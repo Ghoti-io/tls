@@ -196,7 +196,7 @@ ticket-lifetime-sent	src/server/server.c	t.lifetime = p->lifetime;	t.lifetime = 
 ticket-age-add-sent	src/server/server.c	t.age_add = p->age_add;	t.age_add = 0;	testResume
 client-binder	src/client/client.c	result = patch_binder(c, \&empty, \&c->hello);	result = GTLS_OK;	testResume
 client-binder-retry	src/client/client.c	result = patch_binder(c, \&c->sec.transcript, \&h2);	result = GTLS_OK;	testResume
-client-retry-hash	src/client/client.c	if (hash == gtls_suite_hash(c->offer->suite)) {	if (1) {	testResume
+client-retry-hash	src/client/client.c	if (offer13(c) != NULL \&\& hash == gtls_suite_hash(c->offer->suite)) {	if (offer13(c) != NULL) {	testResume
 client-age	src/client/client.c	return (uint32_t)(elapsed * 1000u) + s->age_add;	return (uint32_t)(elapsed * 1000u);	testResume
 client-psk-index	src/client/client.c	sh.psk_identity != 0 \|\|	0 \|\|	testResume
 client-psk-hash	src/client/client.c	gtls_suite_hash(sh.suite) != offered_hash(c)	0	testResume
@@ -704,6 +704,7 @@ server-lifetime-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < x
 server-resume12-ems	src/server/server.c	  if (t->ems != 1) {\n    return 0; /* RFC 7627	  if (0) {\n    return 0; /* RFC 7627	testServerresume12	Matrix/Fallbacks12.*/ASessionWithoutExtendedMasterSecret
 server12-alpn-quiet	src/server/server.c	  resume = select_alpn(c, o) \&\& try_resume12(c, o, now);	  resume = choose_alpn(c, o) == GTLS_OK \&\& try_resume12(c, o, now);	testServerresume12	Fallbacks12.AHelloThatDoesNotResume*
 session-version-before-length	src/session/session.c	if (len >= 1u \&\& p[0] != SESSION_VERSION) {	if (len >= 1u \&\& len < 4096u \&\& p[0] != SESSION_VERSION) {	testServerresume12	ServerResume12Loopback.ASessionThroughItsBlob*
+retry-drops-session	src/client/client.c	    } else {\n      gtls_session_free(c->offer);\n      c->offer = NULL;\n    }	    } else {\n    }	testServerresume12	ServerResume12Loopback.ARetryDropsATls12Session*
 PLANTS
 }
 

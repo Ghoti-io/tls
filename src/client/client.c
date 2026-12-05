@@ -830,9 +830,11 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
    * a binder over the new transcript; with another it is dropped, and the
    * handshake that follows is a full one (section 4.1.2 and 4.2.11). */
   if (c->offer != NULL) {
-    /* A 1.2 session, whose suite has no 1.3 hash, is dropped here too: it
-     * has no use once the server has chosen 1.3. */
-    if (hash == gtls_suite_hash(c->offer->suite)) {
+    /* A 1.2 session is dropped too: the server has chosen 1.3, which cannot
+     * resume it. The second hello keeps its session_ticket extension as the
+     * first had it, since RFC 8446 section 4.1.2 lets a second ClientHello
+     * change nothing but what it lists, and a 1.3 server ignores it. */
+    if (offer13(c) != NULL && hash == gtls_suite_hash(c->offer->suite)) {
       memset(&psk, 0, sizeof psk);
       psk.identity = c->offer->ticket;
       psk.identity_len = c->offer->ticket_len;

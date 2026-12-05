@@ -362,7 +362,9 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * session's (RFC 7301 section 3.1): it is one the hello offered, and it is the
  * one ::gtls_conn_alpn reports. Any other ServerHello is
  * the full handshake. A HelloRetryRequest drops a TLS 1.2 session, since the
- * second ClientHello is a TLS 1.3 one.
+ * server has chosen TLS 1.3; the second ClientHello still carries the
+ * `session_ticket` extension as the first did (RFC 8446 section 4.1.2 lets it
+ * change nothing else), which a TLS 1.3 server ignores.
  *
  * @param session The session, from ::gtls_conn_session or ::gtls_session_parse.
  * @param unix_time Seconds since 1970-01-01 UTC, now.

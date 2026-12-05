@@ -657,6 +657,53 @@ TEST(ServerResume12Loopback, ADualClientsTls12SessionMeetsATls13ServerInAFullTls
   EXPECT_EQ(gtls_conn_resumed(q.s.conn), 0);
 }
 
+TEST(ServerResume12Loopback, ARetryDropsATls12SessionAndTheSecondHelloKeepsItsTicket) {
+  std::unique_ptr<Cred> cred = file_cred("ed");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.keys.push_back(ticket_key(0x11, p.now - 10, p.now + 100000));
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  GTLS_Session * s = first_session(p);
+  ASSERT_NE(s, nullptr);
+  const Bytes ticket(s->ticket, s->ticket + s->ticket_len);
+  ASSERT_FALSE(ticket.empty());
+  Pair q(*cred);
+  static const GTLS_Group p256 = GTLS_GROUP_SECP256R1;
+  q.ccfg.versions = kBoth;
+  q.scfg.versions = kBoth;
+  q.scfg.groups = &p256;   /* the client's first share is X25519: a retry */
+  q.scfg.group_count = 1;
+  q.keys = p.keys;
+  q.offer = s;
+  ASSERT_EQ(q.build(), GTLS_OK);
+  gtls_session_free(s);
+  q.carry(q.c, q.s, 0);
+  q.carry(q.s, q.c, 0);
+  ASSERT_EQ(q.c.conn->offer, nullptr) << "the 1.2 session is dropped at the retry";
+  std::vector<Record12> recs = split_records(stream_out(q.c.conn));
+  Bytes hs;
+  for (const Record12 & r : recs) {
+    if (r.type == GTLS_CT_HANDSHAKE) hs.insert(hs.end(), r.body.begin(), r.body.end());
+  }
+  ASSERT_GT(hs.size(), 4u);
+  ASSERT_EQ(hs[0], GTLS_HS_CLIENT_HELLO);
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  GTLS_ClientHello ch;
+  ASSERT_EQ(gtls_msg_parse_client_hello(hs.data() + 4, hs.size() - 4, &lim, &ch), GTLS_OK);
+  const GTLS_Ext * e = gtls_msg_find_ext(ch.exts, ch.ext_count, GTLS_EXT_SESSION_TICKET);
+  ASSERT_NE(e, nullptr) << "RFC 8446 section 4.1.2: the second hello keeps the extension";
+  EXPECT_EQ(Bytes(e->data, e->data + e->len), ticket);
+  EXPECT_EQ(gtls_msg_find_ext(ch.exts, ch.ext_count, GTLS_EXT_PRE_SHARED_KEY), nullptr);
+  q.run();
+  ASSERT_TRUE(q.connected());
+  EXPECT_EQ(gtls_conn_version(q.c.conn), 0x0304u);
+  EXPECT_EQ(gtls_conn_retried(q.c.conn), 1);
+  EXPECT_EQ(gtls_conn_resumed(q.c.conn), 0);
+}
+
 TEST(ServerResume12Loopback, ATls13SessionIsNotOfferedOnATls12OnlyContext) {
   std::unique_ptr<Cred> cred = file_cred("ed");
   Pair p(*cred);
