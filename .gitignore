@@ -11,3 +11,6 @@ docs
 # Python
 **/__pycache__
 *.pyc
+
+# What tools/fetch.sh --bogo downloads: never committed.
+/.cache/

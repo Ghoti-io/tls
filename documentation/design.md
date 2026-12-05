@@ -1737,6 +1737,130 @@ their 1.2 hellos and have no option for the suite, so against this server
 every such probe ends at `handshake_failure` before the sentinel or the
 extension is looked at. The interop plants cover the sentinel.
 
+### BoringSSL's test runner
+
+`make check-bogo` runs BoringSSL's protocol test runner (the Go program in
+its `ssl/test/runner`, known as bogo) against `tests/bogo/shim.c`, a shim
+written for this library from the runner's published documentation (its
+porting guide, its README, and the documentation of its flags and shim
+configuration). The runner plays the peer, misbehaving on purpose case by
+case, and starts the shim once per connection with flags saying what to
+offer, what to expect and what to check. The shim is built only by that
+target and by `make bogo-plants`; `make test` builds none of it.
+
+**The pins.** `tools/fetch.sh --bogo` downloads GitHub's archive of
+BoringSSL commit `28b35f3b3e55ea27a855a513bfe68bace2d56d66` and refuses it
+unless its SHA-256 is
+`de7ee70acb96e5fb2c6beacdfcf94ad0ee285614f6a3e1b03084c598216a56a8`. From it
+only `go.mod`, `go.sum`, `ssl/test/runner` and `util/testresult` are
+unpacked; no BoringSSL C source is kept. The Go modules the runner imports
+are then downloaded in the Go image pinned by digest
+(`golang:1.27.4-trixie@sha256:4309855421…`), with `go.sum` as the hash check.
+`make check-bogo` builds the runner offline and runs it in that image with
+the network off and at most four workers. `tools/oracle/bogo_gate.py`
+carries the same three pins as `fetch.sh`, and `make test` holds them equal.
+
+**What is pinned.** `tests/bogo/results.txt` pins every one of the
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 732
+pass, 617 fail and 6767 are unimplemented. A test is
+unimplemented when the shim is asked for something this library does not
+have and exits with status 89, which the runner reads as "skip"; the shim
+names the flag and gives its reason, and every reason it can give is in
+`tests/bogo/reasons.txt`. `make check-bogo` fails, naming the test, on any
+result that differs from its pin, and on fewer passes than the floor,
+732 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+passes `results.txt` pins). Every pinned failure is matched by a `fail`
+line in `reasons.txt` that says why; a line may name tests by a glob, and a
+glob that matches a pinned pass is an error.
+
+**The configuration.** `tests/bogo/config.json` gives the runner three
+things. `ErrorMap` maps each BoringSSL error the runner expects to the
+alert this library sends or receives in that case, because the shim prints
+the library's alert (`sent=decode_error`), not BoringSSL's error names; each
+mapping has a `map` line in `reasons.txt` citing the RFC section that names
+that alert. `HalfRTTTickets` is 0: this server sends its NewSessionTicket
+messages after the client's Finished, not with its first flight.
+`DisabledTests` holds one test, `KeyUpdate-Requested`: the library answers
+each requested KeyUpdate whose answer is not already waiting, so how many
+answers go out depends on how the runner's five KeyUpdate records are split
+across reads, and the runner wants exactly one.
+
+**Why the rest fail or are skipped.** Most failures and almost every skip
+are features this library does not have: TLS 1.0 and 1.1 (331
+of the failures), DTLS and QUIC, RSA key exchange and CBC suites, client
+certificates, renegotiation, session-id resumption, early data on the
+server, Encrypted ClientHello, raw public keys, OCSP stapling, certificate
+compression, PAKE and external PSKs, ALPS, Channel ID, NPN, keying material
+exporters, and BoringSSL's own callbacks, compliance policies and
+workarounds. Some are policy: a server chooses its identity by
+`server_name` alone, the default otherwise, never by suite or signature
+algorithm among several; a TLS 1.2 peer must offer extended master secret
+(RFC 7627 section 5.4 lets it be required); SHA-1 signatures are neither
+made nor taken; a warning alert other than `close_notify` is fatal; and
+Ed25519 is offered by default. The rest are places where the RFCs allow, or
+require, what this library does:
+
+- Before the server's Finished, a TLS 1.3 client still sends with the
+  plaintext keys (RFC 8446 appendix A.1 moves its send key to the handshake
+  key only after it receives the server's Finished), so its alert in that
+  window is unencrypted and the runner, reading under the handshake key,
+  reports `bad record MAC` instead of the alert (the runner's own
+  `UnexpectedUnencryptedExtension-Client-TLS13` notes the same). Each such
+  test is listed by name, with the alert it carries.
+- The server sends its compatibility ChangeCipherSpec only when the
+  client's session id says it is in middlebox compatibility mode (RFC 8446
+  appendix D.4).
+- Where an RFC names the alert, the library sends that one and the runner
+  wants another: an encrypted record with no content type is
+  `unexpected_message` (RFC 8446 section 5.4), a bad KeyUpdate request is
+  `illegal_parameter` (section 4.6.3), a TLS 1.3 ClientHello without
+  `signature_algorithms` is `missing_extension` (section 9.2), and a
+  `supported_versions` selecting an unoffered or older version is
+  `illegal_parameter` (section 4.2.1).
+- No limit on KeyUpdates (RFC 8446 section 4.6.3 sets none), a
+  `legacy_record_version` ignored (section 5.1), and `server_name`
+  acknowledged only when the server chose its identity by it (RFC 6066
+  section 3).
+
+**What it found.** The runner found five defects, each fixed with a
+unit test that failed first: a TLS 1.3 client wrote
+`psk_key_exchange_modes` only in a hello that offered a session, and a server
+that follows RFC 8446 section 4.2.9 sends a client that advertised no mode no
+ticket, so the client never had a session to resume; the server sent tickets to a client that listed no
+`psk_dhe_ke` mode, which nothing could resume with (section 4.2.9); after a
+HelloRetryRequest the client's compatibility ChangeCipherSpec followed the
+second ClientHello instead of preceding it (appendix D.4); an extension the
+client had sent, arriving in a ServerHello or EncryptedExtensions that does
+not take it, was answered with `unsupported_extension` where section 4.2
+requires `illegal_parameter` (`unsupported_extension` is for one never sent);
+and a server certificate whose keyUsage leaves out digitalSignature was
+accepted, where section 4.4.2.2 requires that a present keyUsage allow
+signing.
+
+Two known defects are pinned rather than fixed. In `RSA-PSS-Large` the server
+picks RSA-PSS with SHA-512 for a 1024-bit RSA key, which is too short to
+carry it, because the scheme check knows a key's type and not its size, and
+the signing then fails with `internal_error` where `handshake_failure` at
+selection is right. In `SecondServerHelloNoVersion-TLS13` a ServerHello
+after a HelloRetryRequest that carries no `supported_versions` is answered
+with `protocol_version`, where section 4.1.4 makes the changed version an
+`illegal_parameter`. And one failure is pinned undiagnosed,
+`Resume-Server-TLS12-TLS13-TLS`, where a TLS 1.3 ClientHello that carries a
+TLS 1.2 ticket both as `session_ticket` and as a PSK identity is refused
+with `decode_error` instead of being answered with a full handshake.
+
+**The plants.** `make bogo-plants` builds the shim with one defect planted
+at a time and requires the runner tests each names, pinned as passes, to
+fail: the record nonce (every AEAD record of either version sealed wrong),
+the server's TLS 1.2 downgrade sentinel left out, the client's check for it
+removed, the extended master secret's label, TLS 1.2's server Finished
+label, and TLS 1.3's finished key label. `make test` checks that each
+plant's text still occurs exactly once and that the rule runs every plant.
+
+`make check-bogo` needs `PREFIX`, the fetched runner and the Go image; with
+any of them missing it says which, says that the gate was not run, and
+fails.
+
 ## Constant time
 
 What this library compares of a secret is the `Finished` (`gsec_equal`, in

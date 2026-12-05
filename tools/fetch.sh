@@ -25,14 +25,76 @@
 # the only step that needs the network, and it is only needed to re-verify
 # the pins.
 #
-#   tools/fetch.sh            download, verify, extract
-#   tools/fetch.sh --offline  verify and extract the committed sources
+#   tools/fetch.sh                  download, verify, extract
+#   tools/fetch.sh --offline        verify and extract the committed sources
+#   tools/fetch.sh --bogo           fetch BoringSSL's test runner (below)
+#   tools/fetch.sh --bogo --offline check that the fetched runner is the pin
+#
+# --bogo fetches what `make check-bogo` runs, and nothing else: BoringSSL's
+# source at a pinned commit, as GitHub's archive of that commit, refused
+# unless its SHA-256 is the pin; from it only go.mod, go.sum and the runner's
+# Go packages (ssl/test/runner and util/testresult) are unpacked, so no
+# BoringSSL C source, its shim included, is ever on disk here; then the Go
+# modules the runner imports, downloaded in the pinned Go image with
+# GOFLAGS=-mod=readonly and GOSUMDB=off, so that go.sum is the hash check and
+# a module it does not name is refused. Nothing of it is committed: it goes to
+# .cache/bogo (or $GHOTI_TLS_BOGO_CACHE), which `make check-bogo` then reads
+# with the network off. The engine is podman, or $GHOTI_CONTAINER_ENGINE.
 #
 # The RFC 8448 SHA-256 is of https://www.rfc-editor.org/rfc/rfc8448.txt as
 # downloaded on 2026-10-06; the NIST ones are of the files as downloaded on
 # 2026-12-04.
 
 set -eu
+
+# BoringSSL's runner: the commit, the archive's SHA-256, and the Go image by
+# digest (the version its go.mod asks for). tools/oracle/bogo_gate.py carries
+# the same three, and its --anchors check holds them equal.
+BOGO_COMMIT=28b35f3b3e55ea27a855a513bfe68bace2d56d66
+BOGO_PIN=de7ee70acb96e5fb2c6beacdfcf94ad0ee285614f6a3e1b03084c598216a56a8
+BOGO_GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
+
+if [ "${1:-}" = "--bogo" ]; then
+  root=$(cd "$(dirname "$0")/.." && pwd)
+  cache=${GHOTI_TLS_BOGO_CACHE:-$root/.cache/bogo}
+  stamp="$BOGO_COMMIT $BOGO_PIN"
+  if [ "${2:-}" = "--offline" ]; then
+    if [ "$(cat "$cache/PIN" 2>/dev/null)" != "$stamp" ]; then
+      echo "fetch.sh: $cache does not hold the pinned runner; run tools/fetch.sh --bogo" >&2
+      exit 1
+    fi
+    echo "fetch.sh: $cache holds BoringSSL's runner at $BOGO_COMMIT"
+    exit 0
+  fi
+  engine=${GHOTI_CONTAINER_ENGINE:-podman}
+  btmp=$(mktemp -d)
+  trap 'rm -rf "$btmp"' EXIT
+  url=https://github.com/google/boringssl/archive/$BOGO_COMMIT.tar.gz
+  curl -fsSL -o "$btmp/src.tar.gz" "$url"
+  got=$(sha256sum "$btmp/src.tar.gz" | awk '{print $1}')
+  if [ "$got" != "$BOGO_PIN" ]; then
+    echo "fetch.sh: $url has sha256 $got, the pin says $BOGO_PIN" >&2
+    echo "fetch.sh: not replacing $cache" >&2
+    exit 1
+  fi
+  top=boringssl-$BOGO_COMMIT
+  mkdir -p "$btmp/src"
+  tar -xzf "$btmp/src.tar.gz" -C "$btmp/src" --strip-components=1 \
+    "$top/go.mod" "$top/go.sum" "$top/ssl/test/runner" "$top/util/testresult"
+  rm -rf "$cache.new"
+  mkdir -p "$cache.new/gomod" "$cache.new/gocache"
+  mv "$btmp/src" "$cache.new/src"
+  # The modules the runner's build and tests import, and no others.
+  "$engine" run --rm --userns=keep-id -v "$cache.new:$cache.new:z" -w "$cache.new/src" \
+    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOSUMDB=off -e GOTOOLCHAIN=local \
+    -e GOMODCACHE="$cache.new/gomod" -e GOCACHE="$cache.new/gocache" \
+    "$BOGO_GO_IMAGE" go list -deps -test ./ssl/test/runner/ >/dev/null
+  printf '%s\n' "$stamp" > "$cache.new/PIN"
+  rm -rf "$cache"
+  mv "$cache.new" "$cache"
+  echo "fetch.sh: BoringSSL's runner at $BOGO_COMMIT matches its pin, with its modules, in $cache"
+  exit 0
+fi
 
 PIN=6564d1376d1ec744fc7a9993da15ebc1b9be361908b166091f47ef605c537fba
 URL=https://www.rfc-editor.org/rfc/rfc8448.txt

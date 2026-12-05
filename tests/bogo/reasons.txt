@@ -1,0 +1,702 @@
+# Why each pinned bogo result is what it is. tools/oracle/bogo_gate.py reads it.
+#
+#   map<TAB>canonical error<TAB>why config.json's ErrorMap gives that error the alerts it does
+#   fail<TAB>test name or glob<TAB>why every pinned FAIL it matches fails (a glob may match no PASS)
+#   unimplemented<TAB>shim flag<TAB>the reason the shim gives when it refuses that flag (exit 89)
+#
+# Every reason the shim gives must appear here exactly as it gives it.
+
+map	:ALPN_MISMATCH_ON_EARLY_DATA:	RFC 8446 4.2.10: a server's accepted early data under a different ALPN is an illegal_parameter
+map	:BAD_ALERT:	a malformed alert record cannot be parsed: decode_error (RFC 8446 6.2)
+map	:BAD_CHANGE_CIPHER_SPEC:	RFC 8446 5: a ChangeCipherSpec other than the single byte 0x01 is an unexpected_message
+map	:BAD_DECRYPT:	RFC 8446 5.2 and RFC 5246 6.2.3: a record that fails AEAD decryption is a bad_record_mac
+map	:BAD_ECC_CERT:	RFC 8422 5.4: a certificate key that cannot do the suite's or curve's job is an illegal_parameter
+map	:BAD_ECPOINT:	RFC 8446 4.2.8.2 and RFC 8422 5.4: a key share that is not a valid point is an illegal_parameter
+map	:BAD_SIGNATURE:	RFC 8446 4.4.3 and RFC 5246 7.2.2: a signature that does not verify is a decrypt_error
+map	:CIPHER_MISMATCH_ON_EARLY_DATA:	RFC 8446 4.2.10: accepted early data under a different suite is an illegal_parameter
+map	:CLIENTHELLO_PARSE_FAILED:	a ClientHello that does not parse is a decode_error (RFC 8446 6.2)
+map	:DATA_LENGTH_TOO_LONG:	RFC 8446 5.1 and 5.4: a plaintext over 2^14 bytes is a record_overflow
+map	:DECODE_ERROR:	the library's decode_error is the alert RFC 8446 6.2 names for a message that does not parse
+map	:DECRYPTION_FAILED_OR_BAD_RECORD_MAC:	RFC 8446 5.2 and RFC 5246 6.2.3: a record that fails AEAD decryption is a bad_record_mac
+map	:DIGEST_CHECK_FAILED:	RFC 8446 4.4.4 and 4.2.11, RFC 5246 7.4.9: a Finished or binder that does not verify is a decrypt_error
+map	:DUPLICATE_EXTENSION:	RFC 8446 4.2 says only that duplicates are forbidden; the library answers illegal_parameter, a field value it does not accept
+map	:DUPLICATE_KEY_SHARE:	RFC 8446 4.2.8: two shares for one group are an illegal_parameter
+map	:EMPTY_HELLO_RETRY_REQUEST:	RFC 8446 4.1.4: a HelloRetryRequest that would change nothing is an illegal_parameter
+map	:ENCRYPTED_LENGTH_TOO_LONG:	RFC 8446 5.2: a ciphertext over 2^14 + 256 bytes is a record_overflow
+map	:ERROR_PARSING_EXTENSION:	an extension body that does not parse is a decode_error, and one whose fields parse but carry a value the version forbids is an illegal_parameter (RFC 8446 6.2)
+map	:EXCESS_HANDSHAKE_DATA:	RFC 8446 5.1: handshake bytes left over at a key change are an unexpected_message
+map	:HANDSHAKE_FAILURE_ON_CLIENT_HELLO:	the peer's handshake_failure alert, received
+map	:HTTPS_PROXY_REQUEST:	bytes that are not a TLS record type are an unexpected_message (RFC 8446 5)
+map	:HTTP_REQUEST:	bytes that are not a TLS record type are an unexpected_message (RFC 8446 5)
+map	:INVALID_ALPN_PROTOCOL:	RFC 7301 3.2: a server's protocol the client did not offer, or a malformed one, is refused with illegal_parameter
+map	:INVALID_COMPRESSION_LIST:	RFC 8446 4.1.2: a TLS 1.3 ClientHello whose compression list is not the single null method is an illegal_parameter
+map	:INVALID_OUTER_RECORD_TYPE:	RFC 8446 5: an unknown or misplaced record type is an unexpected_message
+map	:KEY_USAGE_BIT_INCORRECT:	RFC 8446 4.4.2.2: a leaf whose keyUsage does not allow signing is refused, and the library's alert for a certificate it refuses is bad_certificate (RFC 8446 6.2)
+map	:MISSING_EXTENSION:	RFC 8446 9.2: a required extension that is absent is a missing_extension
+map	:MISSING_KEY_SHARE:	RFC 8446 9.2: a ClientHello with supported_groups and no key_share is a missing_extension
+map	:NO_COMMON_SIGNATURE_ALGORITHMS:	RFC 8446 4.4.2.2 and 6.2: no acceptable parameters is a handshake_failure
+map	:NO_SHARED_CIPHER:	RFC 8446 6.2: no acceptable suite is a handshake_failure
+map	:NO_SHARED_GROUP:	RFC 8446 4.1.1 and 9.2: no common group is a handshake_failure, and a ClientHello without supported_groups is a missing_extension
+map	:OLD_SESSION_PRF_HASH_MISMATCH:	RFC 8446 4.2.11: a server's PSK selection whose hash is not the suite's is an illegal_parameter
+map	:OLD_SESSION_VERSION_NOT_RETURNED:	a resumption at a version other than the session's is an illegal_parameter (RFC 8446 4.2.11, RFC 5246 7.4.1.3)
+map	:PARSE_TLSEXT:	an extension block that does not parse is a decode_error (RFC 8446 6.2)
+map	:PEER_DID_NOT_RETURN_A_CERTIFICATE:	RFC 8446 4.4.2.4: a server's empty Certificate fails the handshake; the library reads it as a message it cannot use and answers decode_error
+map	:PRE_SHARED_KEY_MUST_BE_LAST:	RFC 8446 4.2.11: a pre_shared_key that is not the last extension is an illegal_parameter
+map	:PSK_IDENTITY_BINDER_COUNT_MISMATCH:	RFC 8446 4.2.11: identities and binders that do not pair up are an illegal_parameter
+map	:PSK_IDENTITY_NOT_FOUND:	RFC 8446 4.2.11: a selected_identity the client did not offer is an illegal_parameter
+map	:RESUMED_EMS_SESSION_WITHOUT_EMS_EXTENSION:	RFC 7627 5.3: resuming an EMS session without the extension aborts with handshake_failure
+map	:RESUMED_NON_EMS_SESSION_WITH_EMS_EXTENSION:	RFC 7627 5.3: resuming a non-EMS session with the extension aborts with handshake_failure
+map	:SERVER_ECHOED_INVALID_SESSION_ID:	RFC 8446 4.1.3: a legacy_session_id_echo that is not the client's is an illegal_parameter
+map	:SSLV3_ALERT_DECOMPRESSION_FAILURE:	the peer's decompression_failure alert, received
+map	:SSLV3_ALERT_HANDSHAKE_FAILURE:	the peer's handshake_failure alert, received
+map	:TLS13_DOWNGRADE:	RFC 8446 4.1.3: a downgrade sentinel in the server random is an illegal_parameter
+map	:TLSV1_ALERT_RECORD_OVERFLOW:	the peer's record_overflow alert, received
+map	:TOO_MANY_EMPTY_FRAGMENTS:	the library limits empty records and answers the excess with unexpected_message
+map	:TOO_MANY_WARNING_ALERTS:	the library treats a warning alert other than close_notify as a message it does not accept and answers unexpected_message
+map	:UNEXPECTED_EXTENSION:	RFC 8446 4.2: an extension the peer did not offer, or one not allowed in that message, is an unsupported_extension
+map	:UNEXPECTED_MESSAGE:	RFC 8446 6.2: a message out of order is an unexpected_message
+map	:UNEXPECTED_RECORD:	RFC 8446 6.2: a record out of order is an unexpected_message
+map	:UNSUPPORTED_ALGORITHM:	a certificate signed under an algorithm the library does not verify is a bad_certificate (RFC 8446 4.4.2.4)
+map	:UNSUPPORTED_COMPRESSION_ALGORITHM:	RFC 8446 4.1.3 and RFC 5246 7.4.1.3: a compression method the client did not offer is an illegal_parameter
+map	:UNSUPPORTED_PROTOCOL:	RFC 8446 4.2.1 and appendix E: no common version is a protocol_version
+map	:WRONG_CERTIFICATE_TYPE:	a certificate whose key type the library does not take is an unsupported_certificate (RFC 8446 6.2)
+map	:WRONG_CIPHER_RETURNED:	RFC 8446 4.1.3: a suite the client did not offer, or a changed suite after HelloRetryRequest, is an illegal_parameter
+map	:WRONG_CURVE:	RFC 8446 4.1.4 and 4.2.8: a server share for a group the client did not offer, or not the retried one, is an illegal_parameter
+map	:WRONG_SIGNATURE_TYPE:	RFC 8446 4.4.3: a signature scheme the receiver did not offer is an illegal_parameter
+map	:WRONG_VERSION_NUMBER:	RFC 8446 appendix D and 5.1: a record or hello at a version the library does not speak is a protocol_version, and a record version it cannot be in is an unexpected_message
+
+fail	ALPNClient-EmptyProtocolName-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNClient-RejectUnknown-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNClient-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNServer-Decline-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNServer-EmptyProtocolName-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Async-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CertificateType-MatchesRawPublicKeyOverX509-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CertificateType-Unknown-X509-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-DontCheckIssuer-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-IgnoreSignatureAlgorithm-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-PreferenceOrder-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CheckRecordVersion-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-InvalidSignature-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-InvalidSignature-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Verify-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Verify-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CorruptTicket-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Client-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Client-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Server-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Server-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Client-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Client-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Server-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Server-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-P-256-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-P-384-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-SetX25519HighBit-Client-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-SetX25519HighBit-Server-X25519-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	DuplicateExtensionClient-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	DuplicateExtensionServer-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	EmptyExtensions-ClientHello-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	EmptyExtensions-ServerHello-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-ServerName-Client-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-ServerName-Server-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	LooseInitialRecordVersion-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoClientCertificate-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	OmitExtensions-ClientHello-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	OmitExtensions-ServerHello-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantEncipherment-GotSignature-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantSignature-GotEncipherment-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantSignature-GotSignature-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectPSSKeyType-Client-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Sign-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Sign-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-SignDefault-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-SignDefault-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerCertificateType-Server-RejectsDefaultOnly-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClient-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClientMismatch-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClientMissing-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionServer-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-0-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-16-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-32-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-33-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TolerateServerNameAck-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Client-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Resume-Client-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Resume-Server-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Server-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	UnsolicitedServerNameAck-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNClient-EmptyProtocolName-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNClient-RejectUnknown-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNClient-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNServer-Decline-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ALPNServer-EmptyProtocolName-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Async-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CertificateType-MatchesRawPublicKeyOverX509-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CertificateType-Unknown-X509-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-Curve-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-DontCheckIssuer-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-IgnoreSignatureAlgorithm-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-NoEd25519-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Server-PreferenceOrder-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CheckRecordVersion-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-InvalidSignature-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-InvalidSignature-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Verify-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Verify-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CorruptTicket-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Client-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Client-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Client-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Server-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-Compressed-Server-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Client-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Client-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Server-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-NotOnCurve-Server-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-P-256-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-P-384-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-Server-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-SetX25519HighBit-Client-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CurveTest-SetX25519HighBit-Server-X25519-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	DuplicateExtensionClient-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	DuplicateExtensionServer-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	EmptyExtensions-ClientHello-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	EmptyExtensions-ServerHello-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-ServerName-Client-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-ServerName-Server-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	LooseInitialRecordVersion-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoClientCertificate-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	OmitExtensions-ClientHello-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	OmitExtensions-ServerHello-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantEncipherment-GotSignature-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantSignature-GotEncipherment-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Client-WantSignature-GotSignature-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectPSSKeyType-Client-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Sign-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Sign-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-SignDefault-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-SignDefault-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerCertificateType-Server-RejectsDefaultOnly-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClient-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClientMismatch-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionClientMissing-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerNameExtensionServer-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-0-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-16-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-32-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TicketSessionIDLength-33-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TolerateServerNameAck-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Client-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Resume-Client-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Resume-Server-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TrailingDataWithFinished-Server-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	UnsolicitedServerNameAck-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Downgrade-TLS1-Client-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Downgrade-TLS1-Server-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtendedMasterSecret-TLS1-Client	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtendedMasterSecret-TLS1-Server	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client2-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client2-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client2-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server2-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server2-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoExtendedMasterSecret-TLS1-Client	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoExtendedMasterSecret-TLS1-Server	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS1-TLS12-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS1-TLS13-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS11-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS1-TLS12-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS1-TLS13-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS11-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS1-TLS12-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS11-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS1-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS1-TLS11-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS1-TLS12-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS1-TLS13-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS11-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_ECDSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_ECDSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_ECDSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_ECDSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_RSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_RSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_RSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-ECDHE_RSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-RSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-RSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-RSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS1-RSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client2-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client2-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server2-TLS12-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server2-TLS13-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiationExtension-TLS1-TLS	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Downgrade-TLS11-Client-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Downgrade-TLS11-Server-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtendedMasterSecret-TLS11-Client	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtendedMasterSecret-TLS11-Server	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client2-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Client2-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	MinimumVersion-Server2-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoEd25519-TLS11-ServerAuth-Sign	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoEd25519-TLS11-ServerAuth-Verify	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoExtendedMasterSecret-TLS11-Client	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoExtendedMasterSecret-TLS11-Server	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS11-TLS12-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS11-TLS13-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-Mismatch-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS11-TLS12-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS11-TLS13-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-NoResume-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Client-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS11-TLS12-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-NoTickets-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS11-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS11-TLS12-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS11-TLS13-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Resume-Server-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_ECDSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_ECDSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_ECDSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_ECDSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_RSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_RSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_RSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-ECDHE_RSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-RSA_WITH_AES_128_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-RSA_WITH_AES_128_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-RSA_WITH_AES_256_CBC_SHA-BadRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS-TLS11-RSA_WITH_AES_256_CBC_SHA-LargeRecord	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client2-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Client2-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server2-TLS12-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiation-Server2-TLS13-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	VersionNegotiationExtension-TLS11-TLS	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	*GotEnciphermentTLS1	TLS 1.0 is not built (RFC 8996), nor RSA key exchange
+fail	*GotEnciphermentTLS11	TLS 1.1 is not built (RFC 8996), nor RSA key exchange
+fail	*GotEnciphermentTLS12	RSA key exchange is not built: only ECDHE suites are
+fail	Basic-Server-RSA-*	RSA key exchange is not built: only ECDHE suites are
+fail	BadRSAClientKeyExchange-*	RSA key exchange is not built: only ECDHE suites are
+fail	SendClientVersion-RSA	RSA key exchange is not built: only ECDHE suites are
+fail	RSAEphemeralKey	RSA key exchange is not built: only ECDHE suites are
+fail	TLS-TLS12-RSA_WITH_*	RSA key exchange is not built: only ECDHE suites are
+fail	*CBC*	CBC suites are not built: only AEAD suites are
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-Ed25519-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-Ed25519-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-Ed25519-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_ECDSA-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-Ed25519-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-Ed25519-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-Ed25519-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-ECDHE_RSA-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-NoECDHE-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchDefault-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchFirst-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-CipherSuite-RSA-MatchSecond-TLS-TLS12	the runner's credential sets need RSA key exchange or a CBC suite here, and a server picks its identity by server_name alone (the default otherwise), not by suite or signature algorithm among several
+fail	CertificateSelection-Server-Curve-MatchDefault-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's curves among several identities
+fail	CertificateSelection-Server-Curve-MatchNone-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's curves among several identities
+fail	CertificateSelection-Server-Curve-MatchSecond-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's curves among several identities
+fail	CertificateSelection-Server-SignatureAlgorithm-MatchDefault-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithm-MatchDefault-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithm-MatchFirst-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithm-MatchSecond-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithm-MatchSecond-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchDefault-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchSecond-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-SignatureAlgorithmImpactsECDHEOnly-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
+fail	CertificateSelection-Server-CertificateType-*	raw public keys (RFC 7250) are not built: the server answers an X.509 certificate
+fail	ClientAuth-NoCertificate-Client*	client authentication is not built: a client refuses a CertificateRequest with handshake_failure
+fail	NoClientCertificate-*	client authentication is not built: a server never sends a CertificateRequest
+fail	VerifyPreferences-Enforced	client authentication is not built
+fail	ExtendedMasterSecret-NoToNo-Client	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
+fail	ExtendedMasterSecret-NoToNo-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
+fail	ExtendedMasterSecret-NoToYes-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
+fail	NoExtendedMasterSecret-TLS12-Client	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
+fail	NoExtendedMasterSecret-TLS12-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
+fail	EmptyExtensions-*-TLS12	a TLS 1.2 hello without extensions has no extended_master_secret, which the library requires (RFC 7627 5.4)
+fail	OmitExtensions-*-TLS12	a TLS 1.2 hello without extensions has no extended_master_secret, which the library requires (RFC 7627 5.4)
+fail	ServerAuth-SHA1-Fallback-*	a TLS 1.2 peer that sends no signature_algorithms is not given the SHA-1 default of RFC 5246 7.4.1.4.1: SHA-1 signatures are not made or taken
+fail	Server-SignDefault-*SHA1-TLS12	SHA-1 signatures are not made or taken
+fail	Server-SignDefault-ML-DSA-*	ML-DSA keys are not built (the certificate library refuses them)
+fail	Server-SignDefault-ECDSA_P521_SHA512-TLS13	P-521 keys are not built (the certificate library refuses them)
+fail	NoCommonCurves	a server's ECDSA identity whose curve the client did not offer cannot serve, and with one identity the handshake fails (RFC 8422 5.1.3)
+fail	NoCommonSignatureAlgorithms-TLS12-Fallback	SHA-1 signatures are not made or taken, so a TLS 1.2 client listing only SHA-1 schemes has no common scheme
+fail	PostQuantumEnabledByDefault*	post-quantum hybrid groups are not built
+fail	Shutdown-Shim-HelloRequest-Reject-*	renegotiation is never done: a HelloRequest is answered with a no_renegotiation warning and the stream goes on, which this test reads as a failed shutdown
+fail	Shutdown-Shim-Renegotiate-Server-Forbidden-*	renegotiation is never done: a renegotiating ClientHello is refused, which this test reads as a failed shutdown
+fail	Renegotiate-Client-Forbidden-1	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation): the runner's renegotiation cases expect other alerts or callbacks
+fail	Renegotiate-Client-NoIgnore	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation): the runner's renegotiation cases expect other alerts or callbacks
+fail	Renegotiate-Server-Forbidden	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation): the runner's renegotiation cases expect other alerts or callbacks
+fail	Renegotiate-Server-NoExt	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation): the runner's renegotiation cases expect other alerts or callbacks
+fail	FallbackSCSV	TLS_FALLBACK_SCSV (RFC 7507) is not built: no version below 1.2 exists to fall back to
+fail	EarlyData-ALPNMismatch-Server-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-FirstTicket-Server-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-NonZeroRTTSession-Server-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-Server-BadFinished-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-Server-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-SkipEndOfEarlyData-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	EarlyData-UnexpectedHandshake-Server-TLS13	the server takes no early data and sends no half-RTT data: it rejects 0-RTT, so cases that expect it accepted, or a specific alert while skipping it, fail
+fail	SkipEarlyData-HRR-TLS13	the server skips rejected early data up to its own limit and answers the excess with its own alert, not the one the runner names
+fail	SkipEarlyData-HRR-TooMuchData-TLS13	the server skips rejected early data up to its own limit and answers the excess with its own alert, not the one the runner names
+fail	SkipEarlyData-SecondClientHelloEarlyData-TLS13	the server skips rejected early data up to its own limit and answers the excess with its own alert, not the one the runner names
+fail	SkipEarlyData-TLS13	the server skips rejected early data up to its own limit and answers the excess with its own alert, not the one the runner names
+fail	SkipEarlyData-TooMuchData-TLS13	the server skips rejected early data up to its own limit and answers the excess with its own alert, not the one the runner names
+fail	TLS13-EarlyData-TooMuchData-Client-*	the client's early data path waits on the runner, which waits on the client: the case times out
+fail	TLS13-MaxEarlyData-Server-*	the server takes no early data, so it does not count against max_early_data_size; the case times out
+fail	Server-NonEmptyEndOfEarlyData-TLS13	the server rejects early data and never reads an EndOfEarlyData
+fail	TrailingMessageData-TLS13-EndOfEarlyData-TLS	the server rejects early data and never reads an EndOfEarlyData
+fail	WrongMessageType-TLS13-EndOfEarlyData-TLS	the server rejects early data and never reads an EndOfEarlyData
+fail	EarlyDataVersionDowngrade-Client-TLS13*	a client whose early data meets a TLS 1.2 ServerHello answers protocol_version, not the runner's unexpected_message
+fail	TLS1-*	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-*	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoSSL3-Client-Unsolicited	SSL 3.0 is not built: the runner's server offers only it
+fail	TLS-ECH-Server-ECHInner	Encrypted ClientHello is not built: the server answers the outer hello and sends no ECH confirmation
+fail	TLS-ECH-Server-ECHInner-HelloRetryRequest	Encrypted ClientHello is not built: the server answers the outer hello and sends no ECH confirmation
+fail	TLS-ECH-Server-ECHInner-NotEmpty	Encrypted ClientHello is not built: the server answers the outer hello and sends no ECH confirmation
+fail	TrustAnchors-*	trust anchor identifiers are not built: the server does not read the extension, so a malformed one is not refused
+fail	ServerCertificateType-*	raw public keys (RFC 7250) are not built: the server does not read server_certificate_type
+fail	Shutdown-Shim-ApplicationData-*	application data that arrives after the shim's close_notify is not BoringSSL's APPLICATION_DATA_ON_SHUTDOWN error: the library ends the stream on it with its own result
+fail	SendWarningAlerts-*	a warning alert other than close_notify (and user_canceled under TLS 1.3) is treated as fatal; RFC 5246 7.2 lets a connection continue only "generally", and RFC 8446 6 makes every alert but those two an error
+fail	Alternate*WarningAlerts	a warning alert other than close_notify is treated as fatal, so the runner's count of tolerated warnings and empty records is never reached
+fail	Resume-Server-BinderWrongLength*	a binder of the wrong length does not parse, which the library answers with decode_error (RFC 8446 6.2) before any comparison could give decrypt_error
+fail	TrailingMessageData-*Finished-TLS	a Finished with trailing bytes does not parse, which the library answers with decode_error (RFC 8446 6.2), not as a digest mismatch
+fail	DuplicateExtension*	RFC 8446 4.2 forbids a repeated extension without naming the alert; the library answers illegal_parameter, the runner wants decode_error
+fail	TrailingMessageData-*CertificateRequest-TLS	client authentication is not built: a client refuses a CertificateRequest with handshake_failure before reading it
+fail	ExtensionTrailingData-*Client-TLS-TLS13	the extension is carried in a CertificateRequest, and client authentication is not built: the client refuses the message with handshake_failure before reading it
+fail	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	client authentication is not built: the client refuses a CertificateRequest with handshake_failure before reading it
+fail	ExtensionTrailingData-CertificateAuthorities-Server-TLS-TLS13	the server does not read certificate_authorities or trust anchor identifiers, so trailing data in them is not refused
+fail	ExtensionTrailingData-TrustAnchors-ClientHello-Server-TLS-TLS13	the server does not read certificate_authorities or trust anchor identifiers, so trailing data in them is not refused
+fail	RejectEmptyCertificateAuthorities-Server-TLS-TLS13	the server does not read certificate_authorities, so an empty one is not refused
+fail	DuplicateCertCompressionExt-*	certificate compression (RFC 8879) is not built: the extension is not read, so a repeated algorithm is not refused
+fail	PAKE-Extension-Duplicate	PAKE extensions are not built: the extension is not read, so a malformed one is not refused
+fail	TLS13-Client-*TicketFlags	the ticket_flags extension (RFC 9149) is not built: a NewSessionTicket's extensions other than early_data are not read
+fail	Resume-Server-NoTickets-*	a server resumes by ticket alone and keeps no session id cache
+fail	ALPNClient-RejectUnknown-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	AlwaysSelectPSKIdentity-TLS13	a ServerHello pre_shared_key the client did not offer is refused under RFC 8446 4.2.11 (an identity out of the offered range is illegal_parameter), where the runner reads RFC 8446 4.2 (unsupported_extension); the alert goes in plaintext before the server's Finished
+fail	AppDataBeforeTLS13KeyChange	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	AppDataBeforeTLS13KeyChange-Empty	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	CertificateCipherMismatch-PSS	the runner's suite here is not built (RSA key exchange), so the handshake finds no common suite
+fail	CertificateInResumption-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	CheckECDSACurve-TLS12	a TLS 1.2 server whose only identity's ECDSA curve the client did not offer cannot serve (RFC 8422 5.1.3) and answers handshake_failure
+fail	CheckRecordVersion-TLS13	RFC 8446 5.1 has legacy_record_version ignored for all purposes, so a wrong one is accepted
+fail	Client-RejectJDK11DowngradeRandom	the JDK 11 downgrade random is a BoringSSL check of its own, not an RFC 8446 sentinel
+fail	ConflictingVersionNegotiation	a ServerHello whose supported_versions and legacy version disagree is refused with protocol_version, where BoringSSL follows supported_versions
+fail	CurveID-Resume-Client	gtls_conn_group reports the group of this connection's key exchange, and a TLS 1.2 resumption has none (conn.h); BoringSSL reports the original session's
+fail	CurveID-Resume-Server	gtls_conn_group reports the group of this connection's key exchange, and a TLS 1.2 resumption has none (conn.h); BoringSSL reports the original session's
+fail	Ed25519DefaultDisable-NoAccept	Ed25519 is in the default signature schemes, where BoringSSL leaves it out
+fail	Ed25519DefaultDisable-NoAdvertise	Ed25519 is in the default signature schemes, where BoringSSL leaves it out
+fail	EmptyEncryptedExtensions-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
+fail	EmptySessionID-TLS13	the server sends its compatibility ChangeCipherSpec only when the client sent a session id, which signals middlebox compatibility mode (RFC 8446 appendix D.4); the runner expects one always
+fail	EncryptedExtensionsWithKeyShare-TLS13	the client sent key_share, so a key_share in EncryptedExtensions is an extension it offered in a message not specified for it, which RFC 8446 4.2 makes illegal_parameter; the runner wants unsupported_extension, and before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	GREASE-Server-TLS13	GREASE is not sent
+fail	HelloRetryRequestVersionMismatch-TLS13	RFC 8446 4.1.4 has a client abort with illegal_parameter when the ServerHello's selected_version is not the HelloRetryRequest's; the runner wants decode_error, and before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	KeyUpdate-InvalidRequestMode	RFC 8446 4.6.3 makes a request_update other than 0 or 1 an illegal_parameter; the runner wants decode_error
+fail	LargeMessage	a handshake message over the library's size cap (GTLS_Limits, which the shim leaves at its default) is refused with decode_error, where BoringSSL takes it
+fail	MinimumVersion-Client-TLS13-TLS12-TLS	the TLS 1.2 server's downgrade sentinel is seen first, and RFC 8446 4.1.3 makes it an illegal_parameter; the runner wants protocol_version
+fail	MinimumVersion-Client2-TLS13-TLS12-TLS	the TLS 1.2 server's downgrade sentinel is seen first, and RFC 8446 4.1.3 makes it an illegal_parameter; the runner wants protocol_version
+fail	RSA-PSS-Large	a known defect, not yet fixed: the server picks RSA-PSS-SHA512 for a 1024-bit key that cannot carry it (the scheme check knows the key's type, not its size) and fails with internal_error when signing, where handshake_failure at selection is right
+fail	RSAKeyUsage-Client-WantEncipherment-GotSignature-TLS12	RSA key exchange is not built: only ECDHE suites are
+fail	Resume-Client-CipherMismatch	the runner's suites here are not built (RSA key exchange or CBC), so the handshake finds no common suite
+fail	Resume-Client-Mismatch-TLS12-TLS13-TLS	a ServerHello pre_shared_key the client did not offer is refused under RFC 8446 4.2.11 (illegal_parameter), where the runner reads RFC 8446 4.2 (unsupported_extension)
+fail	Resume-Server-CipherNotPreferred	the runner's suites here include ones not built (RSA key exchange or CBC), so the first handshake finds no common suite
+fail	Resume-Server-CipherNotPreferred-TLS13	the server resumes under the ticket's suite when the client offers it, rather than refusing a resumption whose suite is not its preference; RFC 8446 4.2.11 requires only a compatible hash
+fail	Resume-Server-OmitAllPSKsOnSecondClientHello	a second ClientHello that drops the pre_shared_key the first offered is a changed hello, which RFC 8446 4.1.2 forbids and the library refuses with illegal_parameter; the runner wants missing_extension
+fail	Resume-Server-TLS12-TLS13-TLS	not diagnosed: a TLS 1.3 ClientHello carrying a TLS 1.2 ticket as both session_ticket and a PSK identity is refused with decode_error, where a full handshake is expected
+fail	SecondServerHelloNoVersion-TLS13	a known defect, not yet fixed: a ServerHello after a HelloRetryRequest without supported_versions is answered with protocol_version, where RFC 8446 4.1.4 makes the changed version an illegal_parameter; and before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	SecondServerHelloWrongVersion-TLS13	RFC 8446 4.1.4 has a client abort with illegal_parameter when the ServerHello's selected_version is not the HelloRetryRequest's, and the library does; the runner's error has no ErrorMap entry, and before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	SendBogusAlertType	an alert with an unknown description ends the connection as a fatal alert (RFC 8446 6), with no alert sent back
+fail	SendHelloRetryRequest-2-TLS13	the server takes a key share the client predicted when it is for a group the server accepts, rather than asking for its first preference with a HelloRetryRequest; RFC 8446 4.2.8 permits either
+fail	Server-JDK11-NoWorkaround-3	the server sends its compatibility ChangeCipherSpec only when the client sent a session id, which signals middlebox compatibility mode (RFC 8446 appendix D.4); the runner expects one always
+fail	ServerAuth-NoFallback-TLS13	RFC 8446 9.2 makes a TLS 1.3 ClientHello without signature_algorithms a missing_extension; the runner wants handshake_failure
+fail	ServerBogusVersion	RFC 8446 4.2.1 has a client abort with illegal_parameter when supported_versions selects a version it did not offer; the runner wants protocol_version
+fail	ServerNameExtensionServer-TLS-TLS12	the server acknowledges server_name only when it chose its identity by that name, as RFC 6066 3 describes ("in this event"); with no named identity it sends none
+fail	ServerNameExtensionServer-TLS-TLS13	the server acknowledges server_name only when it chose its identity by that name, as RFC 6066 3 describes ("in this event"); with no named identity it sends none
+fail	SupportTicketsWithSessionID	a server resumes by ticket alone and keeps no session id cache
+fail	SupportedCurves-ServerHello-TLS12	supported_groups is not defined for a TLS 1.2 ServerHello (RFC 8422 5.2), and the client refuses it with unsupported_extension; BoringSSL tolerates it
+fail	SupportedVersionSelection-TLS12	RFC 8446 4.2.1 has a client abort with illegal_parameter when supported_versions selects a version prior to TLS 1.3; the runner wants unsupported_extension
+fail	TLS12-NoTicket-NoMint	a server resumes by ticket alone and keeps no session id cache
+fail	TLS12NoSessionID-TLS13	a client that offers only TLS 1.2 still sends a random session id; RFC 5246 7.4.1.2 and RFC 5077 3.4 allow it
+fail	TLS13-EmptyRecords-TLS	RFC 8446 5.4 makes an encrypted record with no non-zero content-type octet an unexpected_message; the runner wants bad_record_mac
+fail	TLS13-HRR-InvalidCompressionMethod	a HelloRetryRequest compression method other than null is a field value the version forbids, which the library answers with illegal_parameter (RFC 8446 6.2); the runner wants decode_error
+fail	TLS13-InvalidCompressionMethod	a ServerHello compression method other than null is a field value the version forbids, which the library answers with illegal_parameter (RFC 8446 6.2); the runner wants decode_error
+fail	TLS13-OnlyPadding-TLS	RFC 8446 5.4 makes an encrypted record with no non-zero content-type octet an unexpected_message; the runner wants bad_record_mac
+fail	TolerateServerNameAck-TLS-TLS12	RFC 6066 3 says a server MUST NOT acknowledge server_name when resuming, and the client refuses one that does with illegal_parameter
+fail	TooManyKeyUpdates	RFC 8446 4.6.3 sets no limit on KeyUpdates, and the library sets none
+fail	TrailingDataWithFinished-Client-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	TrailingDataWithFinished-Resume-Client-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	TrailingMessageData-TLS13-EncryptedExtensions-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	TrailingMessageData-TLS13-ServerCertificate-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	TrailingMessageData-TLS13-ServerCertificateVerify-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	Unclean-Shutdown	the runner closes without close_notify, and the shim reports the truncation as the library does, not as BoringSSL's shutdown result
+fail	UnencryptedEncryptedExtensions	RFC 8446 5 makes an unexpected record type an unexpected_message, and a plaintext handshake record after the keys change is one; the runner wants bad_record_mac
+fail	UnexpectedUnencryptedExtension-Client-TLS13	the client sent ALPN, so ALPN in a TLS 1.3 ServerHello is an extension it offered in a message not specified for it, which RFC 8446 4.2 makes illegal_parameter; the runner wants unsupported_extension (and, as it notes, cannot read the plaintext alert)
+fail	UnknownExtension-Client-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	UnofferedExtension-Client-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	UnsolicitedServerNameAck-TLS-TLS12	the shim's client always sends server_name, the name its certificate is checked against (`test` without -host-name), so the acknowledgment is not unsolicited
+fail	UnsolicitedServerNameAck-TLS-TLS13	the shim's client always sends server_name, the name its certificate is checked against (`test` without -host-name), so the acknowledgment is not unsolicited
+fail	V2ClientHello-WarningAlertPrefix	SSLv2-compatible ClientHellos are not accepted, and a warning alert before the hello is fatal
+fail	WrongMessageType-TLS13-CertificateRequest-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	WrongMessageType-TLS13-EncryptedExtensions-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	WrongMessageType-TLS13-ServerCertificate-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	WrongMessageType-TLS13-ServerCertificateVerify-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	WrongMessageType-TLS13-ServerFinished-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+
+unimplemented	-accepted-peer-cert-types	raw public keys (RFC 7250) are not built
+unimplemented	-advertise-empty-npn	NPN is not built (ALPN is)
+unimplemented	-advertise-npn	NPN is not built (ALPN is)
+unimplemented	-allow-hint-mismatch	the split handshake and its hints are BoringSSL's own
+unimplemented	-allow-unknown-alpn-protos	the API has no such callback
+unimplemented	-alps-use-new-codepoint	ALPS (application_settings) is not built
+unimplemented	-application-settings	ALPS (application_settings) is not built
+unimplemented	-available-client-cert-types	raw public keys (RFC 7250) are not built
+unimplemented	-available-trust-anchors	trust anchor identifiers are not built
+unimplemented	-cert-file	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-cert-properties	trust anchor identifiers are not built
+unimplemented	-cnsa-202407	BoringSSL's compliance policies are its own
+unimplemented	-cnsa1-202603	BoringSSL's compliance policies are its own
+unimplemented	-cnsa2-202603	BoringSSL's compliance policies are its own
+unimplemented	-curves-flags	an option of BoringSSL's own shim
+unimplemented	-defer-alps	ALPS (application_settings) is not built
+unimplemented	-dtls	DTLS is not built
+unimplemented	-ech-config-list	Encrypted ClientHello is not built
+unimplemented	-ech-server-config	Encrypted ClientHello is not built
+unimplemented	-enable-channel-id	Channel ID is not built
+unimplemented	-enable-ech-grease	Encrypted ClientHello is not built
+unimplemented	-enable-grease	GREASE is not sent
+unimplemented	-enable-ocsp-stapling	OCSP stapling (status_request) is not built
+unimplemented	-enable-signed-cert-timestamps	signed certificate timestamps are not built
+unimplemented	-expect-advertised-alpn	the API reports no such value
+unimplemented	-expect-certificate-types	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-expect-channel-id	Channel ID is not built
+unimplemented	-expect-cipher-aes	the API reports no such value
+unimplemented	-expect-client-ca-list	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-expect-msg-callback	the API has no such callback
+unimplemented	-expect-no-session	the API reports no such value
+unimplemented	-expect-no-session-id	a server resumes by ticket alone and issues no session ids
+unimplemented	-expect-not-resumable-across-names	the API reports no such value
+unimplemented	-expect-peer-signature-algorithm	the API reports no such value
+unimplemented	-expect-peer-verify-pref	the API reports no such value
+unimplemented	-expect-resumable-across-names	the API reports no such value
+unimplemented	-expect-secure-renegotiation	the API reports no such value
+unimplemented	-expect-session-id	a server resumes by ticket alone and issues no session ids
+unimplemented	-expect-ticket-age-skew	the API reports no such value
+unimplemented	-expect-ticket-renewal	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
+unimplemented	-expect-verify-result	the API has no such callback
+unimplemented	-export-keying-material	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-export-traffic-secrets	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-fail-cert-callback	the API has no such callback
+unimplemented	-fail-early-callback	the API has no such callback
+unimplemented	-fail-early-callback-ech-rewind	Encrypted ClientHello is not built
+unimplemented	-fallback-scsv	TLS_FALLBACK_SCSV is not sent: a client never falls back
+unimplemented	-false-start	False Start is not done
+unimplemented	-fips-202205	BoringSSL's compliance policies are its own
+unimplemented	-fips-202609	BoringSSL's compliance policies are its own
+unimplemented	-forbid-renegotiation-after-handshake	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-handshake-twice	an option of BoringSSL's own shim
+unimplemented	-initial-timeout-duration-ms	DTLS is not built
+unimplemented	-install-cert-compression-algs	certificate compression (RFC 8879) is not built
+unimplemented	-install-ddos-callback	the API has no such callback
+unimplemented	-install-one-cert-compression-alg	certificate compression (RFC 8879) is not built
+unimplemented	-jdk11-workaround	BoringSSL's JDK 11 workaround is its own
+unimplemented	-key-shares	the client sends one key share, for its first group; which ones is not set by the caller
+unimplemented	-max-cert-list	the certificate size cap is a GTLS_Limits field, not a per-test value
+unimplemented	-max-send-fragment	the API has no record size setting
+unimplemented	-max-version	TLS below 1.2 is not built
+unimplemented	-mtu	DTLS is not built
+unimplemented	-must-match-issuer	trust anchor identifiers are not built
+unimplemented	-new-delegated-credential	delegated credentials are not built
+unimplemented	-new-psk-credential	external PSKs are not built (the PSK fields are reserved)
+unimplemented	-new-rpk-credential	raw public keys (RFC 7250) are not built
+unimplemented	-new-spake2plusv1-credential	PAKE credentials are not built
+unimplemented	-no-key-shares	the client always sends a key share
+unimplemented	-no-legacy-server-connect	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-no-op-extra-handshake	an option of BoringSSL's own shim
+unimplemented	-no-server-name-ack	the API has no such callback
+unimplemented	-no-ticket	a client always asks for a ticket
+unimplemented	-no-tls13	no version this library has is left enabled
+unimplemented	-ocsp-response	OCSP stapling (status_request) is not built
+unimplemented	-on-handshaker-cipher	the split handshake and its hints are BoringSSL's own
+unimplemented	-on-handshaker-curves	the split handshake and its hints are BoringSSL's own
+unimplemented	-on-initial-application-settings	ALPS (application_settings) is not built
+unimplemented	-on-initial-new-psk-credential	external PSKs are not built (the PSK fields are reserved)
+unimplemented	-on-initial-retain-only-sha256-client-cert	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-on-initial-session-id-context	a server resumes by ticket alone and issues no session ids
+unimplemented	-on-resume-allow-hint-mismatch	the split handshake and its hints are BoringSSL's own
+unimplemented	-on-resume-application-settings	ALPS (application_settings) is not built
+unimplemented	-on-resume-early-write-after-message	an option of BoringSSL's own shim
+unimplemented	-on-resume-ech-config-list	Encrypted ClientHello is not built
+unimplemented	-on-resume-expect-no-session	the API reports no such value
+unimplemented	-on-resume-export-keying-material	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-on-resume-new-spake2plusv1-credential	PAKE credentials are not built
+unimplemented	-on-resume-read-with-unfinished-write	an option of BoringSSL's own shim
+unimplemented	-on-resume-retain-only-sha256-client-cert	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-on-resume-shim-initial-write	an option of BoringSSL's own shim
+unimplemented	-on-resume-verify-fail	the API has no such callback
+unimplemented	-on-retry-expect-no-session	the API reports no such value
+unimplemented	-peek-then-read	the API has no peek
+unimplemented	-permute-extensions	the ClientHello's extension order is fixed
+unimplemented	-private-key-delay-ms	the API has no such callback
+unimplemented	-psk	external PSKs are not built (the PSK fields are reserved)
+unimplemented	-quic	the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport
+unimplemented	-quic-transport-params	the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport
+unimplemented	-quic-use-legacy-codepoint	the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport
+unimplemented	-read-with-unfinished-write	an option of BoringSSL's own shim
+unimplemented	-reject-alpn	the API has no such callback
+unimplemented	-reject-unusable-ech-config	Encrypted ClientHello is not built
+unimplemented	-renegotiate-explicit	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-renegotiate-freely	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-renegotiate-ignore	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-renegotiate-once	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
+unimplemented	-request-server-padding	the server padding extension is not built
+unimplemented	-requested-trust-anchors	trust anchor identifiers are not built
+unimplemented	-require-any-client-certificate	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-resumption-across-names-enabled	the API reports no such value
+unimplemented	-reverify-on-resume	the API has no such callback
+unimplemented	-select-empty-next-proto	NPN is not built (ALPN is)
+unimplemented	-select-next-proto	NPN is not built (ALPN is)
+unimplemented	-send-alert	the API sends only the alerts the library decides on
+unimplemented	-send-channel-id	Channel ID is not built
+unimplemented	-server-supported-groups-hint	the client sends one key share, for its first group; which ones is not set by the caller
+unimplemented	-server-supports-padding	the server padding extension is not built
+unimplemented	-session-id-context	a server resumes by ticket alone and issues no session ids
+unimplemented	-signed-cert-timestamps	signed certificate timestamps are not built
+unimplemented	-srtp-profiles	DTLS-SRTP is not built
+unimplemented	-ticket-key	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
+unimplemented	-tls-unique	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-tls13-ciphers	the TLS 1.3 suite list is not set from BoringSSL's flag
+unimplemented	-trust-cert	a client needs an anchor: there is no mode that skips the chain check
+unimplemented	-use-custom-verify-callback	the API has no such callback
+unimplemented	-use-early-callback	the API has no such callback
+unimplemented	-use-exporter-between-reads	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-use-ocsp-callback	OCSP stapling (status_request) is not built
+unimplemented	-use-old-client-cert-callback	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
+unimplemented	-use-ticket-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
+unimplemented	-verify-fail	the API has no such callback
+unimplemented	-verify-peer	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-verify-prefs	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
+unimplemented	-write-different-record-sizes	the API has no record size setting

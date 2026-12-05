@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
+#
+# Copyright (C) 2026 Corey Pennycuff
+#
+# This file is part of Ghoti.io TLS.
+#
+# Ghoti.io TLS is free software: you can redistribute it and/or modify it
+# under the terms of the GNU Lesser General Public License version 3 as
+# published by the Free Software Foundation.
+"""BoringSSL's test runner against tests/bogo/shim.c, every result pinned.
+
+    bogo_gate.py --shim PATH [--only PATTERNS] [-j N] [--discover OUT] [--plant NAME] [--anchors]
+
+The runner (ssl/test/runner, in Go) is not linked or vendored. `tools/fetch.sh
+--bogo` fetches it at a pinned commit, hash-checked, with its Go modules
+checked against its go.sum, into .cache/bogo (or $GHOTI_TLS_BOGO_CACHE); this
+gate compiles it there, offline, and runs it in the pinned Go image
+(podman, or $GHOTI_CONTAINER_ENGINE) with the network off. The runner starts
+the shim once per test, the shim connects back to it over the loopback, and
+the runner plays the peer: a correct one, or one that misbehaves on purpose.
+
+What is pinned is tests/bogo/results.txt: the result of every test the runner
+has, PASS, FAIL or UNIMPLEMENTED (the shim exits 89 for a test that needs what
+the library does not have). The runner's configuration is tests/bogo/
+config.json, in its own format: the tests it does not run, each with its
+reason, the map from the runner's error names to what the shim prints, and
+the half-RTT ticket count. tests/bogo/reasons.txt gives the reasons JSON
+cannot carry: one for every entry of the error map (`map`), every pinned
+failure (`fail`, by glob) and every reason the shim gives for a test it
+cannot run (`unimplemented`). A run whose results differ from the pins in any
+way - a test that passed failing, a pinned failure passing, a test added or
+gone - fails, naming each test that moved; so does a passing count below the
+floor, and an unimplemented test for a reason reasons.txt does not list.
+
+  --only P       run only the tests matching P (the runner's -test syntax:
+                 globs, separated by `;`); the floor is then not applied, and
+                 it is not a pass of the gate.
+  --discover OUT run every test and write what results.txt would pin to OUT,
+                 each failure's error and each unimplemented reason to
+                 OUT.errors.json, and the failures grouped by error to
+                 stdout (a tool for writing the pins; it checks nothing).
+  --plant NAME   build a scratch copy of the tree with a defect planted (see
+                 PLANTS), and require each runner test it names to pass
+                 unplanted, as pinned, and to fail planted.
+  --anchors      check the pins' form and that they agree with each other,
+                 that the floor is what results.txt pins, that every reason
+                 reasons.txt gives is one the shim can give, that the runner
+                 pins here are fetch.sh's, and that every plant applies
+                 exactly once and is run by `make bogo-plants`. Needs no
+                 runner, no engine and no build, so `make test` runs it.
+"""
+
+import argparse
+import collections
+import fnmatch
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import interop as base  # noqa: E402
+
+ROOT = base.ROOT
+ENGINE = base.ENGINE
+BOGO = os.path.join(ROOT, "tests", "bogo")
+CONFIG = os.path.join(BOGO, "config.json")
+REASONS = os.path.join(BOGO, "reasons.txt")
+RESULTS = os.path.join(BOGO, "results.txt")
+SHIM_SOURCE = os.path.join(BOGO, "shim.c")
+CACHE = os.environ.get("GHOTI_TLS_BOGO_CACHE", os.path.join(ROOT, ".cache", "bogo"))
+BUILD = os.path.join(ROOT, "build", "bogo")
+
+# The runner: BoringSSL's commit, the SHA-256 of GitHub's archive of it, and
+# the Go image its go.mod asks for, by digest. tools/fetch.sh carries the same
+# three; --anchors holds them equal.
+COMMIT = "28b35f3b3e55ea27a855a513bfe68bace2d56d66"
+ARCHIVE_PIN = "de7ee70acb96e5fb2c6beacdfcf94ad0ee285614f6a3e1b03084c598216a56a8"
+GO_IMAGE = ("docker.io/library/golang:1.27.4-trixie"
+            "@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee")
+
+MAX_WORKERS = 4         # the runner's own concurrency, at most
+PASS_FLOOR = 732          # tests that must pass; --anchors holds it equal to results.txt's count
+RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
+UNKNOWN_FLAG = "a flag this shim does not know"
+
+
+# ----------------------------------------------------------------------------- the pins
+
+def read_results(path=RESULTS):
+    """{test: result} from results.txt, and the problems with its form."""
+    results, problems = {}, []
+    with open(path) as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 2 or parts[0] not in RESULT_WORDS:
+                problems.append("results.txt:%d: not `<%s><TAB><test>`" % (n, "|".join(RESULT_WORDS)))
+                continue
+            if parts[1] in results:
+                problems.append("results.txt:%d: %s is pinned twice" % (n, parts[1]))
+            results[parts[1]] = parts[0]
+    names = [l.split("\t")[1] for l in open(path) if l.strip() and not l.startswith("#") and "\t" in l]
+    if names != sorted(names):
+        problems.append("results.txt is not sorted by test name")
+    return results, problems
+
+
+def read_reasons(path=REASONS):
+    """{"map": {canonical: reason}, "fail": [(glob, reason)], "unimplemented": [(flag, reason)]}."""
+    out = {"map": {}, "fail": [], "unimplemented": []}
+    problems = []
+    with open(path) as f:
+        for n, line in enumerate(f, 1):
+            line = line.rstrip("\n")
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3 or parts[0] not in out or not parts[1] or not parts[2].strip():
+                problems.append("reasons.txt:%d: not `map|fail|unimplemented<TAB><what><TAB><reason>`" % n)
+                continue
+            kind, what, why = parts
+            if kind == "map":
+                if what in out["map"]:
+                    problems.append("reasons.txt:%d: the error %s has two reasons" % (n, what))
+                out["map"][what] = why
+            else:
+                if (what, why) in out[kind]:
+                    problems.append("reasons.txt:%d: a line given twice" % n)
+                out[kind].append((what, why))
+    return out, problems
+
+
+def read_config(path=CONFIG):
+    with open(path) as f:
+        config = json.load(f)
+    problems = []
+    allowed = {"DisabledTests", "ErrorMap", "HalfRTTTickets"}
+    for k in config:
+        if k not in allowed:
+            problems.append("config.json has %s, which this gate does not expect" % k)
+    for glob, why in sorted(config.get("DisabledTests", {}).items()):
+        if not isinstance(why, str) or not why.strip():
+            problems.append("config.json disables %s without a reason" % glob)
+    for canon, subs in sorted(config.get("ErrorMap", {}).items()):
+        if not isinstance(subs, list) or not subs or not all(isinstance(s, str) and s for s in subs):
+            problems.append("config.json maps %s to %r: a list of strings the shim prints, never empty, "
+                            "because an empty list matches any failure" % (canon, subs))
+    return config, problems
+
+
+def fail_reason(name, reasons):
+    for glob, why in reasons["fail"]:
+        if fnmatch.fnmatchcase(name, glob):
+            return why
+    return None
+
+
+def pins_problems(results, reasons, config):
+    """What must hold among the pins, without running anything."""
+    problems = []
+    fails = [t for t, r in results.items() if r == "FAIL"]
+    for t in sorted(fails):
+        if fail_reason(t, reasons) is None:
+            problems.append("%s is pinned as FAIL with no `fail` line in reasons.txt to say why" % t)
+    for glob, _ in reasons["fail"]:
+        if not any(fnmatch.fnmatchcase(t, glob) for t in fails):
+            problems.append("reasons.txt explains failures of %s, and no pinned failure matches it" % glob)
+    for glob, _ in reasons["fail"]:
+        passing = [t for t, r in results.items() if r == "PASS" and fnmatch.fnmatchcase(t, glob)]
+        if passing:
+            problems.append("reasons.txt's failure glob %s also matches %s, which is pinned as PASS: "
+                            "a glob must say why exactly the tests it names fail" % (glob, passing[0]))
+    emap = config.get("ErrorMap", {})
+    for canon in sorted(set(emap) - set(reasons["map"])):
+        problems.append("config.json maps %s with no `map` line in reasons.txt" % canon)
+    for canon in sorted(set(reasons["map"]) - set(emap)):
+        problems.append("reasons.txt explains the mapping of %s, which config.json does not map" % canon)
+    for glob in sorted(config.get("DisabledTests", {})):
+        hit = [t for t in results if fnmatch.fnmatchcase(t, glob)]
+        if hit:
+            problems.append("config.json disables %s, and results.txt pins %s, which it matches" % (glob, hit[0]))
+    count = sum(1 for r in results.values() if r == "PASS")
+    if count != PASS_FLOOR:
+        problems.append("PASS_FLOOR is %d and results.txt pins %d passes: the two must be equal"
+                        % (PASS_FLOOR, count))
+    return problems
+
+
+def shim_reasons_problems(reasons):
+    """Every `unimplemented` reason must be one the shim gives: a WHY_ definition or a literal in shim.c."""
+    with open(SHIM_SOURCE) as f:
+        text = f.read()
+    literals = set(re.findall(r'"((?:[^"\\]|\\.)*)"', text))
+    problems = []
+    for flag, why in reasons["unimplemented"]:
+        if why not in literals:
+            problems.append("reasons.txt gives %s as the reason for %s, and the shim never says it" % (why, flag))
+    if any(why == UNKNOWN_FLAG for _, why in reasons["unimplemented"]):
+        problems.append("reasons.txt lists %r as a reason: a flag the shim does not know is a gap in the shim, "
+                        "to be implemented or declared, never a reason" % UNKNOWN_FLAG)
+    return problems
+
+
+def fetch_pins_problems():
+    """The runner pins here and in tools/fetch.sh must be the same three."""
+    with open(os.path.join(ROOT, "tools", "fetch.sh")) as f:
+        text = f.read()
+    problems = []
+    for var, mine in (("BOGO_COMMIT", COMMIT), ("BOGO_PIN", ARCHIVE_PIN), ("BOGO_GO_IMAGE", GO_IMAGE)):
+        m = re.search(r"^%s=(\S+)$" % var, text, re.M)
+        if m is None or m.group(1) != mine:
+            problems.append("tools/fetch.sh's %s is %s; this gate pins %s"
+                            % (var, m.group(1) if m else "missing", mine))
+    return problems
+
+
+# ------------------------------------------------------------------------------ running
+
+def engine_problem():
+    """None when the runner can be run, else what is missing."""
+    if shutil.which(ENGINE) is None:
+        return "no container engine (%s)" % ENGINE
+    stamp = os.path.join(CACHE, "PIN")
+    try:
+        with open(stamp) as f:
+            have = f.read().strip()
+    except OSError:
+        have = None
+    if have != "%s %s" % (COMMIT, ARCHIVE_PIN):
+        return ("%s does not hold the pinned runner (it holds %r); fetch it with tools/fetch.sh --bogo"
+                % (CACHE, have))
+    r = subprocess.run([ENGINE, "image", "exists", GO_IMAGE], capture_output=True)
+    if r.returncode != 0:
+        return "the Go image %s is not present (%s pull it)" % (GO_IMAGE, ENGINE)
+    return None
+
+
+def podman(mounts, workdir, env, argv):
+    """A command in the Go image, with the network off, as the calling user."""
+    cmd = [ENGINE, "run", "--rm", "--network", "none", "--userns=keep-id",
+           "--security-opt", "label=disable", "-w", workdir]
+    for path, mode in mounts:
+        cmd += ["-v", "%s:%s:%s" % (path, path, mode)]
+    for k, v in env.items():
+        cmd += ["-e", "%s=%s" % (k, v)]
+    return cmd + [GO_IMAGE] + argv
+
+
+def build_runner():
+    """Compile the runner's test binary from the fetched source, offline. Returns why it failed, or None."""
+    os.makedirs(BUILD, exist_ok=True)
+    binary = os.path.join(BUILD, "runner.test")
+    stamp = os.path.join(BUILD, "runner.stamp")
+    want = "%s %s %s" % (COMMIT, ARCHIVE_PIN, GO_IMAGE)
+    if os.path.exists(binary) and os.path.exists(stamp) and open(stamp).read().strip() == want:
+        return None
+    env = {"HOME": "/tmp", "GOFLAGS": "-mod=readonly", "GOPROXY": "off", "GOSUMDB": "off",
+           "GOTOOLCHAIN": "local", "GOMODCACHE": os.path.join(CACHE, "gomod"),
+           "GOCACHE": os.path.join(BUILD, "gocache")}
+    r = subprocess.run(podman([(CACHE, "ro"), (BUILD, "rw")], os.path.join(CACHE, "src"), env,
+                              ["go", "test", "-c", "-o", binary, "./ssl/test/runner/"]),
+                       capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(binary):
+        return "the runner did not compile:\n%s" % (r.stderr[-1500:])
+    with open(stamp, "w") as f:
+        f.write(want + "\n")
+    return None
+
+
+def run_runner(shim, only=None, workers=MAX_WORKERS):
+    """Run the runner against @p shim. Returns ({test: result}, {test: error}, [(flag, why)], why-not)."""
+    out = tempfile.mkdtemp(prefix="run.", dir=BUILD)
+    try:
+        log = os.path.join(out, "unimplemented.log")
+        js = os.path.join(out, "results.json")
+        shim = os.path.abspath(shim)
+        prefix = os.environ.get("PREFIX")
+        mounts = [(BUILD, "rw"), (os.path.dirname(shim), "ro"), (BOGO, "ro")]
+        if prefix:
+            mounts.append((os.path.abspath(prefix), "ro"))
+        argv = ["./runner.test", "-shim-path", shim, "-shim-config", CONFIG,
+                "-num-workers", str(max(1, min(workers, MAX_WORKERS))),
+                "-allow-unimplemented", "-pipe", "-json-output", js]
+        if only:
+            argv += ["-test", only]
+        r = subprocess.run(podman(mounts, BUILD, {"GTLS_BOGO_LOG": log}, argv), capture_output=True, text=True)
+        if not os.path.exists(js):
+            return None, None, None, ("the runner wrote no results (rc %d):\n%s\n%s"
+                                      % (r.returncode, r.stdout[-1200:], r.stderr[-1200:]))
+        with open(js) as f:
+            doc = json.load(f)
+        if doc.get("interrupted"):
+            return None, None, None, "the runner was interrupted"
+        results, errors = {}, {}
+        word = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "UNIMPLEMENTED"}
+        for name, t in doc.get("tests", {}).items():
+            if t.get("actual") not in word:
+                return None, None, None, "the runner reported %r for %s" % (t.get("actual"), name)
+            results[name] = word[t["actual"]]
+            if t["actual"] == "FAIL":
+                errors[name] = t.get("error", "")
+        unimpl = []
+        if os.path.exists(log):
+            with open(log) as f:
+                for line in f:
+                    parts = line.rstrip("\n").split("\t", 1)
+                    unimpl.append((parts[0], parts[1] if len(parts) > 1 else ""))
+        return results, errors, unimpl, None
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def unimplemented_problems(unimpl, reasons):
+    """Every reason the shim gave must be a reasons.txt line for that flag."""
+    problems = []
+    seen = collections.Counter(unimpl)
+    for (flag, why), n in sorted(seen.items()):
+        if why == UNKNOWN_FLAG:
+            problems.append("the shim does not know the flag %s (%d tests): implement it or declare it" % (flag, n))
+            continue
+        if not any(fnmatch.fnmatchcase(flag, g) and why == w for g, w in reasons["unimplemented"]):
+            problems.append("the shim refused %s (%d tests) with %r, which reasons.txt does not list for it"
+                            % (flag, n, why))
+    return problems
+
+
+def first_lines(text, n=6):
+    lines = [l for l in text.splitlines() if l.strip()]
+    return " / ".join(l.strip() for l in lines[:n])[:400]
+
+
+def compare(results, errors, pinned, scope=None):
+    """The tests whose result is not the pinned one, as lines naming each."""
+    diffs = []
+    names = set(results) | (set(pinned) if scope is None else set())
+    for t in sorted(names):
+        have, want = results.get(t), pinned.get(t)
+        if have == want:
+            continue
+        if want is None:
+            diffs.append("%s: %s, and results.txt does not pin it (a new test?)" % (t, have))
+        elif have is None:
+            diffs.append("%s: pinned as %s, and the runner did not run it" % (t, want))
+        else:
+            line = "%s: pinned as %s, now %s" % (t, want, have)
+            if have == "FAIL":
+                line += ": " + first_lines(errors.get(t, ""))
+            diffs.append(line)
+    return diffs
+
+
+# ------------------------------------------------------------------------------- plants
+
+SHIM_TARGET = "build/linux/release/apps/bogo/shim"
+
+# name: (an interop.py plant whose edit is made here too, or (file, old, new) of its own;
+#        the runner tests that must pass unplanted, as pinned, and fail planted).
+PLANTS = {
+    # The record nonce: every AEAD record of either version is sealed wrong.
+    "record-nonce": ("record-nonce",
+                     ["Basic-Client-TLS-Sync", "ExtendedMasterSecret-TLS12-Client"]),
+    # The server's TLS 1.2 downgrade sentinel (RFC 8446 section 4.1.3) is not written.
+    "server-downgrade-sentinel": ("tls12-server-sentinel-written",
+                                  ["Downgrade-TLS12-Server-TLS"]),
+    # The client stops checking for the TLS 1.2 sentinel.
+    "client-downgrade-sentinel": (
+        ("src/client/client.c",
+         "(sentinel == 2 && (c->context->versions & GTLS_VERSION_TLS13) != 0)",
+         "(0)"),
+        ["Downgrade-TLS12-Client-TLS"]),
+    # The extended master secret's label (RFC 7627 section 4).
+    "ems-label": (
+        ("src/schedule/schedule12.c",
+         'static const char kExtendedMaster[] = "extended master secret";',
+         'static const char kExtendedMaster[] = "extended master secreu";'),
+        ["ExtendedMasterSecret-TLS12-Client", "ExtendedMasterSecret-TLS12-Server"]),
+    # TLS 1.2's server Finished label (RFC 5246 section 7.4.9).
+    "tls12-finished-label": (
+        ("src/schedule/schedule12.c",
+         'static const char kServerFinished[] = "server finished";',
+         'static const char kServerFinished[] = "server finishee";'),
+        ["ExtendedMasterSecret-TLS12-Client", "ExtendedMasterSecret-TLS12-Server"]),
+    # TLS 1.3's finished key label (RFC 8446 section 4.4.4).
+    "tls13-finished-label": (
+        ("src/schedule/schedule.c",
+         'gtls_hkdf_expand_label(hash, base_key, hlen, "finished", NULL, 0,',
+         'gtls_hkdf_expand_label(hash, base_key, hlen, "finishee", NULL, 0,'),
+        ["Basic-Client-TLS-Sync"]),
+}
+
+
+def plant_edit(name):
+    src = PLANTS[name][0]
+    if isinstance(src, tuple):
+        return src
+    rel, old, new, _ = base.PLANTS[src]
+    return rel, old, new
+
+
+def plant_problems(results):
+    problems = []
+    for n, (src, must) in sorted(PLANTS.items()):
+        if not isinstance(src, tuple) and src not in base.PLANTS:
+            problems.append("the plant %s names %s, which interop.py no longer has" % (n, src))
+            continue
+        rel, old, _ = plant_edit(n)
+        with open(os.path.join(ROOT, rel)) as f:
+            count = f.read().count(old)
+        if count != 1:
+            problems.append("plant %s: its text occurs %d times in %s (stale plant)" % (n, count, rel))
+        if not must:
+            problems.append("plant %s names no runner test" % n)
+        for m in must:
+            if results.get(m) != "PASS":
+                problems.append("plant %s names %s, which results.txt pins as %s, not PASS"
+                                % (n, m, results.get(m, "nothing")))
+    try:
+        with open(os.path.join(ROOT, "Makefile")) as f:
+            text = f.read()
+        rule = text[text.index("\nbogo-plants:"):]
+        rule = rule[:rule.index("\n\n")]
+        named = set(re.findall(r"[\w-]+", rule))
+        for n in PLANTS:
+            if n not in named:
+                problems.append("the plant %s is not run by `make bogo-plants`" % n)
+    except (OSError, ValueError):
+        problems.append("could not read the bogo-plants rule from the Makefile")
+    return problems
+
+
+def plant_run(name, pinned, args):
+    if name not in PLANTS:
+        print("unknown plant %r; the plants are: %s" % (name, ", ".join(sorted(PLANTS))))
+        return 2
+    rel, old, new = plant_edit(name)
+    must = PLANTS[name][1]
+    scratch, planted, why = base.build_planted(name, rel, old, new, target=SHIM_TARGET)
+    try:
+        if why:
+            print(why)
+            return 1
+        only = ";".join(must)
+        good, gerr, _, why = run_runner(args.shim, only, args.j)
+        if why is None:
+            bad, berr, _, why = run_runner(planted, only, args.j)
+        if why is not None:
+            print("plant %s: %s" % (name, why))
+            return 1
+        status = 0
+        for t in must:
+            if good.get(t) != pinned.get(t):
+                print("plant %s: %s is %s BEFORE the plant, not as pinned (%s), so nothing was measured"
+                      % (name, t, good.get(t), pinned.get(t)))
+                status = 1
+            elif bad.get(t) != "FAIL":
+                print("plant %s: %s is still %s with the defect planted" % (name, t, bad.get(t)))
+                status = 1
+            else:
+                print("plant %s: %s passes, and fails with the defect planted (%s)"
+                      % (name, t, first_lines(berr.get(t, ""), 4)[:160]))
+        return status
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------------- main
+
+def discover(results, errors, unimpl, path):
+    with open(path, "w") as f:
+        f.write("# What tools/oracle/bogo_gate.py --discover wrote: one line per runner test.\n")
+        for t in sorted(results):
+            f.write("%s\t%s\n" % (results[t], t))
+    with open(path + ".errors.json", "w") as f:
+        json.dump({"errors": errors, "unimplemented": unimpl}, f, indent=1, sort_keys=True)
+    counts = collections.Counter(results.values())
+    print("%d tests: %s" % (len(results), ", ".join("%d %s" % (counts[w], w) for w in RESULT_WORDS)))
+    groups = collections.defaultdict(list)
+    for t, e in errors.items():
+        m = re.search(r"stderr:\n\t\t(.*)", e)
+        key = "%s | %s" % (e.split("\n")[0], re.sub(r"\d+", "N", m.group(1))[:110] if m else "")
+        groups[key].append(t)
+    for key, ts in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        print("%5d  %s  e.g. %s" % (len(ts), key, ", ".join(sorted(ts)[:3])))
+    for (flag, why), n in collections.Counter(unimpl).most_common():
+        print("%5d  unimplemented  %s: %s" % (n, flag, why))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--shim", default=os.path.join(ROOT, SHIM_TARGET))
+    ap.add_argument("--only")
+    ap.add_argument("-j", type=int, default=MAX_WORKERS)
+    ap.add_argument("--discover")
+    ap.add_argument("--plant")
+    ap.add_argument("--anchors", action="store_true")
+    args = ap.parse_args()
+
+    results, problems = read_results()
+    reasons, more = read_reasons()
+    problems += more
+    config, more = read_config()
+    problems += more
+    problems += pins_problems(results, reasons, config)
+    problems += shim_reasons_problems(reasons)
+    problems += fetch_pins_problems()
+    problems += plant_problems(results)
+    if args.anchors:
+        for p in problems:
+            print("bogo: %s" % p, file=sys.stderr)
+        if not problems:
+            counts = collections.Counter(results.values())
+            print("bogo: %d runner tests pinned (%s), each failure with its reason, the floor as pinned; "
+                  "%d plants, each applying exactly once"
+                  % (len(results), ", ".join("%d %s" % (counts[w], w.lower()) for w in RESULT_WORDS), len(PLANTS)))
+        return 1 if problems else 0
+    if problems and not args.discover:
+        for p in problems:
+            print("bogo: %s" % p, file=sys.stderr)
+        return 2
+    if not os.path.exists(args.shim):
+        print("bogo: %s was not built (make %s)" % (args.shim, SHIM_TARGET), file=sys.stderr)
+        return 2
+    why = engine_problem() or build_runner()
+    if why:
+        print("### bogo: the reference is not reachable ###\n%s" % why, file=sys.stderr)
+        print("The bogo gate was NOT run: that is not a pass.", file=sys.stderr)
+        return 1
+    print("reference: BoringSSL's runner at %s in %s (%s)" % (COMMIT, GO_IMAGE, ENGINE), flush=True)
+    if args.plant:
+        return plant_run(args.plant, results, args)
+
+    have, errors, unimpl, why = run_runner(args.shim, args.only if not args.discover else None, args.j)
+    if why:
+        print("### bogo: %s ###" % why, file=sys.stderr)
+        print("The bogo gate did not finish: that is not a pass.", file=sys.stderr)
+        return 1
+    if args.discover:
+        discover(have, errors, unimpl, args.discover)
+        return 0
+
+    failures = compare(have, errors, results, scope="only" if args.only else None)
+    failures += unimplemented_problems(unimpl, reasons)
+    counts = collections.Counter(have.values())
+    print("runner tests: %d run: %s" % (len(have), ", ".join("%d %s" % (counts[w], w.lower()) for w in RESULT_WORDS)))
+    if args.only:
+        print("NOTE: --only ran a subset, so the floor was NOT applied: this is not a pass of the gate.")
+    elif counts["PASS"] < PASS_FLOOR:
+        failures.append("%d tests passed: the floor is %d" % (counts["PASS"], PASS_FLOOR))
+    if failures:
+        print("\n### bogo: %d difference(s) from the pins ###" % len(failures))
+        for f in failures:
+            print("  " + f)
+        return 1
+    print("\nbogo: every test's result is the pinned one")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

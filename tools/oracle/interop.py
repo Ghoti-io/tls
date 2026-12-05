@@ -1784,12 +1784,13 @@ def makefile_image_problems(name, image):
     return []
 
 
-def build_planted(name, rel, old, new):
+def build_planted(name, rel, old, new, target="build/linux/release/apps/examples/echo"):
     """A scratch copy of the tree (what git tracks, and what it would track) with @p old replaced by
-    @p new in @p rel, and examples/echo built in it against $PREFIX. Returns (scratch, the planted
-    echo, None), or (scratch, None, why it could not be made); the caller removes the scratch copy.
-    If copying or building raises, the scratch copy is removed here before the exception goes on.
-    The interop harnesses for other stacks plant through this too."""
+    @p new in @p rel, and @p target (examples/echo unless another is named) built in it against
+    $PREFIX. Returns (scratch, the planted binary, None), or (scratch, None, why it could not be
+    made); the caller removes the scratch copy. If copying or building raises, the scratch copy is
+    removed here before the exception goes on. The harnesses for other stacks, and the bogo gate's
+    shim, plant through this too."""
     scratch = tempfile.mkdtemp(prefix="gtls-interop-plant.")
     try:
         files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT,
@@ -1808,9 +1809,9 @@ def build_planted(name, rel, old, new):
                                    "nothing was tested" % (name, text.count(old), rel))
         open(path, "w").write(text.replace(old, new))
         prefix = os.environ.get("PREFIX")
-        build = subprocess.run(["make", "build/linux/release/apps/examples/echo", "PREFIX=%s" % prefix, "-j2"],
+        build = subprocess.run(["make", target, "PREFIX=%s" % prefix, "-j2"],
                                cwd=scratch, capture_output=True, text=True)
-        planted = os.path.join(scratch, "build/linux/release/apps/examples/echo")
+        planted = os.path.join(scratch, target)
         if build.returncode != 0 or not os.path.exists(planted):
             return scratch, None, "plant %s: the planted copy did not build:\n%s" % (name, build.stderr[-600:])
         return scratch, planted, None

@@ -389,6 +389,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles
 .PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
+.PHONY: check-bogo bogo-plants
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean
@@ -516,10 +517,11 @@ check-fuzz-ub: ## Fail unless the fuzz flags make undefined behaviour a failing 
 check-controls-anchors: ## Fail if a planted defect in tools/controls.sh no longer applies exactly once
 	@sh tools/controls.sh --anchors
 
-check-interop-anchors: ## Fail if a planted defect in the interop or tlsfuzzer harnesses no longer applies exactly once
+check-interop-anchors: ## Fail if a planted defect in the interop, tlsfuzzer or bogo harnesses no longer applies exactly once, or the bogo pins disagree
 	@python3 tools/oracle/interop.py --anchors
 	@python3 tools/oracle/interop_gnutls.py --anchors
 	@python3 tools/oracle/tlsfuzzer_gate.py --anchors
+	@python3 tools/oracle/bogo_gate.py --anchors
 
 # examples/echo.c is the peer every oracle gate drives, so what it does with
 # its options is checked here, on the loopback interface, without an oracle:
@@ -630,6 +632,31 @@ check-tlsfuzzer: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run tlsfuzzer's lis
 tlsfuzzer-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the tlsfuzzer scripts it names to differ
 	@status=0; for p in tls12-server-ems-required tls12-early-ccs tls13-ccs-anywhere tls12-server-finished tls13-server-finished; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/tlsfuzzer_gate.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
+	done; exit $$status
+
+####################################################################
+# BoringSSL's test runner
+####################################################################
+# BoringSSL's runner (ssl/test/runner), at a pinned commit, plays a peer that
+# misbehaves on purpose, in thousands of cases, against tests/bogo/shim.c,
+# which drives this library through its public API. The runner is fetched,
+# hash-checked, by `tools/fetch.sh --bogo` and runs in the pinned Go image
+# with the network off; nothing of it is linked or committed. The shim is
+# built only here, never by `all`, `install` or `test`. Every test's result
+# is pinned (tools/oracle/bogo_gate.py, tests/bogo/). PREFIX must be given.
+
+BOGO_SHIM := $(APP_DIR)/bogo/shim$(EXE_EXTENSION)
+
+$(BOGO_SHIM): tests/bogo/shim.c $(APP_DIR)/$(STATIC_TARGET) $(FLAGS_STAMP) | $(APP_DIR)/$(TARGET) $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(TLSLIBRARY) $(DEP_LIBS)
+
+check-bogo: $(BOGO_SHIM) ## Run BoringSSL's test runner against the shim, every result pinned (needs PREFIX and tools/fetch.sh --bogo)
+	@PREFIX="$(PREFIX)" python3 tools/oracle/bogo_gate.py --shim $(BOGO_SHIM)
+
+bogo-plants: $(BOGO_SHIM) ## Plant a defect, one at a time, and require the runner tests it names to fail
+	@status=0; for p in record-nonce server-downgrade-sentinel client-downgrade-sentinel ems-label tls12-finished-label tls13-finished-label; do \
+		PREFIX="$(PREFIX)" python3 tools/oracle/bogo_gate.py --shim $(BOGO_SHIM) --plant $$p || status=1; \
 	done; exit $$status
 
 ####################################################################
