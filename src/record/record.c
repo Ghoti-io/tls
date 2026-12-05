@@ -249,8 +249,9 @@ GTLS_Result gtls_record_seal(GTLS_RecordKeys * k, unsigned inner_type,
       inner_type == 0 || inner_type > 255u) {
     return GTLS_ERR_INVALID;
   }
-  if (pt_len > GTLS_RECORD_PLAIN_MAX ||
-      padding > GTLS_RECORD_PLAIN_MAX + 256u - GTLS_RECORD_TAG - 1u - pt_len) {
+  /* The content, its type and the padding together are at most 2^14 + 1
+   * bytes (RFC 8446 section 5.4): padding does not stretch a record. */
+  if (pt_len > GTLS_RECORD_PLAIN_MAX || padding > GTLS_RECORD_PLAIN_MAX - pt_len) {
     return GTLS_ERR_LIMIT;
   }
   if (k->seq >= k->limit) {
@@ -332,7 +333,10 @@ GTLS_Result gtls_record_open(GTLS_RecordKeys * k, const unsigned char * header,
     return GTLS_ERR_PROTOCOL;
   }
   pad = body - i;
-  if (pad > max_padding || i - 1u > GTLS_RECORD_PLAIN_MAX) {
+  /* The whole TLSInnerPlaintext, padding included, is at most 2^14 + 1
+   * bytes (RFC 8446 section 5.4); a peer that pads past it is refused as a
+   * record past its size, as one with too much content is. */
+  if (pad > max_padding || body > GTLS_RECORD_PLAIN_MAX + 1u) {
     (void)gsec_wipe(pt, body);
     return GTLS_ERR_LIMIT;
   }

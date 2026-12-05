@@ -508,7 +508,10 @@ header as additional data, and the outer type says application data
   failed open does not move the counter, so a forged record cannot desynchronise
   the stream.
 - **Size**: content at most 2^14, ciphertext at most 2^14 + 256, refused at the
-  header with `record_overflow` before the body is read. A handshake message
+  header with `record_overflow` before the body is read; and under TLS 1.3 the
+  content, its type and its padding at most 2^14 + 1 together (RFC 8446
+  section 5.4), so padding does not stretch a record, refused with
+  `record_overflow` once the record has authenticated. A handshake message
   may be split across records, but nothing else may come between its pieces
   (no dummy change_cipher_spec, no alert, no application data: `unexpected_message`)
   and it may not span a key change; a KeyUpdate must be the last message of
@@ -633,7 +636,7 @@ header as additional data, and the outer type says application data
 | (server, TLS 1.2, resuming) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future or one whose session had no extended master secret | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
-| a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
+| a record past its size (under 1.3, content, type and padding past 2^14 + 1 together), or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done, an empty handshake or alert record (RFC 8446 section 5.4) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | an alert record that is not two bytes and not empty | `GTLS_ERR_CORRUPT` | `decode_error` |
 | a KeyUpdate that is not 0 or 1 | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |

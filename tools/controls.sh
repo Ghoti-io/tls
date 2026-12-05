@@ -79,7 +79,7 @@ record-nonce	src/record/record.c	nonce[GTLS_IV_LEN - 1u - i] ^= (unsigned char)(
 record-nonce-byte-order	src/record/record.c	(unsigned char)(k->seq >> (8u * i));	(unsigned char)(k->seq >> (8u * (7u - i)));	testRecord
 traffic-update-label	src/record/record.c	"traffic upd"	"traffic upx"	testRecord
 record-padding-strip	src/record/record.c	for (i = body; i > 0 \&\& pt[i - 1u] == 0; i--) {	for (i = body; i > 0 \&\& 0; i--) {	testRecord
-record-padding-cap	src/record/record.c	if (pad > max_padding \|\| i - 1u > GTLS_RECORD_PLAIN_MAX) {	if ((pad > max_padding \|\| i - 1u > GTLS_RECORD_PLAIN_MAX) \&\& 0) {	testRecord
+record-padding-cap	src/record/record.c	if (pad > max_padding \|\| body > GTLS_RECORD_PLAIN_MAX + 1u) {	if ((pad > max_padding \|\| body > GTLS_RECORD_PLAIN_MAX + 1u) \&\& 0) {	testRecord
 record-seq-limit	src/record/record.c	if (k->seq >= k->limit) {\n    return GTLS_ERR_LIMIT;\n  }\n  if (out->err != GTLS_OK) {	if (0) {\n    return GTLS_ERR_LIMIT;\n  }\n  if (out->err != GTLS_OK) {	testRecord
 record-type-zero	src/record/record.c	(void)gsec_wipe(pt, body);\n    return GTLS_ERR_PROTOCOL;	(void)gsec_wipe(pt, body);\n    return GTLS_ERR_MISMATCH;	testRecord
 record-authentication	src/record/record.c	if (result != GTLS_OK) {\n    (void)gsec_wipe(pt, body);\n    return result;\n  }	if (0) {\n    (void)gsec_wipe(pt, body);\n    return result;\n  }	testRecord
@@ -123,7 +123,7 @@ sni-exact-first	src/server/server.c	    if (plen == hlen \&\& names_equal(pat, h
 sni-fallback	src/server/server.c	          if (s != 0) {\n            c->identity_index = i;	          if (1) {\n            c->identity_index = i;	testEdges
 sni-first-match	src/server/server.c	            found = 1;\n            break;	            found = 1;	testEdges
 sni-length	src/server/server.c	if (o->host.len > 255u) {	if (0) {	testEdges
-seal-padding-wrap	src/record/record.c	padding > GTLS_RECORD_PLAIN_MAX + 256u - GTLS_RECORD_TAG - 1u - pt_len	pt_len + 1u + padding > GTLS_RECORD_PLAIN_MAX + 256u - GTLS_RECORD_TAG	testEdges
+seal-padding-wrap	src/record/record.c	padding > GTLS_RECORD_PLAIN_MAX - pt_len	pt_len + 1u + padding > GTLS_RECORD_PLAIN_MAX + 1u	testEdges
 signer-length	src/server/server.c	if (result == GTLS_OK \&\& (*sig_len == 0 \|\| *sig_len > GCERT_SIG_MAX)) {	if (0) {	testEdges
 handshake-key-limit	src/client/stream.c	epoch == GTLS_EPOCH_APPLICATION ? c->limits.max_records_per_key : 0	c->limits.max_records_per_key	testEdges
 wire-room	src/client/client.c	2u * (size_t)c->limits.max_output_bytes + 4096u + GTLS_RECORD_HEADER +\n          GTLS_RECORD_CIPHER_MAX);	2u * (size_t)c->limits.max_output_bytes + 4096u);	testEdges

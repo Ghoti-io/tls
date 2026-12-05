@@ -490,6 +490,12 @@ TEST(Records, TheCapsOnSizeAreTheRfcs) {
   EXPECT_EQ(b.len, 5u + 16384 + 1 + 16);
   EXPECT_LE(b.len - 5, GTLS_RECORD_CIPHER_MAX);
   EXPECT_EQ(gtls_record_plain(GTLS_CT_HANDSHAKE, 0x0303, big.data(), big.size(), &b), GTLS_ERR_LIMIT);
+  /* Padding counts toward the 2^14 + 1 of TLSInnerPlaintext (RFC 8446
+   * section 5.4): 2^14 - 8 bytes of content take at most 8 of padding. */
+  EXPECT_EQ(gtls_record_seal(&w, GTLS_CT_APPLICATION_DATA, big.data(), 16384 - 8, 8, &b), GTLS_OK);
+  EXPECT_EQ(gtls_record_seal(&w, GTLS_CT_APPLICATION_DATA, big.data(), 16384 - 8, 9, &b), GTLS_ERR_LIMIT)
+      << "content, type and padding of 2^14 + 2 bytes";
+  EXPECT_EQ(gtls_record_seal(&w, GTLS_CT_APPLICATION_DATA, big.data(), 16384, 1, &b), GTLS_ERR_LIMIT);
   gtls_buf_free(&b);
 
   GTLS_RecordKeys r;
@@ -506,6 +512,29 @@ TEST(Records, TheCapsOnSizeAreTheRfcs) {
   EXPECT_EQ(gtls_record_open(&r, header.data(), ct.data(), 0, 100, out.data(), &n, &type), GTLS_ERR_MISMATCH);
   EXPECT_EQ(gtls_record_open(&r, header.data(), ct.data(), 16, 100, out.data(), &n, &type), GTLS_ERR_MISMATCH)
       << "a tag that does not verify";
+
+  /* A genuine record whose content, type and padding come to 2^14 + 2
+   * bytes: within the ciphertext cap and the padding cap, past RFC 8446
+   * section 5.4's. Sealed with AES-GCM directly, since the library will not
+   * make one; one byte less of padding opens. */
+  Bytes key(16, 0x21), iv(12, 0x43);
+  for (size_t inner_len : {size_t(16384 + 1), size_t(16384 + 2)}) {
+    GTLS_RecordKeys z;
+    ASSERT_EQ(gtls_record_keys_from_raw(&z, GTLS_SUITE_AES_128_GCM_SHA256, key.data(), iv.data(), 0), GTLS_OK);
+    Bytes inner(inner_len, 0);
+    std::fill(inner.begin(), inner.begin() + (16384 - 8), 0x61);
+    inner[16384 - 8] = GTLS_CT_APPLICATION_DATA;
+    size_t clen = inner_len + 16;
+    Bytes hdr = {0x17, 3, 3, static_cast<unsigned char>(clen >> 8), static_cast<unsigned char>(clen)};
+    Bytes sealed(clen);
+    ASSERT_EQ(gsec_aes_gcm_encrypt(key.data(), 16, iv.data(), 12, hdr.data(), 5, inner.data(), inner_len,
+                  sealed.data(), sealed.data() + inner_len, 16),
+        GSEC_OK);
+    Bytes got(GTLS_RECORD_CIPHER_MAX);
+    GTLS_Result want = inner_len == 16384 + 1 ? GTLS_OK : GTLS_ERR_LIMIT;
+    EXPECT_EQ(gtls_record_open(&z, hdr.data(), sealed.data(), clen, 16384, got.data(), &n, &type), want)
+        << inner_len;
+  }
 }
 
 TEST(Records, ABufferThatIsFullRefusesTheRecordAndKeepsTheCounter) {
