@@ -209,7 +209,7 @@ session-host-name	src/session/session.c	!names_match(session->host, c->host, c->
 session-suite-offered	src/session/session.c	if (!offered) {	if (!offered \&\& 0) {	testResume
 session-expiry	src/session/session.c	(uint64_t)unix_time - (uint64_t)session->received >= session->lifetime) {	(uint64_t)unix_time - (uint64_t)session->received > session->lifetime) {	testResume
 session-digest	src/session/session.c	if (gsec_equal(digest, p + at + ticket_len, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {	if (0) {	testTicket
-session-version	src/session/session.c	if (p[0] != SESSION_VERSION) {	if (0) {	testTicket
+session-version	src/session/session.c	if (len >= 1u \&\& p[0] != SESSION_VERSION) {	if (0) {	testTicket
 session-ticket-limit	src/session/session.c	if (ticket_len > l.max_ticket_bytes) {	if (0) {	testTicket
 session-psk-size	src/session/session.c	hash != GTLS_HASH_NONE \&\& secret_len == gtls_hash_len(hash) \&\&	hash != GTLS_HASH_NONE \&\&	testTicket
 session-lifetime	src/session/session.c	r32(p + AT_LIFETIME) > GTLS_TICKET_LIFETIME_MAX	0	testTicket
@@ -613,7 +613,6 @@ server12-ccs-state	src/client/stream.c	(client ? GTLS_STATE_WAIT_CCS12 : GTLS_ST
 server12-alert-levels	src/client/stream.c	  return c->version == 0x0303u \|\|\n      (c->role	  return 0 \|\|\n      (c->role	testServer12	Server12ClientFlight.AWarningTheServerCanIgnoreIsIgnored
 server12-ccs-record-end	src/client/client.c	c->state == GTLS_STATE_S_WAIT_CCS12 \|\|	0 \|\|	testServer12	Server12ClientFlight.AChangeCipherSpecOutOfPlaceIsUnexpected
 session-sid-room	src/session/session.c	if (len - at < sid_len + 2u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
-session-old-version	src/session/session.c	if (len >= 1u \&\& p[0] == SESSION_VERSION_OLD) {	if (0) {	testTicket	SessionBlob.AnyByteChangedAnyTruncationAndAnyExtensionIsRefused
 session13-no-ems	src/session/session.c	secret_len == gtls_hash_len(hash) \&\& p[AT_EMS] == 0 \&\&	secret_len == gtls_hash_len(hash) \&\&	testTicket	SessionBlob.AValidDigestOverAnImpossibleSessionIsStillRefused
 session13-no-sid	src/session/session.c	        sid_len == 0 \&\& ticket_len != 0;	        ticket_len != 0;	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
 session12-suite	src/session/session.c	return gtls_tls12_suite_params(suite, NULL, NULL, NULL, NULL) \&\&	return 1 \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
@@ -704,6 +703,7 @@ resume-server-lifetime	src/server/server.c	        within_server_lifetime(t, x, 
 server-lifetime-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < x->ticket_lifetime;	(uint64_t)now - (uint64_t)t->issued <= x->ticket_lifetime;	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
 server-resume12-ems	src/server/server.c	  if (t->ems != 1) {\n    return 0; /* RFC 7627	  if (0) {\n    return 0; /* RFC 7627	testServerresume12	Matrix/Fallbacks12.*/ASessionWithoutExtendedMasterSecret
 server12-alpn-quiet	src/server/server.c	  resume = select_alpn(c, o) \&\& try_resume12(c, o, now);	  resume = choose_alpn(c, o) == GTLS_OK \&\& try_resume12(c, o, now);	testServerresume12	Fallbacks12.AHelloThatDoesNotResume*
+session-version-before-length	src/session/session.c	if (len >= 1u \&\& p[0] != SESSION_VERSION) {	if (len >= 1u \&\& len < 4096u \&\& p[0] != SESSION_VERSION) {	testServerresume12	ServerResume12Loopback.ASessionThroughItsBlob*
 PLANTS
 }
 

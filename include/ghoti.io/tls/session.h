@@ -229,9 +229,9 @@ GTLS_API GTLS_Result gtls_session_serialize(const GTLS_Session * session,
  *   a secret of the wrong size for the suite, a TLS 1.2 session with both a
  *   ticket and a session id or neither, a received time so late that adding
  *   the lifetime would overflow); ::GTLS_ERR_UNSUPPORTED (a blob version
- *   this library never wrote); ::GTLS_ERR_LIMIT; ::GTLS_ERR_INVALID (also a
- *   blob of version 1, the layout before TLS 1.2 sessions, which is not
- *   read); ::GTLS_ERR_OOM.
+ *   this library does not read, checked before the length: version 1, the
+ *   layout before TLS 1.2 sessions, or one it never wrote); ::GTLS_ERR_LIMIT;
+ *   ::GTLS_ERR_INVALID (@p data or @p out NULL); ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
     const GTLS_Limits * limits, const void * data, size_t len,

@@ -1309,8 +1309,8 @@ TEST(SessionBlob, AnyByteChangedAnyTruncationAndAnyExtensionIsRefused) {
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
       << "a blob version this library never wrote";
   version[0] = 1;
-  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_INVALID)
-      << "the layout before TLS 1.2 sessions is refused, not read";
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
+      << "the layout before TLS 1.2 sessions is a version this library no longer reads";
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, nullptr, 5, &out), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, b.data(), b.size(), nullptr), GTLS_ERR_INVALID);
   gtls_session_free(s);
@@ -1559,6 +1559,7 @@ TEST(SessionBlob, TheLimitOnATicketIsHonouredBeforeAnythingIsAllocated) {
   EXPECT_EQ(gtls_session_parse(nullptr, &l, b.data(), b.size(), &out), GTLS_ERR_LIMIT);
   /* A blob far larger than any limit allows is refused by its length alone. */
   Bytes huge(200000, 7);
+  huge[0] = 2;  /* the current version, so that the length is what refuses it */
   l.max_ticket_bytes = 16384;
   EXPECT_EQ(gtls_session_parse(nullptr, &l, huge.data(), huge.size(), &out), GTLS_ERR_LIMIT);
   gtls_session_free(s);

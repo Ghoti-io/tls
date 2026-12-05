@@ -43,7 +43,6 @@
 /* The blob's layout version. 1 was the layout before TLS 1.2 sessions; it is
  * refused as GTLS_ERR_INVALID, never read as this one. */
 #define SESSION_VERSION 2u
-#define SESSION_VERSION_OLD 1u
 
 GTLS_Session * gtls_session_alloc(const GTLS_Allocator * allocator, size_t ticket_len) {
   GTLS_Session * s = gcu_allocator_calloc(allocator, 1, sizeof *s);
@@ -273,6 +272,12 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
     allocator = gtls_allocator_default();
   }
   gtls_limits_resolve(limits, &l);
+  /* The version first: a blob of a layout this library does not read (version
+   * 1, the layout before TLS 1.2 sessions, replaced in place, or one it never
+   * wrote) is that, whatever its length. */
+  if (len >= 1u && p[0] != SESSION_VERSION) {
+    return GTLS_ERR_UNSUPPORTED;
+  }
   /* Even the largest blob this limit allows is bounded before it is read. A
    * session id and a ticket are never both there, so the larger of the two
    * counts. */
@@ -281,15 +286,8 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
           GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_LIMIT;
   }
-  if (len >= 1u && p[0] == SESSION_VERSION_OLD) {
-    /* The layout before TLS 1.2 sessions, replaced in place: not read. */
-    return GTLS_ERR_INVALID;
-  }
   if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_CORRUPT;
-  }
-  if (p[0] != SESSION_VERSION) {
-    return GTLS_ERR_UNSUPPORTED;
   }
   at = FIXED_PREFIX;
   host_len = p[at++];
