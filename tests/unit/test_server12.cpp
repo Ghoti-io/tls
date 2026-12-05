@@ -1133,6 +1133,44 @@ TEST(Server12ClientFlight, AWarningTheServerCanIgnoreIsIgnored) {
   }
 }
 
+/* Every handshake message type, offered in each state of the server's full
+ * handshake that reads messages: only the one the state waits for is read
+ * (connected, a ClientHello, refused with a warning); any other is
+ * unexpected_message, and the connection fails rather than moving on. The
+ * Finished's state has its own matrix below, which seals each type under the
+ * client's keys. A skipped message (SKIP, FREAK) is one of these. */
+TEST(Server12State, EveryMessageTypeInEveryStateOfTheFullHandshake) {
+  for (unsigned type : {0u, 1u, 2u, 3u, 4u, 5u, 8u, 11u, 12u, 13u, 14u, 15u, 16u, 20u, 24u, 254u, 255u}) {
+    SCOPED_TRACE(type);
+    const Bytes m = SimServer::wrap(type, type == 0u ? Bytes() : Bytes(12, 1));
+    if (type != GTLS_HS_CLIENT_KEY_EXCHANGE) {
+      Answered a;
+      ASSERT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_S_WAIT_CKE);
+      EXPECT_EQ(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, m)), GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+      EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+    }
+    {
+      Answered a;
+      ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+      ASSERT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_S_WAIT_CCS12);
+      EXPECT_EQ(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, m)), GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+      EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+    }
+    if (type != GTLS_HS_CLIENT_HELLO) {
+      Answered a;
+      ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+      ASSERT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+      ASSERT_EQ(give(a.p, a.p.s, a.fin()), GTLS_OK);
+      ASSERT_TRUE(gtls_conn_is_connected(a.p.s.conn));
+      EXPECT_EQ(give(a.p, a.p.s, seal_as(a.p.c.conn, GTLS_CT_HANDSHAKE, m)), GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+      EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+    }
+  }
+}
+
 TEST(Server12State, TheClientsFinishedAloneMayComeUnderItsKeys) {
   const unsigned types[] = {0, GTLS_HS_CLIENT_HELLO, GTLS_HS_SERVER_HELLO, 4, GTLS_HS_CERTIFICATE,
       GTLS_HS_SERVER_KEY_EXCHANGE, GTLS_HS_CERTIFICATE_REQUEST, GTLS_HS_SERVER_HELLO_DONE,

@@ -153,6 +153,42 @@ TEST(ServerResume12, AGoodTicketGivesTheAbbreviatedFlightAndNoCertificate) {
   }
 }
 
+/* Every handshake message type, offered in each state of the abbreviated
+ * handshake: the client's ChangeCipherSpec comes first, so no message is read
+ * ahead of it, and after it only its Finished, under its keys. Any other is
+ * unexpected_message, and the connection fails rather than moving on. */
+TEST(ServerResume12, EveryMessageTypeInEachStateOfTheAbbreviatedHandshake) {
+  for (bool after_ccs : {false, true}) {
+    for (unsigned type : {0u, 1u, 2u, 3u, 4u, 5u, 8u, 11u, 12u, 13u, 14u, 15u, 16u, 20u, 24u, 254u, 255u}) {
+      if (after_ccs && type == GTLS_HS_FINISHED) {
+        continue;
+      }
+      SCOPED_TRACE(std::to_string(after_ccs) + " type " + std::to_string(type));
+      Scripted t;
+      ASSERT_EQ(t.s.build(), GTLS_OK);
+      GTLS_TicketPlain p = plain12(t.cred->name);
+      Hello12 h = hello_with(t.cred->name, seal(t.s.keys, kNow, p));
+      Sim12Client sc;
+      ASSERT_EQ(t.s.feed(sc.hello(h.build12())), GTLS_OK);
+      ASSERT_EQ(t.s.state(), GTLS_STATE_S_WAIT_CCS12);
+      ASSERT_EQ(gtls_conn_resumed(t.s.conn), 1);
+      const Bytes m = SimServer::wrap(type, type == 0u ? Bytes() : Bytes(12, 1));
+      Bytes offer = plain_record(GTLS_CT_HANDSHAKE, 0x0303, m);
+      if (after_ccs) {
+        Bytes back = sc.resume(t.s.wire(), Bytes(p.master, p.master + 48));
+        ASSERT_GE(back.size(), 6u);
+        ASSERT_EQ(t.s.feed(Bytes(back.begin(), back.begin() + 6)), GTLS_OK) << "the ChangeCipherSpec";
+        ASSERT_EQ(t.s.state(), GTLS_STATE_S_WAIT_FIN12);
+        sc.wr.seq = 0;   /* in place of the Finished the client sealed */
+        offer = sc.seal(GTLS_CT_HANDSHAKE, m);
+      }
+      EXPECT_EQ(t.s.feed(offer), GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(t.s.alert(), GTLS_ALERT_UNEXPECTED_MESSAGE);
+      EXPECT_EQ(t.s.state(), GTLS_STATE_FAILED);
+    }
+  }
+}
+
 TEST(ServerResume12, ATicketWithAnEmptySessionIdResumesAndTheEmptyIdIsEchoed) {
   /* RFC 5077 section 3.4 lets a client send its ticket with an empty session id; the abbreviated
    * ServerHello echoes it as sent, empty. */

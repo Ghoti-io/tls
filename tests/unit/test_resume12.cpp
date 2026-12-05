@@ -321,6 +321,53 @@ TEST(Resume12, TheClientsChangeCipherSpecWaitsForTheServersFinished) {
   EXPECT_TRUE(t.server->client_finished_ok);
 }
 
+/* Every handshake message type, offered in each state of the client's
+ * abbreviated handshake: ahead of the server's ChangeCipherSpec, and after it
+ * under the server's keys ahead of its Finished. A HelloRequest is ignored
+ * there as in every state of a handshake (RFC 5246 section 7.4.1.1); any
+ * other type is unexpected_message, and the connection fails rather than
+ * moving on. */
+TEST(Resume12, EveryMessageTypeInEachStateOfTheAbbreviatedHandshake) {
+  for (bool after_ccs : {false, true}) {
+    for (unsigned type : {0u, 1u, 2u, 3u, 4u, 5u, 8u, 11u, 12u, 13u, 14u, 15u, 16u, 20u, 24u, 254u, 255u}) {
+      if (after_ccs && type == GTLS_HS_FINISHED) {
+        continue;
+      }
+      SCOPED_TRACE(std::to_string(after_ccs) + " type " + std::to_string(type));
+      Issued is;
+      issue(&is, "ed", true);
+      Run12 t("ed");
+      t.offer = is.session;
+      t.o.resume_master = is.master;
+      ASSERT_EQ(t.begin(), GTLS_OK);
+      t.server->hold_finished = true;
+      ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+      t.server->accept_hello(t.c.take());
+      std::vector<Record12> flight = split_records(t.server->flight1);
+      ASSERT_EQ(flight.size(), 2u) << "the ServerHello, then the ChangeCipherSpec";
+      ASSERT_EQ(t.c.feed(plain_record(flight[0].type, flight[0].version, flight[0].body)), GTLS_OK);
+      ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_CCS12);
+      const GTLS_State at = after_ccs ? GTLS_STATE_WAIT_FIN12 : GTLS_STATE_WAIT_CCS12;
+      const Bytes m = SimServer::wrap(type, type == 0u ? Bytes() : Bytes(12, 1));
+      Bytes offer = plain_record(GTLS_CT_HANDSHAKE, 0x0303, m);
+      if (after_ccs) {
+        ASSERT_EQ(t.c.feed(plain_record(flight[1].type, flight[1].version, flight[1].body)), GTLS_OK);
+        ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_FIN12);
+        offer = t.server->seal(GTLS_CT_HANDSHAKE, m);
+      }
+      const GTLS_Result r = t.c.feed(offer);
+      if (type == GTLS_HS_HELLO_REQUEST) {
+        EXPECT_EQ(r, GTLS_OK);
+        EXPECT_EQ(gtls_conn_state(t.c.conn), at) << "ignored";
+      } else {
+        EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+        EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+        EXPECT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_FAILED);
+      }
+    }
+  }
+}
+
 TEST(Resume12, TheAbbreviatedFlightMayComeAByteAtATimeOrAMessageARecord) {
   for (bool separate : {false, true}) {
     for (size_t chunk : {size_t{1}, size_t{7}, size_t{0}}) {
