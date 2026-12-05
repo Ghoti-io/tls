@@ -46,9 +46,11 @@
  * 1.2, and then says in its random that it could have done 1.3 (RFC 8446
  * section 4.1.3). A server chooses its identity, its TLS 1.2 suite and its
  * signature scheme together, so that the suite names the kind of key the
- * identity has, and on a TLS 1.2 connection it keeps nothing to resume: the
- * session id it sends is empty and ::GTLS_ContextConfig::ticket_count
- * applies to its TLS 1.3 connections only. TLS 1.2 is ECDHE with
+ * identity has. On a TLS 1.2 connection it resumes by ticket alone (RFC
+ * 5077): the session id of a full handshake is empty, a client that asks for a
+ * ticket gets one in the handshake whatever ::GTLS_ContextConfig::ticket_count
+ * says above 0, and a ticket it sealed gives the abbreviated handshake (RFC
+ * 5246 section 7.3) when it still qualifies (session.h). TLS 1.2 is ECDHE with
  * an AEAD (::GTLS_ContextConfig::tls12_suites), extended master secret
  * required (RFC 7627), secure renegotiation signalled and renegotiation never
  * done (RFC 5746), under RFC 9325's profile; MD5 and SHA-1 signatures are
@@ -244,7 +246,7 @@ typedef struct GTLS_ContextConfig {
    * @{ */
   const GTLS_TicketKey * ticket_keys; ///< The keyring, copied. The newest key valid at the time seals; every unexpired one opens. NULL with a count of 0: no tickets.
   size_t ticket_key_count;        ///< Length of @p ticket_keys: at most ::GTLS_TICKET_KEYS_MAX, names distinct.
-  unsigned ticket_count;          ///< NewSessionTicket messages sent after each handshake (the default of 1 is set by ::gtls_context_config_default; 0 disables them). At most ::GTLS_Limits::max_tickets and ::GTLS_TICKET_COUNT_MAX.
+  unsigned ticket_count;          ///< NewSessionTicket messages sent after each TLS 1.3 handshake (the default of 1 is set by ::gtls_context_config_default; 0 disables them, in both versions). A TLS 1.2 handshake sends one, in the handshake, whatever the count above 0 (RFC 5077 section 3.3). At most ::GTLS_Limits::max_tickets and ::GTLS_TICKET_COUNT_MAX.
   uint32_t ticket_lifetime;       ///< Seconds a ticket is good for, sent to the client. 0: ::GTLS_TICKET_LIFETIME_DEFAULT. At most ::GTLS_TICKET_LIFETIME_MAX.
   uint32_t ticket_age_window;     ///< Seconds the age a client reports may differ from the server's own. 0: ::GTLS_TICKET_AGE_WINDOW_DEFAULT. At most ::GTLS_TICKET_AGE_WINDOW_MAX.
   /** @} */

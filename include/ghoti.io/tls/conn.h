@@ -351,20 +351,33 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * binder is computed again for the second ClientHello (or the PSK is
  * dropped, when the suite the server chose has another hash).
  *
+ * A TLS 1.2 session (::GTLS_SessionInfo::version 0x0303) is offered in the
+ * TLS 1.2 way instead: its ticket in `session_ticket` with a fresh random
+ * session id (RFC 5077 section 3.4), or, for a session that has no ticket,
+ * the session id the server issued. A ServerHello that echoes that session id
+ * resumes it (RFC 5246 section 7.3): no Certificate, no key exchange, the
+ * server's ChangeCipherSpec and Finished first, under the session's master
+ * secret; one with a suite, an ALPN protocol or a server_name acknowledgement
+ * the session does not allow is `illegal_parameter`. Any other ServerHello is
+ * the full handshake. A HelloRetryRequest drops a TLS 1.2 session, since the
+ * second ClientHello is a TLS 1.3 one.
+ *
  * @param session The session, from ::gtls_conn_session or ::gtls_session_parse.
  * @param unix_time Seconds since 1970-01-01 UTC, now.
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a server connection, one already
  *   started, a second session, a session for another host name, one whose
  *   suite this connection does not offer, or one that has not arrived yet or
- *   has run out, and on a context with TLS 1.2 alone (a session is a TLS 1.3
- *   PSK, and TLS 1.2 resumption is not built); ::GTLS_ERR_FAILED;
+ *   has run out (a TLS 1.2 session on a context without TLS 1.2 is one whose
+ *   suite this connection does not offer, and so is a TLS 1.3 session on a
+ *   context with TLS 1.2 alone); ::GTLS_ERR_FAILED;
  *   ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_conn_set_session(GTLS_Conn * conn,
     const GTLS_Session * session, int64_t unix_time);
 
 /**
- * @brief 1 when this handshake was an abbreviated one, resumed from a ticket.
+ * @brief 1 when this handshake was an abbreviated one, resumed from a ticket
+ * (or, for a TLS 1.2 client, from a session id).
  *
  * Meaningful once the ServerHello has been accepted (a client) or built (a
  * server); 0 before, and for a full handshake.

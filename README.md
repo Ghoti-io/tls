@@ -10,9 +10,9 @@ traffic secrets** (what QUIC needs). It is built on `certificate` (chains,
 names, signatures) and `security` (the primitives). **Either role may also
 speak TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
 9325's profile), over the byte-stream interface, beside TLS 1.3 or alone.
-Client authentication and TLS 1.2 resumption are later pieces; see
-[Status](#status). **Session
-tickets and resumption are built, in both roles, and stateless**: a server seals
+Client authentication is a later piece; see [Status](#status). **Session
+tickets and resumption are built, in both roles and both versions, and
+stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and
 keeps nothing, a client keeps each ticket as a `GTLS_Session` the caller can
 serialise and hand to a later connection, and a ticket that does not qualify is
@@ -141,7 +141,8 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
   exported for QUIC's own labels (RFC 9001 section 5).
 - **Tickets and resumption** (`session.h`): a server's context takes a keyring
   of `GTLS_TicketKey` (`ticket_keys`) and sends `ticket_count` tickets after
-  each handshake; a client's connection holds a `GTLS_Session` for each
+  each TLS 1.3 handshake, and one in each TLS 1.2 handshake whose client asks;
+  a client's connection holds a `GTLS_Session` for each
   (`gtls_conn_session_count`, `gtls_conn_session`), which `gtls_session_serialize`
   writes and `gtls_session_parse` reads, and offers one with
   `gtls_conn_set_session` before start; `gtls_conn_resumed` says what happened.
@@ -237,9 +238,17 @@ a scripted TLS 1.2 client with a test for every refusal and its alert, and
 against OpenSSL's `s_client -tls1_2` for every suite, group and scheme, ALPN,
 the name, and the refusals.
 
+**Built (2026-12-04, last):** TLS 1.2 resumption in both roles (RFC 5077 tickets,
+and a client resuming by the session id of a server that sends no ticket), the
+abbreviated handshake of RFC 5246 section 7.3 under extended master secret, a
+version-bound ticket state and session blob, checked against scripted 1.2 peers
+for every condition that resumes or falls back and every refusal, and against
+OpenSSL in both roles for every suite, ALPN, a client or server with both
+versions, and the cases that must fall back to a full handshake.
+
 **Not built, in the order they are planned:** the `http`
-adapter; mutual authentication and revocation in the handshake; TLS 1.2
-resumption; QUIC hardening and DTLS.
+adapter; mutual authentication and revocation in the handshake; QUIC
+hardening and DTLS.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

@@ -76,6 +76,25 @@
  * ::GTLS_ContextConfig::max_early_data, and for a server the replay decision
  * that goes with it (::GTLS_AntiReplayFn), set it; ::GTLS_SessionInfo::max_early_data
  * says what a session permits. See record.h for the calls.
+ *
+ * **TLS 1.2** (RFC 5077, RFC 5246 section 7.3). A TLS 1.2 session holds the
+ * master secret of the connection it came from (always an extended one, RFC
+ * 7627), its suite, server name and ALPN protocol, and either the ticket the
+ * server sent or, from a server that sent none, the session id it issued; it
+ * is offered under TLS 1.2 alone. A server of this library issues one ticket
+ * in each full TLS 1.2 handshake whose client asks for one, sealing that
+ * state under the same keyring, and keeps no session ids (its session id is
+ * empty). It takes the ticket back while it opens as a TLS 1.2 state (a TLS
+ * 1.3 ticket never resumes TLS 1.2, nor the reverse), is younger than its own
+ * lifetime and than ::GTLS_ContextConfig::ticket_lifetime, names a suite the
+ * client offers and the server enables, was issued for the same server name,
+ * and has the ALPN protocol the new hello selects; otherwise the handshake is
+ * a full one. A resumed TLS 1.2 handshake makes no new key exchange: **its
+ * forward secrecy is the ticket key's**, since whoever holds the key that
+ * sealed a ticket can open it and read every connection resumed from it. So
+ * rotate the keys (weekly, as RFC 5077 section 5.5 suggests, or sooner) and
+ * destroy a key once the tickets it sealed have run out: the window of the
+ * oldest key in the list is the bound on how old a resumable session is.
  */
 
 #ifndef GHOTI_IO_GTLS_SESSION_H

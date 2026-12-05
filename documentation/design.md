@@ -42,7 +42,8 @@ accepts.
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
-| RFC 5246 | TLS 1.2: the full handshake in both roles (ECDHE, server authentication), the PRF (section 5), the key block and its split (6.3), `Finished` (7.4.9), the AEAD record (6.2.3.3), ChangeCipherSpec, alert levels | the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); no resumption (a server sends an empty session id and no ticket), no client certificate (a server sends no CertificateRequest, and a client refuses one), no renegotiation (a HelloRequest, or a ClientHello after the handshake, is answered with `no_renegotiation`); the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
+| RFC 5246 | TLS 1.2: the full handshake in both roles (ECDHE, server authentication), the PRF (section 5), the key block and its split (6.3), `Finished` (7.4.9), the AEAD record (6.2.3.3), ChangeCipherSpec, alert levels | the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); resumption by ticket in both roles and, for a client, by a server's session id (RFC 5077, below; a server keeps no session-id cache and sends an empty one), no client certificate (a server sends no CertificateRequest, and a client refuses one), no renegotiation (a HelloRequest, or a ClientHello after the handshake, is answered with `no_renegotiation`); the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
+| RFC 5077 | TLS 1.2 session tickets in both roles: `session_ticket`, NewSessionTicket and the abbreviated handshake, under the TLS 1.3 keyring with a version-bound state; a client offers its ticket with a fresh random session id (section 3.4) | one ticket per full handshake, none on a resumption (no renewal); a ticket that cannot be sealed at the client's Finished, or that is over the connection's ticket limit, is sent empty |
 | RFC 7627 | the extended master secret, the only TLS 1.2 master secret derived; a server that does not echo the extension, and a client that does not offer it, is refused | |
 | RFC 5746 | `renegotiation_info`, sent empty and required back empty; a server takes the extension or `TLS_EMPTY_RENEGOTIATION_INFO_SCSV` and answers with the extension | nothing renegotiates, so no non-empty value is ever valid |
 | RFC 8422 | ECDHE key exchange over X25519, P-256 and P-384, named curves only, uncompressed points; ECDSA and Ed25519 under the ECDHE_ECDSA suites; a server's ECDSA key on a curve the client offered | a server requires `supported_groups` (every suite here is ECDHE) |
@@ -205,6 +206,8 @@ under the key the client has switched to.
 
 `session.h` is the interface; RFC 8446 sections 2.2, 4.2.11 and 4.6.1 are the
 rules. The design is stateless: **no server keeps anything per session.**
+This section is TLS 1.3's; TLS 1.2's tickets share the keyring and the sealing,
+and the rest is in [TLS 1.2 resumption](#tls-12-resumption).
 
 **The ticket.** The server seals the state a resumption needs under a key the
 caller supplies: the PSK, the suite, `ticket_age_add`, the second it was
@@ -547,6 +550,14 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (TLS 1.2, either role) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
 | (client, TLS 1.2) more HelloRequests than `max_renegotiations`, during the handshake and after it together | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| (client, TLS 1.2, resuming) a ServerHello that echoes the session id of the 1.2 session on offer with another suite, an ALPN protocol other than the session's (or one when it had none, or none when it had one), or a `server_name` acknowledgement; the client's own session id echoed with no 1.2 session on offer | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (client, TLS 1.2) a `session_ticket` in the ServerHello with a body, or a NewSessionTicket that does not parse | `GTLS_ERR_CORRUPT` | `decode_error` |
+| (client, TLS 1.2) a NewSessionTicket ticket over `max_ticket_bytes` | `GTLS_ERR_LIMIT` | `decode_error` |
+| (client, TLS 1.2) a NewSessionTicket when `session_ticket` was not acknowledged, or after the server's ChangeCipherSpec; anything but a NewSessionTicket where one was promised; in an abbreviated handshake, anything but the server's ChangeCipherSpec and then its Finished after the ServerHello (and NewSessionTicket), or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (client, TLS 1.2, resuming) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
+| (server, TLS 1.2, resuming) anything but the client's ChangeCipherSpec and then its Finished after the abbreviated flight, or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (server, TLS 1.2, resuming) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
+| (server, TLS 1.2) a ticket that does not resume, for any reason (it does not open, is a TLS 1.3 state, is too old or from the future, names a suite not offered or not enabled, another server name or none, or another ALPN protocol) | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
@@ -937,8 +948,9 @@ uncompressed. What 1.3 alone defines (`key_share`, `pre_shared_key`,
 `psk_key_exchange_modes`, `early_data`, `cookie`, `post_handshake_auth`) is
 ignored, as a 1.2 server ignores any extension it does not know: refusing
 them would refuse the dual clients 1.2 exists to serve. Nothing is early
-data, no ticket is looked at, and the session id sent back is empty, since
-nothing is kept to resume. `TLS_FALLBACK_SCSV` is ignored as an unknown suite: RFC 8996 section 1.1
+data. A ticket in `session_ticket` may resume the session (see
+[TLS 1.2 resumption](#tls-12-resumption)); in a full handshake the session id
+sent back is empty, since no session id is kept to resume. `TLS_FALLBACK_SCSV` is ignored as an unknown suite: RFC 8996 section 1.1
 retires it in favor of the downgrade sentinel, which this server writes.
 
 **The joint choice.** The group is the first of the server's that the client
@@ -995,8 +1007,9 @@ renegotiating ClientHello can arrive in one feed, and the warning then follows
 the server's flight, sealed under its keys (the client's warning has the same
 rule, though a HelloRequest it answers can only come after its flight). Any
 other handshake message is `unexpected_message`.
-No NewSessionTicket is ever sent on a 1.2 connection, whatever the ticket
-keys; TLS 1.2 resumption is not built.
+A NewSessionTicket goes out in the handshake or not at all (see
+[TLS 1.2 resumption](#tls-12-resumption)); `gtls_server_issue_tickets` on a
+1.2 connection is `GTLS_ERR_INVALID`.
 
 **The scripted client.** `tests/sim.h` has a TLS 1.2 client built from this
 library's own key schedule and record functions, as the scripted server is,
@@ -1011,6 +1024,76 @@ The point checks of the ClientKeyExchange refuse what the key agreement
 would refuse anyway, with the same alert, and unlike the client's they come
 before nothing that could tell the two apart, so no plant of theirs can be
 seen to fail; the tests pin the refusal of every malformed shape either way.
+
+## TLS 1.2 resumption
+
+TLS 1.2 resumes by RFC 5077 ticket in both roles, and a client also resumes by
+the session id of a server that sends no ticket (RFC 5246 section 7.3). The
+handshake that resumes is the abbreviated one: ClientHello; ServerHello, the
+server's ChangeCipherSpec and Finished; the client's ChangeCipherSpec and
+Finished. There is no Certificate and no key exchange, and the traffic keys are
+the session's master secret over the two new randoms. Every master secret
+here is an extended one (RFC 7627), since a 1.2 handshake without the
+extension is refused, which is what RFC 7627 section 5.3 asks of a resumption.
+
+**The session.** A 1.2 `GTLS_Session` (`GTLS_SessionInfo::version` 0x0303)
+holds the master secret, the suite, the server name and the ALPN protocol, and
+the ticket or, without one, the session id. A full handshake keeps the session
+from the NewSessionTicket, or, when there is none and the server's session id
+is not empty, a session-id session with `GTLS_SESSION12_ID_LIFETIME` of life. An
+abbreviated handshake keeps nothing new. The ticket's lifetime is the server's
+hint, at most seven days, or `GTLS_SESSION12_ID_LIFETIME` when the hint is 0.
+The session blob carries the version, and a blob of the layout before TLS 1.2
+sessions is refused.
+
+**The client.** A 1.2 session is offered on a context with TLS 1.2 (its suite
+must be one the connection offers). A ticket goes in `session_ticket` with a
+fresh random 32-byte session id, so that the echo of that id is the
+acceptance (RFC 5077 section 3.4). A session-id session sends the id the
+server issued. A hello that also offers 1.3 carries the 1.2 offer and no PSK,
+and a HelloRetryRequest drops it. A ServerHello that echoes the id resumes, and
+must name the session's suite and ALPN protocol and must not acknowledge
+`server_name`. Any other ServerHello is a full handshake, which is the
+fallback. The client's ChangeCipherSpec and Finished go only after the
+server's Finished has verified.
+
+**The server.** It keeps no session ids: its session id in a full handshake is
+empty. With a keyring holding a key that seals now and a `ticket_count` above
+0, it acknowledges `session_ticket` to a client that sent the extension. It
+then sends one NewSessionTicket, whatever the count above 1, after the client's
+Finished and ahead of its own ChangeCipherSpec, with a lifetime hint of
+`ticket_lifetime`. The ticket seals the master secret, suite, server name and
+ALPN protocol under the TLS 1.3 keyring, in a state that says 1.2, so a 1.3
+ticket never resumes 1.2 and a 1.2 ticket never resumes 1.3. A ticket that
+cannot be sealed by then (its key ran out) or that is over the connection's
+`max_ticket_bytes` is sent empty, which RFC 5077 section 3.3 allows. A ticket
+in a 1.2 ClientHello resumes when all of these hold:
+- it opens under an unexpired key, as a 1.2 state;
+- it was issued no later than now;
+- it is younger than its own lifetime and than the server's current
+  `ticket_lifetime`;
+- its suite is one the client offers and the server enables;
+- it was issued for the same server name (or none for none);
+- the ALPN protocol the new hello selects, chosen first, is the ticket's
+  (or none for none).
+Anything else is a full handshake, never an alert. The abbreviated ServerHello
+echoes the client's session id and acknowledges neither `server_name` (RFC
+6066 section 3) nor `session_ticket`: no ticket is renewed, since a renewed
+ticket would carry a session past the age its first allowed. The identity is
+the one the server name selects, as for a 1.3 resumption, and is what
+`gtls_conn_identity` reports. It signs nothing.
+
+**Forward secrecy, and the keys.** An abbreviated handshake makes no new
+ECDHE, so its forward secrecy is the ticket key's. Whoever holds a key that
+sealed a ticket can open the ticket, take the master secret, and read the
+connection it came from and every connection resumed from it. RFC 9325 section
+3.4 asks for exactly this bound. The ticket's lifetime and `ticket_lifetime`
+bound the age of a session a server resumes, and the keyring's windows bound
+how long a ticket opens at all. So rotate the keys, weekly as RFC 5077 section
+5.5 suggests or sooner, and destroy a key once the tickets it sealed have run
+out: the window of the oldest key the server holds is the bound on how old a
+resumable session can be. A session-id session is the server's own affair;
+this server issues none.
 
 ## Known answers and the seams
 
@@ -1146,7 +1229,13 @@ covers, the wipes of the premaster and master secrets, the message each
 waiting state takes (and none where the ChangeCipherSpec is due), the
 ChangeCipherSpec's state and the end of the ClientKeyExchange's record, the
 alert levels at a server, the renegotiation refusal and its cap, any other
-post-handshake message, and no ticket on a 1.2 connection.
+post-handshake message, `gtls_server_issue_tickets` on a 1.2 connection, and
+each condition a 1.2 ticket is issued, offered, accepted or passed over under
+(the version binding, the age and both lifetimes, the suite offered and
+enabled, the name, the ALPN protocol, the ticket count, a key that seals now,
+the limit and the empty ticket), the abbreviated flight (the echoed session id,
+the master secret, no `server_name` acknowledgement and no renewal) and the
+client's acceptance of it (the echo, the suite, the ALPN protocol, the name).
 A planted copy that does not compile has caught nothing, and `controls.sh` says
 so rather than counting it. The one check on a ticket with no plant is the AEAD
 tag: `security` wipes the plaintext of a ciphertext whose tag fails, so the
@@ -1321,12 +1410,11 @@ covers here. The tag comparison is `security`'s, with its own gate there.
 ## Not here
 
 Client authentication and `CertificateRequest` (the server never sends one,
-and a TLS 1.2 client refuses one); TLS 1.2 resumption
-and TLS 1.2 on the message interface; the TLS 1.2 master secret without RFC
+and a TLS 1.2 client refuses one); TLS 1.2 on the message interface; the TLS 1.2 master secret without RFC
 7627's extension, RSA key exchange and CBC suites, which will not be built;
 renegotiation, which will not be built either;
 `psk_ke` without ECDHE; external PSKs; a server-side ticket or session
-cache and revocation of tickets (the way to refuse one is to retire its key);
+cache (a TLS 1.2 session-id cache included) and revocation of tickets (the way to refuse one is to retire its key);
 a replay store for early data (the callback is the seam; the store is the
 caller's, and a ticket not used for early data may be presented again until it
 expires, as RFC 8446 section 8 says of a server with no cache); early data under
