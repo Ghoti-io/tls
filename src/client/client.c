@@ -641,7 +641,7 @@ static GTLS_Result begin_early(GTLS_Conn * c) {
       ? o->max_early_data : c->context->max_early_data;
   c->early_in.max = 0;
   c->early_sent.max = c->early_max;
-  /* All the room at once: a buffer that grows leaves the plaintext it held in the block it left. */
+  /* All the room at once, so that keeping early bytes never allocates. */
   result = gtls_buf_reserve(&c->early_sent, c->early_max);
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);

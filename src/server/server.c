@@ -1950,7 +1950,7 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
     c->early_skip = 0; /* the records that follow are opened, not skipped */
     c->early_max = cap;
     c->early_in.max = cap;
-    result = gtls_buf_reserve(&c->early_in, cap); /* once, so nothing is left behind by a growth */
+    result = gtls_buf_reserve(&c->early_in, cap); /* once: taking early records never allocates */
     if (result != GTLS_OK) {
       return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
     }

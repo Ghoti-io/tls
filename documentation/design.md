@@ -489,9 +489,13 @@ the application key, even if `EndOfEarlyData` and the Finished are still queued
 ahead of it.
 
 **Wiping.** The early secret is in the connection's secret block. The buffers of
-early bytes, which are plaintext, are given all their room at once so that no
-growth leaves a copy in a block that was freed, and are wiped when the connection
-fails and when it is freed; what `gtls_conn_read_early` and `gtls_conn_early_resend`
+early bytes, which are plaintext, are given all their room at once (the client's at
+its offer, the server's at its acceptance), so that taking or keeping early bytes
+never allocates and running out of memory can end a connection only before its
+early data, never half way through it (`WipeEarly.EachEarlyBufferTakesItsWholeAllowanceOnce`).
+A buffer that grew would not leave a copy behind either, since every growth wipes
+the block it leaves. The buffers are wiped when the connection fails and when it
+is freed; what `gtls_conn_read_early` and `gtls_conn_early_resend`
 hand over is wiped from the buffer it came from, including the copy the move leaves.
 
 ## The record layer

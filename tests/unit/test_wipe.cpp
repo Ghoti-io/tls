@@ -668,6 +668,40 @@ TEST(WipeEarly, AConnectionThatFailsInTheEarlyPhaseKeepsNothing) {
   EXPECT_EQ(alloc.live, 0);
 }
 
+/* Each buffer of early bytes gets its whole allowance when the early phase
+ * starts (the client's at its offer, the server's at its acceptance), so that
+ * taking or keeping early bytes never allocates: running out of memory can
+ * end a connection there, never half way through its early data. */
+TEST(WipeEarly, EachEarlyBufferTakesItsWholeAllowanceOnce) {
+  EarlyWorld w;
+  ASSERT_NO_FATAL_FAILURE(w.prime());
+  Pair p2(*w.cred);
+  w.configure(p2);
+  p2.offer = w.session;
+  ASSERT_EQ(p2.build(), GTLS_OK);
+  GTLS_Conn * c = p2.c.conn;
+  EXPECT_GE(c->early_sent.cap, 1000u) << "the client's room for the bytes it may hand back, before the first";
+  const unsigned char * sent = c->early_sent.data;
+  size_t n = 0;
+  ASSERT_EQ(gtls_conn_write_early(c, w.data.data(), 200, &n), GTLS_OK);
+  ASSERT_EQ(gtls_conn_write_early(c, w.data.data() + 200, 100, &n), GTLS_OK);
+  EXPECT_EQ(c->early_sent.len, 300u);
+  EXPECT_EQ(c->early_sent.data, sent) << "and keeping them never moved the buffer";
+  Bytes out = stream_out(c);
+  const size_t hello_len = 5 + ((static_cast<size_t>(out[3]) << 8) | out[4]);
+  ASSERT_GT(out.size(), hello_len + 300u);
+  p2.auto_read = false;
+  GTLS_Conn * s = p2.s.conn;
+  size_t used = 0;
+  ASSERT_EQ(gtls_conn_stream_feed(s, out.data(), hello_len, kNow, &used), GTLS_OK);
+  ASSERT_EQ(s->early_status, GTLS_EARLY_ACCEPTED);
+  EXPECT_GE(s->early_in.cap, 1000u) << "the server's room, at the acceptance and before the first early record";
+  const unsigned char * in = s->early_in.data;
+  ASSERT_EQ(gtls_conn_stream_feed(s, out.data() + hello_len, out.size() - hello_len, kNow, &used), GTLS_OK);
+  EXPECT_EQ(s->early_in.len, 300u);
+  EXPECT_EQ(s->early_in.data, in) << "and taking the early records never moved the buffer";
+}
+
 /* TLS 1.2: the master secret and both directions' keys, of a full and of a
  * resumed conversation in both roles, and of a server that fails once it holds
  * them. Every block the library frees during the run is copied as it is
