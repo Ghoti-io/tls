@@ -420,6 +420,7 @@ def run_case(case, echo, pems):
     ours += case.ours + [str(port)]
     ours_proc = subprocess.Popen(ours, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     typist = None
+    out, err, theirs = "", "", ""
     try:
         if not base.wait_listening(port, ours_proc):
             out, err = ours_proc.communicate(timeout=5) if ours_proc.poll() is not None else ("", "")
@@ -795,6 +796,8 @@ def main():
                 outcome = run_case(c, args.echo, pems)
             except subprocess.TimeoutExpired:
                 outcome = Outcome(False, "timed out")
+            except Exception as x:   # one case's harness failing is that case's failure, not the run's
+                outcome = Outcome(False, "the harness raised %s: %s" % (type(x).__name__, x))
             verdict, detail = judge(c, outcome)
             t = totals[c.role]
             t[0] += 1

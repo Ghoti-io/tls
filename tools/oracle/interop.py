@@ -1771,30 +1771,35 @@ def build_planted(name, rel, old, new):
     """A scratch copy of the tree (what git tracks, and what it would track) with @p old replaced by
     @p new in @p rel, and examples/echo built in it against $PREFIX. Returns (scratch, the planted
     echo, None), or (scratch, None, why it could not be made); the caller removes the scratch copy.
+    If copying or building raises, the scratch copy is removed here before the exception goes on.
     The interop harnesses for other stacks plant through this too."""
     scratch = tempfile.mkdtemp(prefix="gtls-interop-plant.")
-    files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT,
-                           capture_output=True).stdout.split(b"\0")
-    for f in files:
-        if not f:
-            continue
-        src = os.path.join(ROOT, f.decode())
-        dst = os.path.join(scratch, f.decode())
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(src, dst)
-    path = os.path.join(scratch, rel)
-    text = open(path).read()
-    if text.count(old) != 1:
-        return scratch, None, ("plant %s: the text to remove occurs %d times in %s (stale plant): nothing was tested"
-                               % (name, text.count(old), rel))
-    open(path, "w").write(text.replace(old, new))
-    prefix = os.environ.get("PREFIX")
-    build = subprocess.run(["make", "build/linux/release/apps/examples/echo", "PREFIX=%s" % prefix, "-j2"],
-                           cwd=scratch, capture_output=True, text=True)
-    planted = os.path.join(scratch, "build/linux/release/apps/examples/echo")
-    if build.returncode != 0 or not os.path.exists(planted):
-        return scratch, None, "plant %s: the planted copy did not build:\n%s" % (name, build.stderr[-600:])
-    return scratch, planted, None
+    try:
+        files = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT,
+                               capture_output=True).stdout.split(b"\0")
+        for f in files:
+            if not f:
+                continue
+            src = os.path.join(ROOT, f.decode())
+            dst = os.path.join(scratch, f.decode())
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(src, dst)
+        path = os.path.join(scratch, rel)
+        text = open(path).read()
+        if text.count(old) != 1:
+            return scratch, None, ("plant %s: the text to remove occurs %d times in %s (stale plant): "
+                                   "nothing was tested" % (name, text.count(old), rel))
+        open(path, "w").write(text.replace(old, new))
+        prefix = os.environ.get("PREFIX")
+        build = subprocess.run(["make", "build/linux/release/apps/examples/echo", "PREFIX=%s" % prefix, "-j2"],
+                               cwd=scratch, capture_output=True, text=True)
+        planted = os.path.join(scratch, "build/linux/release/apps/examples/echo")
+        if build.returncode != 0 or not os.path.exists(planted):
+            return scratch, None, "plant %s: the planted copy did not build:\n%s" % (name, build.stderr[-600:])
+        return scratch, planted, None
+    except BaseException:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
 
 
 def plant_run(name, args):

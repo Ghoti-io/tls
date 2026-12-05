@@ -111,16 +111,25 @@ def read_list(path=LIST):
         if cur is None:
             cur = Entry(n)
         if word == "script":
+            if cur.script is not None:
+                problems.append("line %d: a second `script` in the block that starts at line %d (blocks are "
+                                "separated by a blank line)" % (n, cur.line))
             cur.script = rest
         elif word == "args":
             cur.args = shlex.split(rest)
         elif word == "server":
             parts = shlex.split(rest)
-            cur.kind, cur.server = parts[0], parts[1:]
+            if not parts:
+                problems.append("line %d: a `server` line with no key kind" % n)
+            else:
+                cur.kind, cur.server = parts[0], parts[1:]
         elif word == "covers":
             cur.covers += rest.split()
         elif word == "totals":
-            cur.totals = tuple(int(x) for x in rest.split())
+            try:
+                cur.totals = tuple(int(x) for x in rest.split())
+            except ValueError:
+                problems.append("line %d: `totals` takes three integers, not %r" % (n, rest))
         elif word == "fail":
             probe, _, w = rest.partition("\t")
             cur.fails.append((probe, w.strip()))
@@ -257,7 +266,7 @@ def parse(text):
 
 
 def run_entry(e, echo):
-    """(rc, tlsfuzzer's output, our server's output)."""
+    """(rc, tlsfuzzer's output, our server's output, our server's exit status if it died, else None)."""
     port = base.free_port()
     # `no-http` on a block's server line asks for the plain echo (a script that sends records of each
     # length and expects each back); every other block's server answers as a web server.
@@ -271,7 +280,7 @@ def run_entry(e, echo):
     try:
         if not base.wait_listening(port, srv):
             srv_out.seek(0)
-            return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace")
+            return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace"), srv.poll()
         cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", IMAGE, "python3",
                "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(port)] + e.args
         for probe in sorted(e.excludes):
@@ -283,18 +292,24 @@ def run_entry(e, echo):
             rc, out = 124, (t.stdout or b"").decode("utf-8", "replace") + "\n(timed out)"
     finally:
         subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
-        srv.kill()
+        # --keep-serving never exits by itself, so a server that is gone by now died under the script.
+        died = srv.poll()
+        if died is None:
+            srv.kill()
         srv.wait()
     srv_out.seek(0)
-    return rc, out, srv_out.read().decode("utf-8", "replace")
+    return rc, out, srv_out.read().decode("utf-8", "replace"), died
 
 
-def compare(e, rc, out):
+def compare(e, rc, out, died=None):
     """The ways a result differs from its pin (empty when it matches)."""
+    problems = []
+    if died is not None:
+        problems.append("our server died while the script ran (exit status %d)" % died)
     totals, failed = parse(out)
     if totals is None:
-        return ["the script printed no summary (rc %d): %s" % (rc, out.strip().replace("\n", " ")[-300:])]
-    problems = []
+        return problems + ["the script printed no summary (rc %d): %s"
+                           % (rc, out.strip().replace("\n", " ")[-300:])]
     total, passed, nfail, skip, xfail, xpass = totals
     if (xfail, xpass) != (0, 0):
         problems.append("XFAIL %d, XPASS %d; nothing is pinned through tlsfuzzer's own -x" % (xfail, xpass))
@@ -319,9 +334,12 @@ def run_all(entries, echo, jobs, report):
 
     def one(e):
         started = time.time()
-        rc, out, srv = run_entry(e, echo)
-        report(e, rc, out, srv, time.time() - started)
-        return e.key, (rc, out, srv)
+        try:
+            rc, out, srv, died = run_entry(e, echo)
+        except Exception as x:   # one script's harness failing is that script's failure, not the run's
+            rc, out, srv, died = 1, "(the harness raised %s: %s)" % (type(x).__name__, x), "", None
+        report(e, rc, out, srv, died, time.time() - started)
+        return e.key, (rc, out, srv, died)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for k, v in pool.map(one, entries):
             results[k] = v
@@ -426,8 +444,10 @@ def plant_run(name, entries, args):
             return 1
         status = 0
         for e in wanted:
-            good = compare(e, *run_entry(e, args.echo)[:2])
-            bad = compare(e, *run_entry(e, planted)[:2])
+            rc, out, _, died = run_entry(e, args.echo)
+            good = compare(e, rc, out, died)
+            rc, out, _, died = run_entry(e, planted)
+            bad = compare(e, rc, out, died)
             if good:
                 print("plant %s: %s differs from its pin BEFORE the plant (%s), so nothing was measured"
                       % (name, e.key, good[0]))
@@ -482,10 +502,12 @@ def main():
         return 2
 
     if args.discover:
-        def show(e, rc, out, srv, secs):
+        def show(e, rc, out, srv, died, secs):
             totals, failed = parse(out)
             with _lock:
                 print("# %s (rc %d, %.0fs)" % (e.key, rc, secs))
+                if died is not None:
+                    print("#   our server died (exit status %d)" % died)
                 if totals is None:
                     print("#   no summary: %s" % out.strip().replace("\n", " ")[-400:])
                     return
@@ -502,8 +524,8 @@ def main():
     failures = []
     stats = {"scripts": 0, "clean": 0, "pinned": 0, "probes": 0, "passed": 0}
 
-    def report(e, rc, out, srv, secs):
-        diff = compare(e, rc, out)
+    def report(e, rc, out, srv, died, secs):
+        diff = compare(e, rc, out, died)
         with _lock:
             stats["scripts"] += 1
             totals, _ = parse(out)
@@ -515,6 +537,10 @@ def main():
                 print("DIFFERS  %-70s %.0fs" % (e.key, secs), flush=True)
                 for d in diff:
                     print("           " + d)
+                tail = srv.strip().splitlines()[-15:]
+                print("           our server's last %d line(s) of output:" % len(tail))
+                for l in tail:
+                    print("             | " + l)
             else:
                 stats["clean" if not e.fails else "pinned"] += 1
                 print("%-8s %-70s %.0fs" % ("PASS" if not e.fails else "AS-PINNED", e.key, secs), flush=True)
