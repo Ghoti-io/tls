@@ -1,9 +1,15 @@
 # GnuTLS 3.8.9, in one image: gnutls-cli and gnutls-serv.
 #
 # Built here, so the finished image has no digest to pin. Everything the build
-# reads is pinned instead: the Debian base by digest, and gnutls-bin and the
-# library it runs on by full apt version. The run-time check - gnutls-version -
-# is what a second build has to satisfy.
+# reads is pinned instead: the Debian base by digest; gnutls-bin, the library
+# it runs on, and the libraries that library loads (nettle and hogweed, which
+# the base already holds, libtasn1, p11-kit, libidn2, and what GnuTLS's DANE
+# library brings) by full apt version; and every package in the finished image
+# by packages.lock, which the build compares with what is installed and
+# refuses to differ from, so a dependency apt resolved to another version
+# fails the build rather than moving the oracle. The run-time check -
+# gnutls-version, which asks for GnuTLS and nettle - is what a second build
+# has to satisfy.
 #
 # The apt pin stops resolving when the archive drops it. That failure is the
 # point: an unpinned `apt-get install gnutls-bin` would silently move the
@@ -21,7 +27,20 @@ RUN apt-get update -qq \
       gnutls-bin=3.8.9-3+deb13u4 \
       libgnutls30t64=3.8.9-3+deb13u4 \
       libgnutls-dane0t64=3.8.9-3+deb13u4 \
+      libnettle8t64=3.10.1-1 \
+      libhogweed6t64=3.10.1-1 \
+      libtasn1-6=4.20.0-2+deb13u1 \
+      libp11-kit0=0.25.5-3 \
+      libidn2-0=2.3.8-2 \
+      libunistring5=1.3-2 \
+      libunbound8=1.26.2-0+deb13u1 \
+      libevent-2.1-7t64=2.1.13-stable-1~deb13u1 \
+      libffi8=3.4.8-2 \
     && rm -rf /var/lib/apt/lists/*
+
+# Every package in the image, at its version: anything else fails the build.
+COPY packages.lock /usr/local/share/packages.lock
+RUN dpkg-query -W -f '${Package}=${Version}\n' | LC_ALL=C sort | diff /usr/local/share/packages.lock -
 
 COPY gnutls-version /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/gnutls-version
