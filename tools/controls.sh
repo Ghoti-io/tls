@@ -827,6 +827,8 @@ buf-free-wipe	src/msg/msg.c	    (void)gsec_wipe(b->data, b->cap);\n    gcu_alloc
 buf-free-wipe-early	src/msg/msg.c	    (void)gsec_wipe(b->data, b->cap);\n    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	testWipe	WipeEarly.*
 buf-grow-wipe	src/msg/msg.c	memcpy(grown, b->data, b->len);\n      (void)gsec_wipe(b->data, b->cap);	memcpy(grown, b->data, b->len);	testWipe	WipePlaintext.*
 conn-leaf-wipe	src/client/client.c	(void)gsec_wipe(c->leaf, c->leaf_len);	(void)c->leaf_len;	testWipe	WipePlaintext.*
+session-free-wipe-tls12	src/session/session.c	  (void)gsec_wipe(s, sizeof *s);\n  gcu_allocator_free(allocator, ticket);	  gcu_allocator_free(allocator, ticket);	testWipe	WipeTls12.NoSecretOfAFullOrAResumedConversationReachesAFreedBlock
+conn-free-wipe-tls12	src/client/client.c	  (void)gsec_wipe(c, sizeof *c);\n  gcu_allocator_free(allocator, c);	  (void)0; /* planted */\n  gcu_allocator_free(allocator, c);	testWipe	WipeTls12.*
 PLANTS
 }
 

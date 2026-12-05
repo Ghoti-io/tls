@@ -697,6 +697,15 @@ struct FreedBlocks {
   }
 };
 
+/** How many of the blocks @p a has given and not freed hold @p secret. */
+int live_holding(const TestAlloc & a, const Bytes & secret) {
+  int n = 0;
+  for (const auto & b : a.blocks) {
+    n += contains(static_cast<const unsigned char *>(b.first), b.second, secret) ? 1 : 0;
+  }
+  return n;
+}
+
 /** Both directions' write keys and IVs of a TLS 1.2 connection, as installed. */
 void keys12_of(const GTLS_Conn * c, std::vector<Bytes> & out) {
   for (const GTLS_RecordKeys * k : {&c->sec.rd, &c->sec.wr}) {
@@ -728,11 +737,15 @@ TEST(WipeTls12, NoSecretOfAFullOrAResumedConversationReachesAFreedBlock) {
     FreedBlocks freed;
     std::vector<Bytes> secrets;
     {
+      /* A resumption offers a copy made by the watched allocator, so the
+       * master secret it carries is in a block the scan sees freed. */
+      freed.install(alloc);
+      GTLS_Session * offered = resumed ? gtls_session_copy(&alloc.a, session) : nullptr;
+      ASSERT_EQ(offered == nullptr, resumed == 0);
       Pair p(*cred);
       tls12(p);
       p.allocator = &alloc.a;
-      p.offer = resumed ? session : nullptr;
-      freed.install(alloc);
+      p.offer = offered;
       ASSERT_EQ(p.build(), GTLS_OK);
       p.run();
       ASSERT_TRUE(p.connected());
@@ -753,10 +766,16 @@ TEST(WipeTls12, NoSecretOfAFullOrAResumedConversationReachesAFreedBlock) {
         ASSERT_NE(session, nullptr);
       }
       secrets.push_back(Bytes(session->master12, session->master12 + sizeof session->master12));
-      EXPECT_TRUE(contains(reinterpret_cast<const unsigned char *>(p.s.conn), sizeof(GTLS_Conn), secrets[4]))
-          << "so the scan looks for something that was there";
+      /* The control: each key, each IV and the master secret is in a block
+       * the watched allocator gave and has not freed (the keys in the
+       * connections, the master secret in the session the client keeps),
+       * so each reaches a scanned block when it is freed. */
+      for (size_t i = 0; i < secrets.size(); i++) {
+        EXPECT_GT(live_holding(alloc, secrets[i]), 0) << "secret " << i << " is in no live block";
+      }
       ASSERT_EQ(gtls_conn_close(p.c.conn), GTLS_OK);
       p.run();
+      gtls_session_free(offered);
     }
     EXPECT_EQ(freed.count_holding(secrets), 0) << "a secret was in a block when it was freed";
     EXPECT_EQ(alloc.live, 0);
