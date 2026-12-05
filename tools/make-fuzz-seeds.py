@@ -266,7 +266,7 @@ def main():
     hrr = load("hrr")
     nst = simple["server.construct-a-newsessionticket-handshake-message.newsessionticket"]
     resumed = load("resumed")
-    seeds = {"client": {}, "msg": {}, "server": {}, "stream": {}, "record": {}, "pump": {},
+    seeds = {"client": {}, "msg": {}, "server": {}, "stream": {}, "record": {}, "record12": {}, "pump": {},
              "resume": {}, "session": {}}
 
     def flight(v, name, extra_initial):
@@ -674,6 +674,76 @@ def main():
     rc["open-trace-record"] = bytes([8]) + s_flight
     rc["open-trace-app"] = bytes([8]) + s_app
     rc["open-trace-alert"] = bytes([10]) + s_alert
+
+    # The TLS 1.2 record layer (record12_one): option bits 0-2 the suite, 3-4
+    # the mode, 5 the client's keys, 6 a limit of 1-3 records, 7 a counter
+    # four records short of its bound.
+    r12 = seeds["record12"]
+    names12 = ["ecdsa-aes128", "ecdsa-aes256", "rsa-aes128", "rsa-aes256", "rsa-chacha", "ecdsa-chacha"]
+    text = bytes((i * 7 + 3) & 255 for i in range(300))
+    for i, name in enumerate(names12):
+        r12["seal-" + name + "-server"] = bytes([i]) + text[:60 + 20 * i]
+        r12["seal-" + name + "-client"] = bytes([i | 0x20]) + text[:41 + 30 * i]
+    r12["seal-empty-gcm"] = bytes([0])
+    r12["seal-empty-chacha"] = bytes([4 | 0x20])
+    r12["seal-two-records-chacha"] = bytes([5]) + bytes(range(256)) * 64 + b"after the first record"
+    r12["seal-limit-gcm"] = bytes([0x40 | 1]) + text[:50]
+    r12["seal-limit-chacha-client"] = bytes([0x40 | 0x20 | 5]) + text[:31]
+    r12["seal-near-the-bound-gcm"] = bytes([0x80 | 3]) + text[:100]
+    r12["seal-near-the-bound-chacha"] = bytes([0x80 | 4]) + text[:100]
+    r12["seal-limit-and-bound"] = bytes([0xc0]) + text[:10]
+    # Mode 1: two bytes of position and a mask, then what is sealed. A 30-byte
+    # alert record under AES-GCM is 5 + 8 + 30 + 16 = 59 bytes, under
+    # ChaCha20-Poly1305 51.
+    def flip12(opt, pos, mask, body=text[:30]):
+        return bytes([0x08 | opt, pos >> 8, pos & 255, mask]) + body
+    r12["flip-none-gcm"] = flip12(0, 0, 0)
+    r12["flip-none-chacha"] = flip12(4, 0, 0)
+    r12["flip-type"] = flip12(0, 0, 0x03)
+    r12["flip-version"] = flip12(2, 2, 0x01)
+    r12["flip-length"] = flip12(1, 4, 0x01)
+    r12["flip-explicit-nonce"] = flip12(0, 12, 0x80)
+    r12["flip-chacha-ciphertext"] = flip12(5, 20, 0x10)
+    r12["flip-gcm-tag"] = flip12(0x20, 58, 0x01)
+    r12["flip-chacha-tag"] = flip12(4, 50, 0x40)
+    # Mode 2: bytes given as a record.
+    def raw12(opt, hexstr):
+        return bytes([0x10 | opt]) + bytes.fromhex(hexstr.replace(" ", ""))
+    r12["raw-garbage"] = raw12(0, "17 0303 0020" + "41" * 32)
+    r12["raw-length-lies"] = raw12(4, "17 0303 0030" + "41" * 32)
+    r12["raw-no-room-for-the-tag"] = raw12(0, "17 0303 0017" + "00" * 23)
+    r12["raw-chacha-tag-only"] = raw12(4, "16 0303 0010" + "00" * 16)
+    over = 16384 + 8 + 16 + 1
+    r12["raw-overflow"] = raw12(1, "17 0303 %04x" % over + "00" * over)
+    r12["raw-protected-ccs"] = raw12(0x20, "14 0303 0019" + "00" * 25)
+    r12["raw-past-the-limit"] = raw12(0xc0, "17 0303 0020" + "41" * 32)
+    # Mode 3: the harness's client and server over loopback, with bytes put
+    # into one direction: the byte after the options is where (bits 1-2 the
+    # flight, bit 0 after it), bit 5 of the options sends them to the server.
+    def conn12(opt, where, hexstr=""):
+        return bytes([0x18 | opt, where]) + bytes.fromhex(hexstr.replace(" ", ""))
+    ccs = "14 0303 0001 01"
+    r12["conn-clean"] = conn12(0, 0)
+    r12["conn-clean-bytewise"] = conn12(0x40, 0)
+    r12["conn-clean-chacha-no-ticket"] = conn12(1, 0)
+    r12["conn-clean-p256-small-limits"] = conn12(6, 0)
+    r12["conn-clean-act"] = conn12(0x80, 0)
+    r12["conn-ccs-before-server-hello"] = conn12(0, 0, ccs)
+    r12["conn-ccs-after-server-flight"] = conn12(0, 1, ccs)
+    r12["conn-ccs-before-client-hello"] = conn12(0x20, 0, ccs)
+    r12["conn-ccs-after-client-hello"] = conn12(0x20, 1, ccs)
+    r12["conn-ccs-before-key-exchange"] = conn12(0x20, 2, ccs)
+    r12["conn-ccs-after-client-finished"] = conn12(0x20, 3, ccs)
+    r12["conn-ccs-before-server-ccs"] = conn12(0, 2, ccs)
+    r12["conn-ccs-after-connected"] = conn12(0, 3, ccs)
+    r12["conn-ccs-body-2"] = conn12(0x20, 2, "14 0303 0001 02")
+    r12["conn-ccs-two-bytes"] = conn12(0, 2, "14 0303 0002 0101")
+    r12["conn-ccs-empty"] = conn12(0x20, 2, "14 0303 0000")
+    r12["conn-ccs-bytewise"] = conn12(0x40 | 0x20, 2, ccs)
+    r12["conn-warning-alert-in-handshake"] = conn12(0x20, 1, "15 0303 0002 015a")
+    r12["conn-plain-hello-request-after-keys"] = conn12(0, 3, "16 0303 0004 00000000")
+    r12["conn-plain-data-before-keys"] = conn12(0x20, 1, "17 0303 0005 68656c6c6f")
+    r12["conn-heartbeat"] = conn12(0, 0, "18 0303 0003 010000")
 
     # Two endpoints. Option bits: 0-1 suite (3 is the default order), 2-3 group
     # (3 the default order), 4 a server that wants P-256 only, 5-7 feed size;

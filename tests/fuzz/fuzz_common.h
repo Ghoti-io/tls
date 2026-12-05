@@ -1210,6 +1210,438 @@ inline int client12_one(const uint8_t * data, size_t size, bool segments) {
   return 0;
 }
 
+/* --------------------------------------------------------- the TLS 1.2 records */
+
+/** The six TLS 1.2 suites, in the order record12_one's options bits 0-2 pick them (6 and 7 wrap). */
+static const uint32_t kSuites12[6] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384, GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256};
+
+/** The key block record12_one protects its records with: a fixed master secret and randoms. */
+inline GTLS_Tls12Keys keys12_for(uint32_t suite) {
+  unsigned char master[GTLS_TLS12_MASTER_LEN];
+  unsigned char cr[GTLS_TLS12_RANDOM_LEN];
+  unsigned char sr[GTLS_TLS12_RANDOM_LEN];
+  for (size_t i = 0; i < sizeof master; i++) {
+    master[i] = static_cast<unsigned char>(i * 13 + 5);
+  }
+  std::memset(cr, 0x3c, sizeof cr);
+  std::memset(sr, 0xc3, sizeof sr);
+  GTLS_Tls12Keys k;
+  if (gtls_tls12_traffic_keys(suite, master, cr, sr, &k) != GTLS_OK) die("TLS 1.2 key block");
+  return k;
+}
+
+/** The nonce and additional data of one TLS 1.2 record, built from RFC 5246 6.2.3.3, RFC 5288 3 and RFC 7905 2. */
+inline void reference_nonce_aad12(const GTLS_Tls12Keys & keys, bool client, uint64_t seq,
+    const unsigned char * type_version, size_t n, const unsigned char * explicit_part, unsigned char nonce[12],
+    unsigned char aad[13]) {
+  const unsigned char * iv = client ? keys.client_iv : keys.server_iv;
+  if (keys.iv_len == 4) {
+    std::memcpy(nonce, iv, 4);
+    std::memcpy(nonce + 4, explicit_part, 8);
+  } else {
+    std::memcpy(nonce, iv, 12);
+    for (unsigned i = 0; i < 8; i++) nonce[4 + i] ^= static_cast<unsigned char>(seq >> (56 - 8 * i));
+  }
+  for (unsigned i = 0; i < 8; i++) aad[i] = static_cast<unsigned char>(seq >> (56 - 8 * i));
+  aad[8] = type_version[0];
+  aad[9] = type_version[1];
+  aad[10] = type_version[2];
+  aad[11] = static_cast<unsigned char>(n >> 8);
+  aad[12] = static_cast<unsigned char>(n);
+}
+
+/**
+ * A TLS 1.2 record sealed with security's AEADs directly, as the RFCs say,
+ * for the library's to be compared with: @p seq the sequence number, and for
+ * AES-GCM @p explicit_part the explicit nonce (the library sends @p seq; a
+ * peer may send anything).
+ */
+inline Bytes reference_seal12(const GTLS_Tls12Keys & keys, bool client, uint64_t seq, unsigned type,
+    unsigned version, const uint8_t * pt, size_t n, uint64_t explicit_part) {
+  const bool gcm = keys.iv_len == 4;
+  const size_t body = (gcm ? 8u : 0u) + n + 16u;
+  Bytes out(5 + body, 0);
+  out[0] = static_cast<unsigned char>(type);
+  out[1] = static_cast<unsigned char>(version >> 8);
+  out[2] = static_cast<unsigned char>(version);
+  out[3] = static_cast<unsigned char>(body >> 8);
+  out[4] = static_cast<unsigned char>(body);
+  unsigned char ex[8];
+  for (unsigned i = 0; i < 8; i++) ex[i] = static_cast<unsigned char>(explicit_part >> (56 - 8 * i));
+  if (gcm) std::memcpy(out.data() + 5, ex, 8);
+  unsigned char nonce[12], aad[13];
+  reference_nonce_aad12(keys, client, seq, out.data(), n, ex, nonce, aad);
+  const size_t at = 5 + (gcm ? 8u : 0u);
+  static const unsigned char none[1] = {0};
+  const uint8_t * p = n == 0 ? none : pt;
+  const unsigned char * key = client ? keys.client_key : keys.server_key;
+  GSEC_Result r = gcm ? gsec_aes_gcm_encrypt(key, keys.key_len, nonce, 12, aad, 13, p, n, out.data() + at,
+                            out.data() + at + n, 16)
+                      : gsec_chacha20_poly1305_encrypt(key, nonce, aad, 13, p, n, out.data() + at, out.data() + at + n);
+  if (r != GSEC_OK) die("the reference seal");
+  return out;
+}
+
+/** Whether security's AEADs, used directly, open @p wire under @p seq; the plaintext into @p pt. */
+inline bool reference_open12(const GTLS_Tls12Keys & keys, bool client, uint64_t seq, const Bytes & wire, Bytes * pt) {
+  const bool gcm = keys.iv_len == 4;
+  const size_t ex = gcm ? 8u : 0u;
+  if (wire.size() < 5 + ex + 16) return false;
+  const size_t n = wire.size() - 5 - ex - 16;
+  unsigned char nonce[12], aad[13];
+  reference_nonce_aad12(keys, client, seq, wire.data(), n, wire.data() + 5, nonce, aad);
+  pt->assign(n + 1, 0);
+  const unsigned char * ct = wire.data() + 5 + ex;
+  const unsigned char * key = client ? keys.client_key : keys.server_key;
+  GSEC_Result r = gcm ? gsec_aes_gcm_decrypt(key, keys.key_len, nonce, 12, aad, 13, ct, n, pt->data(), ct + n, 16)
+                      : gsec_chacha20_poly1305_decrypt(key, nonce, aad, 13, ct, n, pt->data(), ct + n);
+  pt->resize(n);
+  return r == GSEC_OK;
+}
+
+/** Room for one opened record and a sentinel past it. */
+static const size_t kOpen12Room = GTLS_RECORD_PLAIN_MAX + 64u;
+static const unsigned char kOpen12Sentinel = 0xa5;
+
+/**
+ * Open @p wire (header, then a body of the bytes after it) with @p k into
+ * @p pt, which is filled with a sentinel first. On failure the counter must
+ * not have moved and every byte written must have been wiped: each byte of
+ * @p pt is the sentinel or zero.
+ */
+inline GTLS_Result open12_checked(GTLS_RecordKeys * k, const Bytes & wire, unsigned char * pt, size_t * n) {
+  std::memset(pt, kOpen12Sentinel, kOpen12Room);
+  const uint64_t before = k->seq;
+  *n = 0;
+  GTLS_Result r = gtls_record12_open(k, wire.data(), wire.data() + 5, wire.size() - 5, pt, n);
+  if (r == GTLS_OK) {
+    if (k->seq != before + 1) die("an opened TLS 1.2 record did not move the counter by one");
+    if (*n > GTLS_RECORD_PLAIN_MAX) die("a TLS 1.2 record opened to more than 2^14 bytes");
+    return r;
+  }
+  if (k->seq != before) die("a failed TLS 1.2 open moved the counter");
+  for (size_t i = 0; i < kOpen12Room; i++) {
+    if (pt[i] != kOpen12Sentinel && pt[i] != 0) die("a failed TLS 1.2 open left plaintext behind");
+  }
+  return r;
+}
+
+/** Bytes appended to the stream @p conn sends, taken off it. */
+inline Bytes out12(GTLS_Conn * conn) {
+  const unsigned char * p = nullptr;
+  size_t m = 0;
+  if (gtls_conn_stream_output(conn, &p, &m) != GTLS_OK) die("output");
+  Bytes b(p, p + m);
+  if (m > 0) (void)gtls_conn_stream_consume(conn, m);
+  return b;
+}
+
+/** Feed @p in to @p conn in steps of @p chunk (0: at once); what it sends in return is appended to @p out. */
+inline void into12(GTLS_Conn * conn, const Bytes & in, size_t chunk, Bytes * out) {
+  size_t at = 0;
+  while (at < in.size() && !gtls_conn_is_failed(conn)) {
+    const size_t n = chunk == 0 || in.size() - at < chunk ? in.size() - at : chunk;
+    size_t used = 0;
+    GTLS_Result r = gtls_conn_stream_feed(conn, in.data() + at, n, 1700000000, &used);
+    note(conn);
+    if (r != GTLS_OK && !gtls_conn_is_failed(conn)) die("feed failed without failing the connection");
+    if (r == GTLS_OK && gtls_conn_is_failed(conn)) die("connection failed on a call that returned OK");
+    if (used > n) die("more consumed than offered");
+    at += used;
+    Bytes o = out12(conn);
+    out->insert(out->end(), o.begin(), o.end());
+    if (used == 0) break;
+  }
+}
+
+/** Everything @p conn can read now. */
+inline Bytes read_all12(GTLS_Conn * conn) {
+  Bytes got;
+  unsigned char rd[512];
+  size_t k = 0;
+  while (gtls_conn_read(conn, rd, sizeof rd, &k) == GTLS_OK && k != 0) got.insert(got.end(), rd, rd + k);
+  return got;
+}
+
+/**
+ * The record layer inside a connection: the harness's TLS 1.2 client and
+ * server over loopback, with the input's bytes put into one direction's
+ * stream at one point of the handshake. That is where ChangeCipherSpec is
+ * handled (early, late, twice, with a body that is not 1), and where any
+ * other record can arrive in a state that does not want it. Whatever the
+ * bytes, the checks every endpoint makes hold, and two endpoints that both
+ * end connected agree on their keys: what one writes the other reads (the
+ * end the bytes went to may refuse it, or still be waiting for the rest of
+ * a record of theirs, but never reads anything else).
+ * Input: the options byte (bits 3-4 both set), then a byte saying where
+ * (bits 1-2 the flight, bit 0 after it rather than before), then the bytes.
+ * Options: bit 0 a server with two suites (one ChaCha20) and no ticket, bit 1
+ * one that wants only P-256, bit 2 small limits, bit 5 the bytes go to the
+ * server (else the client), bit 6 every stream fed a byte at a time, bit 7
+ * each end acts (write, refused key update, close) at the end.
+ */
+inline int record12_conn_one(const uint8_t * data, size_t size) {
+  const unsigned opt = data[0];
+  const unsigned sopt = ((opt & 1u) ? 0x08u : 0u) | ((opt & 2u) ? 0x10u : 0u) | ((opt & 4u) ? 0x40u : 0u);
+  const bool to_server = (opt & 0x20u) != 0;
+  const size_t chunk = (opt & 0x40u) ? 1u : 0u;
+  const unsigned where = size > 1 ? data[1] : 0u;
+  const Bytes inj(data + (size > 1 ? 2 : 1), data + size);
+  /* Flight 2k + 1 goes to the client, 2k to the server. */
+  const unsigned at_step = 2u * ((where >> 1) & 3u) + (to_server ? 0u : 1u);
+  last_end12() = End12();
+  Server12End s(sopt);
+  Client12End c(false, (opt & 4u) != 0, 0);
+  Bytes to_s = out12(c.conn);
+  Bytes to_c = out12(s.conn);
+  for (unsigned step = 0; step < 10; step++) {
+    const bool c2s = step % 2 == 0;
+    Bytes & flight = c2s ? to_s : to_c;
+    if (step == at_step) {
+      flight.insert((where & 1u) ? flight.end() : flight.begin(), inj.begin(), inj.end());
+    }
+    Bytes back;
+    into12(c2s ? s.conn : c.conn, flight, chunk, &back);
+    flight.clear();
+    Bytes & other = c2s ? to_c : to_s;
+    other.insert(other.end(), back.begin(), back.end());
+  }
+  if (gtls_conn_is_connected(c.conn) && gtls_conn_is_connected(s.conn)) {
+    if (c.conn->version != 0x0303u || s.conn->version != 0x0303u) die("a TLS 1.2 loopback settled on another version");
+    for (int dir = 0; dir < 2; dir++) {
+      GTLS_Conn * from = dir == 0 ? c.conn : s.conn;
+      GTLS_Conn * to = dir == 0 ? s.conn : c.conn;
+      static const char msg[] = "the same keys at both ends";
+      size_t w = 0;
+      if (gtls_conn_write(from, msg, sizeof msg - 1, &w) != GTLS_OK || w != sizeof msg - 1) continue;
+      Bytes back;
+      into12(to, out12(from), chunk, &back);
+      /* The end the bytes went to may hold the start of a record of theirs,
+       * which the data then completes wrongly. The other direction cannot,
+       * and both directions' keys come from one key block. */
+      const bool injected_into = !inj.empty() && (to == s.conn) == to_server;
+      if (!gtls_conn_is_connected(to)) {
+        if (injected_into) continue;
+        die("a connected TLS 1.2 endpoint refused its peer's application data");
+      }
+      Bytes got = read_all12(to);
+      if (got.empty() && injected_into) continue;
+      if (got != Bytes(msg, msg + sizeof msg - 1)) die("two connected TLS 1.2 endpoints do not share their keys");
+    }
+  }
+  finish12(c.conn, (opt & 0x80u) != 0, false);
+  finish12(s.conn, (opt & 0x80u) != 0, false);
+  return 0;
+}
+
+/**
+ * TLS 1.2 record protection with the input choosing everything. Input: an
+ * options byte, then bytes. Options: bits 0-2 the suite (kSuites12, 6 and 7
+ * wrap), bits 3-4 the mode, bit 5 the client's write keys (else the
+ * server's), bit 6 a key-usage limit of 1-3 records, bit 7 a counter that
+ * starts four records short of its bound.
+ * Modes:
+ * - 0: the bytes sealed, in records of at most 2^14 (a fifth of them each
+ *   with a limit or a counter near its bound), each compared with the
+ *   record the RFCs describe (built from security's AEADs directly), then
+ *   opened, replayed, opened under the other direction's keys, opened with
+ *   each part changed (type, version, explicit nonce, ciphertext, tag), and
+ *   opened as a peer's record whose explicit nonce is not its sequence
+ *   number. A record past the limit is refused in both directions, and
+ *   neither ChangeCipherSpec nor a type that means nothing is ever sealed.
+ * - 1: bytes 0-1 a position and byte 2 a mask; the rest sealed, the byte at
+ *   the position xored with the mask, and the record opened: it opens if and
+ *   only if the mask is zero.
+ * - 2: the bytes given as a record: header, then body. Whatever opens, the
+ *   reference opens to the same; a refusal is the one the bytes call for.
+ * - 3: inside a connection (record12_conn_one).
+ * In every mode a failed open leaves the counter where it was and no
+ * plaintext behind.
+ */
+inline int record12_one(const uint8_t * data, size_t size) {
+  if (size < 1) {
+    return 0;
+  }
+  const unsigned opt = data[0];
+  const unsigned mode = (opt >> 3) & 3u;
+  if (mode == 3) {
+    return record12_conn_one(data, size);
+  }
+  const uint32_t suite = kSuites12[(opt & 7u) % 6u];
+  const bool client = (opt & 0x20u) != 0;
+  const GTLS_Tls12Keys keys = keys12_for(suite);
+  const bool gcm = keys.iv_len == 4;
+  const size_t ex = gcm ? GTLS_RECORD12_EXPLICIT : 0u;
+  const uint64_t limit = (opt & 0x40u) ? 1u + size % 3u : 0u;
+  GTLS_RecordKeys w, r, peer, other;
+  if (gtls_record12_keys_install(&w, suite, &keys, client, limit) != GTLS_OK ||
+      gtls_record12_keys_install(&r, suite, &keys, client, limit) != GTLS_OK ||
+      gtls_record12_keys_install(&peer, suite, &keys, client, 0) != GTLS_OK ||
+      gtls_record12_keys_install(&other, suite, &keys, !client, 0) != GTLS_OK) {
+    die("TLS 1.2 record keys");
+  }
+  if (w.limit != (limit == 0 ? UINT64_MAX - 1u : limit)) die("the TLS 1.2 limit installed is not the one asked for");
+  if ((opt & 0x80u) != 0) {
+    w.seq = r.seq = UINT64_MAX - 5u;   /* the bound is 2^64 - 2: four records left */
+  }
+  const uint64_t bound = w.limit;
+  const uint8_t * body = data + 1;
+  const size_t len = size - 1;
+  static unsigned char pt[kOpen12Room];
+  size_t n = 0;
+
+  if (mode == 2) {
+    if (len < 5) return 0;
+    const Bytes wire(body, body + len);
+    const size_t said = (static_cast<size_t>(wire[3]) << 8) | wire[4];
+    const uint64_t seq = r.seq;
+    GTLS_Result res = open12_checked(&r, wire, pt, &n);
+    Bytes ref;
+    if (said != len - 5) {
+      if (res != GTLS_ERR_INVALID) die("a TLS 1.2 header whose length is not its body's was not refused as such");
+    } else if (len - 5 > GTLS_RECORD_PLAIN_MAX + ex + GTLS_RECORD_TAG) {
+      if (res != GTLS_ERR_LIMIT) die("a TLS 1.2 body past 2^14 of plaintext was not refused as an overflow");
+    } else if (len - 5 < ex + GTLS_RECORD_TAG) {
+      if (res != GTLS_ERR_MISMATCH) die("a TLS 1.2 body with no room for its nonce and tag was not refused");
+    } else if (seq >= bound) {
+      if (res != GTLS_ERR_LIMIT) die("a TLS 1.2 record past the key's limit was not refused");
+    } else if (reference_open12(keys, client, seq, wire, &ref)) {
+      if (res != GTLS_OK || n != ref.size() || (n != 0 && std::memcmp(pt, ref.data(), n) != 0)) {
+        die("a TLS 1.2 record the RFCs open did not open to the same plaintext");
+      }
+    } else if (res != GTLS_ERR_MISMATCH) {
+      die("a TLS 1.2 record the RFCs refuse was not refused as a forgery");
+    }
+    return 0;
+  }
+
+  if (mode == 1) {
+    if (len < 3) return 0;
+    const size_t pos = (static_cast<size_t>(body[0]) << 8) | body[1];
+    const unsigned mask = body[2];
+    size_t m = len - 3;
+    if (m > GTLS_RECORD_PLAIN_MAX) m = GTLS_RECORD_PLAIN_MAX;
+    const unsigned type = GTLS_CT_ALERT + static_cast<unsigned>(len % 3u);
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 16);
+    GTLS_Result res = gtls_record12_seal(&w, type, m == 0 ? nullptr : body + 3, m, &b);
+    if (res == GTLS_OK) {
+      Bytes wire(b.data, b.data + b.len);
+      wire[pos % wire.size()] ^= static_cast<unsigned char>(mask);
+      res = open12_checked(&r, wire, pt, &n);
+      if (mask == 0) {
+        if (res != GTLS_OK || n != m || (m != 0 && std::memcmp(pt, body + 3, m) != 0)) {
+          die("a sealed TLS 1.2 record does not open to what was sealed");
+        }
+      } else if (res == GTLS_OK) {
+        die("a changed TLS 1.2 record opened");
+      }
+    } else if (res != GTLS_ERR_LIMIT || w.seq < bound) {
+      die("a TLS 1.2 seal failed short of its limit");
+    }
+    gtls_buf_free(&b);
+    return 0;
+  }
+
+  /* Mode 0. Neither ChangeCipherSpec nor a type that means nothing is sealed. */
+  {
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 16);
+    const uint64_t seq = w.seq;
+    for (unsigned t : {GTLS_CT_CHANGE_CIPHER_SPEC, 24u, 0u, 255u}) {
+      if (gtls_record12_seal(&w, t, "\x01", 1, &b) != GTLS_ERR_INVALID || b.len != 0 || w.seq != seq) {
+        die("a TLS 1.2 record of a type that is never protected was sealed");
+      }
+    }
+    static unsigned char big[GTLS_RECORD_PLAIN_MAX + 1];
+    if (gtls_record12_seal(&w, GTLS_CT_APPLICATION_DATA, big, sizeof big, &b) != GTLS_ERR_LIMIT || b.len != 0 ||
+        w.seq != seq) {
+      die("a TLS 1.2 record of more than 2^14 bytes was sealed");
+    }
+    gtls_buf_free(&b);
+    /* The lengths a body cannot have, under keys whose counter is short of its bound. */
+    peer.seq = 0;
+    auto header_and_zeros = [](size_t body_len) {
+      Bytes rec(5 + body_len, 0);
+      rec[0] = GTLS_CT_APPLICATION_DATA;
+      rec[1] = 3;
+      rec[2] = 3;
+      rec[3] = static_cast<unsigned char>(body_len >> 8);
+      rec[4] = static_cast<unsigned char>(body_len);
+      return rec;
+    };
+    const Bytes over = header_and_zeros(GTLS_RECORD_PLAIN_MAX + ex + GTLS_RECORD_TAG + 1u);
+    if (open12_checked(&peer, over, pt, &n) != GTLS_ERR_LIMIT) die("a TLS 1.2 body past 2^14 of plaintext opened");
+    Bytes shorter = header_and_zeros(ex + GTLS_RECORD_TAG - 1u);
+    if (open12_checked(&peer, shorter, pt, &n) != GTLS_ERR_MISMATCH) die("a TLS 1.2 body with no room for its tag opened");
+    shorter[4] ^= 1;
+    if (open12_checked(&peer, shorter, pt, &n) != GTLS_ERR_INVALID) die("a TLS 1.2 header that lies about its length opened");
+  }
+  /* With a limit or a counter near its bound, five records of a fifth each
+   * reach it from a short input; otherwise records are as long as they may be. */
+  size_t piece = (opt & 0xc0u) != 0 ? (len + 4u) / 5u : GTLS_RECORD_PLAIN_MAX;
+  if (piece > GTLS_RECORD_PLAIN_MAX) piece = GTLS_RECORD_PLAIN_MAX;
+  if (piece == 0) piece = 1;
+  size_t off = 0;
+  for (unsigned i = 0; i < 6; i++) {
+    const size_t m = len - off < piece ? len - off : piece;
+    const uint8_t * p = body + off;
+    const unsigned type = GTLS_CT_ALERT + static_cast<unsigned>((i + len) % 3u);
+    const uint64_t seq = w.seq;
+    if (r.seq != seq) die("the two ends of one TLS 1.2 direction disagree on the counter");
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 16);
+    GTLS_Result res = gtls_record12_seal(&w, type, m == 0 ? nullptr : p, m, &b);
+    const Bytes ref = reference_seal12(keys, client, seq, type, 0x0303, p, m, seq);
+    if (seq >= bound) {
+      if (res != GTLS_ERR_LIMIT || b.len != 0 || w.seq != seq) die("a TLS 1.2 record past the key's limit was sealed");
+      if (open12_checked(&r, ref, pt, &n) != GTLS_ERR_LIMIT) die("a TLS 1.2 record past the key's limit was opened");
+      gtls_buf_free(&b);
+      break;
+    }
+    if (res != GTLS_OK || w.seq != seq + 1) die("a TLS 1.2 seal failed short of its limit");
+    const Bytes wire(b.data, b.data + b.len);
+    gtls_buf_free(&b);
+    if (wire != ref) die("a sealed TLS 1.2 record is not the one the RFCs describe");
+    /* Under the other direction's keys, it does not open. */
+    other.seq = seq;
+    if (open12_checked(&other, wire, pt, &n) == GTLS_OK) die("a TLS 1.2 record opened under the other direction's keys");
+    /* Each part changed: the type, a version byte, the explicit nonce, the ciphertext, the tag. */
+    for (size_t at : {size_t{0}, size_t{1 + (i & 1u)}, size_t{5}, 5 + ex + (m == 0 ? 0 : m / 2), wire.size() - 1}) {
+      if (at >= wire.size()) continue;
+      Bytes bad = wire;
+      bad[at] ^= static_cast<unsigned char>(1u << (i + off) % 8u);
+      if (open12_checked(&r, bad, pt, &n) == GTLS_OK) die("a changed TLS 1.2 record opened");
+    }
+    /* A peer's record whose explicit nonce is its own choice opens; so does a
+     * protected ChangeCipherSpec, which only the handshake may refuse. */
+    peer.seq = seq;
+    const uint64_t chosen = ~seq ^ (m == 0 ? 0 : p[0]);
+    const Bytes theirs = reference_seal12(keys, client, seq, type, 0x0303, p, m, chosen);
+    if (open12_checked(&peer, theirs, pt, &n) != GTLS_OK || n != m || (m != 0 && std::memcmp(pt, p, m) != 0)) {
+      die("a TLS 1.2 record with the peer's own explicit nonce did not open");
+    }
+    peer.seq = seq;
+    const Bytes ccs = reference_seal12(keys, client, seq, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, p, m, seq);
+    if (open12_checked(&peer, ccs, pt, &n) != GTLS_OK) die("a protected TLS 1.2 record of another type did not open");
+    /* Opened, then replayed. */
+    if (open12_checked(&r, wire, pt, &n) != GTLS_OK || n != m || (m != 0 && std::memcmp(pt, p, m) != 0)) {
+      die("a sealed TLS 1.2 record does not open to what was sealed");
+    }
+    if (open12_checked(&r, wire, pt, &n) == GTLS_OK) die("a TLS 1.2 record opened twice");
+    off += m;
+    if (off >= len) break;
+  }
+  gtls_record_keys_wipe(&w);
+  gtls_record_keys_wipe(&r);
+  gtls_record_keys_wipe(&peer);
+  gtls_record_keys_wipe(&other);
+  return 0;
+}
+
 /**
  * The server, fed a stream of records. Input: an options byte, then the raw
  * bytes of the stream. Options: bit 0 picks the HelloRetryRequest trace's

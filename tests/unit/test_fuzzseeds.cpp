@@ -67,6 +67,7 @@ const Harness kHarnesses[] = {
     {"server", gtlsfuzz::server_one, 120},
     {"stream", gtlsfuzz::client_stream_one, 40},
     {"record", gtlsfuzz::record_one, 7},
+    {"record12", gtlsfuzz::record12_one, 40},
     {"pump", gtlsfuzz::pump_one, 25},
     {"resume", gtlsfuzz::resume_one, 65},
     {"session", gtlsfuzz::session_one, 34},
@@ -262,24 +263,41 @@ TEST(FuzzSeeds, ByteFlipsAndTruncationsAtAStrideOfEveryStreamSeed) {
 }
 
 TEST(FuzzSeeds, ByteFlipsAndTruncationsOfEveryMessageAndRecordSeed) {
-  for (const char * kind : {"msg", "record", "session"}) {
-    int (*run)(const uint8_t *, size_t) = std::string(kind) == "msg" ? gtlsfuzz::msg_one
-        : std::string(kind) == "record" ? gtlsfuzz::record_one : gtlsfuzz::session_one;
+  for (const char * kind : {"msg", "record", "record12", "session"}) {
+    const std::string k = kind;
+    int (*run)(const uint8_t *, size_t) = k == "msg" ? gtlsfuzz::msg_one
+        : k == "record"                ? gtlsfuzz::record_one
+        : k == "record12"              ? gtlsfuzz::record12_one
+                                       : gtlsfuzz::session_one;
     for (const std::string & p : seeds(kind)) {
       gtlsfuzz::Bytes b = read(p);
-      size_t step = b.size() > 2000 ? 7 : 1;
-      for (size_t i = 0; i < b.size(); i += step) {
+      /* record12's long seed is two records of 2^14 each sealed and opened
+       * several times over: about a hundred positions of it. */
+      size_t step = b.size() > 2000 ? (k == "record12" ? b.size() / 100 : 7) : 1;
+      /* A record12 seed of the connection mode is a whole handshake a run:
+       * one bit of each byte it puts into the stream, since the seeds of
+       * that mode already vary where the bytes go. */
+      const bool handshake = k == "record12" && !b.empty() && ((b[0] >> 3) & 3u) == 3u;
+      for (size_t i = handshake ? 2 : 0; i < b.size(); i += step) {
         for (unsigned bit : {0x01u, 0x80u}) {
+          if (handshake && bit == 0x80u) {
+            continue;
+          }
           gtlsfuzz::Bytes m = b;
           m[i] ^= bit;
           run(m.data(), m.size());
         }
       }
-      for (size_t n = 0; n <= b.size(); n += step) {
+      for (size_t n = 0; n <= b.size() && !handshake; n += step) {
         run(b.data(), n);
       }
-      /* The same body under every parser and every limits byte. */
+      /* The same body under every parser and every limits byte; for
+       * record12, every one but the connection mode's, each of which is a
+       * whole handshake (its own seeds sweep that mode). */
       for (unsigned opt = 0; opt < 256; opt++) {
+        if (k == "record12" && ((opt >> 3) & 3u) == 3u) {
+          continue;
+        }
         gtlsfuzz::Bytes m = b;
         m[0] = static_cast<unsigned char>(opt);
         run(m.data(), m.size());

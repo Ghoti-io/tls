@@ -846,8 +846,8 @@ states (`WAIT_FIN12` included), is ignored and left out of the transcript
 (RFC 5246 section 7.4.1.1), and counted against `max_renegotiations` like the
 ones after it; a CertificateRequest
 is `GTLS_ERR_UNSUPPORTED`, since this client has no certificate to send.
-`test_state` counts the five states with the rest, and the fuzz-seed
-denominators leave them out until TLS 1.2 seeds exist.
+`test_state` counts the five states with the rest, and so does the fuzz-seed
+denominator.
 
 **What the server's messages must be.** The Certificate's chain is checked
 exactly as under 1.3, and its leaf's key must be one the suite can use. The
@@ -993,8 +993,7 @@ switches the read keys; then `S_WAIT_FIN12` for the client's Finished under
 them. A Finished that verifies is answered with the server's ChangeCipherSpec
 and its Finished under its own keys, the master secret is wiped, since
 nothing resumes, and the connection is connected. `test_state` counts the
-three states with the rest, and the fuzz-seed denominators leave them out
-until TLS 1.2 seeds exist.
+three states with the rest, and so does the fuzz-seed denominator.
 
 **After the handshake** it is the client's rules, seen from the other side:
 every record says 1.2, alert levels count from the ServerHello on, and the

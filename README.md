@@ -105,7 +105,7 @@ container (podman, or `$GHOTI_CONTAINER_ENGINE`) against `examples/echo.c` in
 both roles; it needs the image `libs/certificate` builds with `make
 oracle-build`, and fails rather than skipping when it cannot reach it.
 `make interop-plants` plants a defect at a time and requires the same cases to
-fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
+fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
 (`clang` with libFuzzer).
 
 ## The API in prose
