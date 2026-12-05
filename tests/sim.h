@@ -234,6 +234,10 @@ struct TestAlloc {
   long count = 0;
   long fail_at = -1;     /* fail the allocation with this index, from 0 */
   long live = 0;
+  /* Nonzero: fail the next allocation of exactly this many bytes, once
+   * (counted in fail_size_hits), whatever its index. */
+  size_t fail_size = 0;
+  int fail_size_hits = 0;
   std::map<void *, size_t> blocks;
   std::function<void(const unsigned char *, size_t)> on_free;
 
@@ -245,6 +249,11 @@ struct TestAlloc {
     a.free_fn = [](void * c, void * p) { static_cast<TestAlloc *>(c)->release(p); };
   }
   void * get(void * old, size_t n, bool zero) {
+    if (fail_size != 0 && n == fail_size) {
+      fail_size = 0;
+      fail_size_hits++;
+      return nullptr;
+    }
     if (fail_at >= 0 && count++ == fail_at) {
       return nullptr;
     } else if (fail_at < 0) {
@@ -1574,6 +1583,7 @@ struct Client12 {
   int64_t now = kNow;
   GTLS_Result result = GTLS_OK;   /* the first result of a feed that was not OK */
   Bytes got;                      /* application data read */
+  const GTLS_Allocator * allocator = nullptr;   /* the context's and so the connection's */
 
   Client12(const Bytes & root, const std::string & name) : host(name) {
     trust.reset(new Trust({root}));
@@ -1595,7 +1605,7 @@ struct Client12 {
       cfg.alpn = alpn.data();
       cfg.alpn_count = alpn.size();
     }
-    GTLS_Result r = gtls_context_new(nullptr, &cfg, &ctx);
+    GTLS_Result r = gtls_context_new(allocator, &cfg, &ctx);
     if (r != GTLS_OK) return r;
     return gtls_conn_new(ctx, host.data(), host.size(), &conn);
   }
@@ -1644,7 +1654,13 @@ struct Client12 {
   GTLS_Result handshake(Sim12Server & s, size_t chunk = 0) {
     GTLS_Result r = gtls_conn_start(conn);
     if (r != GTLS_OK) return r;
-    s.accept_hello(take());
+    Bytes hello = take();
+    if (gtls_conn_is_failed(conn)) return gtls_conn_failure(conn);
+    if (hello.empty()) {
+      ADD_FAILURE() << "the client started and sent nothing";
+      return GTLS_ERR_INTERNAL;
+    }
+    s.accept_hello(hello);
     r = feed(s.flight1, chunk);
     if (r != GTLS_OK) return r;
     Bytes flight = take();

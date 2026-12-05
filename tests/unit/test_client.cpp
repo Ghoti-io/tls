@@ -1196,6 +1196,114 @@ TEST(IpHost, TheClientHelloForAnAddressHasNoServerNameAndAMismatchedSanIsRefused
   EXPECT_EQ(r, GTLS_ERR_CERT_HOST);
 }
 
+/* ------------------------------------------------- the path, directly */
+
+namespace {
+
+/**
+ * A Certificate message holding @p ders, leaf first, as the parser would
+ * leave it: it points into @p ders, which must outlive it.
+ */
+GTLS_CertificateMsg certificate_of(const std::vector<Bytes> & ders) {
+  GTLS_CertificateMsg m;
+  std::memset(&m, 0, sizeof m);
+  for (const Bytes & d : ders) {
+    m.der[m.count] = d.data();
+    m.der_len[m.count] = d.size();
+    m.count++;
+  }
+  return m;
+}
+GTLS_CertificateMsg certificate_of(std::vector<Bytes> && ders) = delete;
+
+}  // namespace
+
+TEST(ChainPath, ALeafLargerThanTheParserTakesIsALimitNotAnInvalidCertificate) {
+  World w;
+  w.build();
+  Bytes big{0x30, 0x83, 0x01, 0x11, 0x70};   /* a SEQUENCE of 70000 bytes */
+  big.resize(5 + 70000, 0);
+  const std::vector<Bytes> one{big};
+  GTLS_CertificateMsg m = certificate_of(one);
+  GCERT_Chain chain;
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain), GTLS_ERR_LIMIT);
+  /* the control: the leaf the world's server sends */
+  const std::vector<Bytes> sent{w.pki.leaf, w.pki.inter};
+  GTLS_CertificateMsg ok = certificate_of(sent);
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &ok, kNow, &chain), GTLS_OK);
+}
+
+TEST(ChainPath, APoolThatExhaustsThePathSearchIsALimit) {
+  /* Thirty-one interchangeable CAs, each issuing itself and every other one
+   * (one name, one key), none an anchor: every order of them is a path to
+   * try, and the search stops at its budget rather than walking them all.
+   * That is a limit, not a certificate with no issuer. */
+  World w;
+  w.build();
+  std::vector<Bytes> ders;
+  CertSpec l;
+  l.subject = "leaf";
+  l.issuer = "loop";
+  l.key_tag = 3;
+  l.signer_tag = 7;
+  l.dns = "example.test";
+  l.has_eku = true;
+  l.eku_server = true;
+  ders.push_back(make_cert(l));
+  for (unsigned i = 0; i < 31; i++) {
+    CertSpec c;
+    c.subject = "loop";
+    c.issuer = "loop";
+    c.key_tag = 7;
+    c.signer_tag = 7;
+    c.ca = true;
+    c.serial = 10 + i;
+    ders.push_back(make_cert(c));
+  }
+  GTLS_CertificateMsg m = certificate_of(ders);
+  GCERT_Chain chain;
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain), GTLS_ERR_LIMIT);
+  /* the control: one of them alone is a path to no anchor */
+  const std::vector<Bytes> two{ders[0], ders[1]};
+  GTLS_CertificateMsg one = certificate_of(two);
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &one, kNow, &chain), GTLS_ERR_CERT_ISSUER);
+}
+
+TEST(ChainPath, EachSignatureMapsToTheSchemeEachVersionNamesIt) {
+  struct Case {
+    uint32_t key;
+    uint32_t hash;
+    uint32_t issuer_key;
+    unsigned tls12;
+    unsigned tls13;
+  };
+  const Case cases[] = {
+      {GCERT_X509_RSA, GSEC_RSA_SHA256, 0, 0x0401, 0x0401},
+      {GCERT_X509_RSA, GSEC_RSA_SHA384, 0, 0x0501, 0x0501},
+      {GCERT_X509_RSA, GSEC_RSA_SHA512, 0, 0x0601, 0x0601},
+      {GCERT_X509_RSA, GSEC_RSA_SHA1, 0, 0, 0},
+      {GCERT_X509_ED25519, 0, 0, 0x0807, 0x0807},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA256, GCERT_X509_P256, 0x0403, 0x0403},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA384, GCERT_X509_P384, 0x0503, 0x0503},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA384, GCERT_X509_P256, 0x0503, 0},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA256, GCERT_X509_P384, 0x0403, 0},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA512, 0, 0x0603, 0},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA1, 0, 0, 0},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA256, 0, 0x0403, 0x0403},
+      {GCERT_X509_ECDSA, GSEC_RSA_SHA384, 0, 0x0503, 0x0503},
+      {GCERT_X509_P256, GSEC_RSA_SHA256, 0, 0, 0},   /* a key kind, not a signature kind */
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(testing::Message() << "key " << k.key << " hash " << k.hash << " issuer " << k.issuer_key);
+    GCERT_X509 cert;
+    std::memset(&cert, 0, sizeof cert);
+    cert.sig_key = k.key;
+    cert.sig_hash = k.hash;
+    EXPECT_EQ(gtls_cert_signature_scheme(&cert, k.issuer_key, 1), k.tls12);
+    EXPECT_EQ(gtls_cert_signature_scheme(&cert, k.issuer_key, 0), k.tls13);
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

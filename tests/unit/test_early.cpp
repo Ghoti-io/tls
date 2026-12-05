@@ -2519,6 +2519,120 @@ TEST(EarlyClose, AServerWaitingForEndOfEarlyDataClosesUnderItsApplicationKey) {
   EXPECT_TRUE(gtls_conn_is_connected(s));
 }
 
+/* ------------------------------------------------- an output that cannot grow */
+
+namespace {
+
+GTLS_Result give_all(Pair & p, Endpoint & e, const Bytes & wire) {
+  size_t at = 0;
+  while (at < wire.size()) {
+    size_t used = 0;
+    GTLS_Result r = gtls_conn_stream_feed(e.conn, wire.data() + at, wire.size() - at, p.now, &used);
+    if (r != GTLS_OK) {
+      return r;
+    }
+    if (used == 0) {
+      break;
+    }
+    at += used;
+  }
+  return GTLS_OK;
+}
+
+/** A pair that resumes @p session with early data, its connections allocating from @p alloc. */
+std::unique_ptr<Pair> early_pair(EEnv & e, const GTLS_Session * session, TestAlloc & alloc,
+    const std::vector<std::string> * alpn = nullptr, bool compat = false) {
+  std::unique_ptr<Pair> q(new Pair(*e.cred));
+  q->allocator = &alloc.a;
+  q->keys = e.p.keys;
+  q->scfg.max_early_data = e.p.scfg.max_early_data;
+  q->scfg.anti_replay = &Replay::fn;
+  q->scfg.anti_replay_user = &e.rp;
+  q->ccfg.max_early_data = e.p.ccfg.max_early_data;
+  q->ccfg.middlebox_compat = compat ? 1 : 0;
+  if (alpn != nullptr) {
+    for (const std::string & a : *alpn) {
+      q->calpn.push_back(a.c_str());
+    }
+  }
+  q->offer = session;
+  EXPECT_EQ(q->build(), GTLS_OK);
+  return q;
+}
+
+}  // namespace
+
+TEST(EarlyOutput, ACompatibilityRecordAfterAnEarlyClientHelloThatCannotGrowTheOutputFailsTheClient) {
+  /* Offering early data in compatibility mode, the client puts its dummy
+   * record right after its ClientHello, in the same flush. ALPN names
+   * sized so that the ClientHello alone fills the output make the dummy
+   * record the one that has to grow it. */
+  EEnv e;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(e, h));
+  TestAlloc alloc;
+  /* The ClientHello is padded to 512 bytes (RFC 7685), so the names have to
+   * take it past that to 1024, more than one name of 255 bytes can. */
+  std::vector<std::string> names;
+  size_t hello_len = 0;
+  for (size_t total = 1; total <= 1500 && hello_len == 0; total++) {
+    std::vector<std::string> candidate;
+    for (size_t left = total; left > 0;) {
+      const size_t n = left < 255 ? left : 255;
+      candidate.emplace_back(n, static_cast<char>('a' + candidate.size()));
+      left -= n;
+    }
+    std::unique_ptr<Pair> q = early_pair(e, h.s, alloc, &candidate, true);
+    Bytes out = stream_out(q->c.conn);
+    ASSERT_GE(out.size(), 6u);
+    const size_t first = out.size() - 6u;   /* the ClientHello's record, before the dummy */
+    if (first == 1024u || first == 2048u) {
+      names = candidate;
+      hello_len = first;
+    }
+  }
+  ASSERT_NE(hello_len, 0u) << "no ALPN name brings the ClientHello to a capacity";
+  std::unique_ptr<Pair> p = early_pair(e, h.s, alloc, &names, true);
+  GTLS_Conn * c = p->c.conn;
+  ASSERT_EQ(c->wire.len, 0u) << "nothing flushed yet";
+  fail_output_growth(alloc, hello_len);
+  const unsigned char * out = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  ASSERT_GE(c->wire.len, hello_len);
+  EXPECT_EQ(c->wire.data[0], GTLS_CT_HANDSHAKE);
+  failed_for_memory(c, alloc, Bytes(), hello_len);
+}
+
+TEST(EarlyOutput, AnEndOfEarlyDataThatCannotGrowTheOutputFailsTheClient) {
+  /* Early data written to fill the output exactly, so the EndOfEarlyData the
+   * server's acceptance calls for is the record that has to grow it. */
+  EEnv e;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(e, h));
+  TestAlloc alloc;
+  std::unique_ptr<Pair> p = early_pair(e, h.s, alloc);
+  GTLS_Conn * c = p->c.conn;
+  (void)stream_out(c);   /* the ClientHello, flushed and left in the output */
+  const size_t overhead = 5u + 1u + 16u;
+  ASSERT_GT(c->wire.cap - c->wire.len, overhead) << "no room left after the ClientHello";
+  const Bytes data(c->wire.cap - c->wire.len - overhead, 'e');
+  size_t w = 0;
+  ASSERT_EQ(gtls_conn_write_early(c, data.data(), data.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, data.size());
+  ASSERT_EQ(c->wire.len, c->wire.cap);
+  ASSERT_EQ(give_all(*p, p->s, stream_out(c)), GTLS_OK);
+  ASSERT_EQ(read_early(p->s.conn), data);
+  ASSERT_EQ(give_all(*p, p->c, stream_out(p->s.conn)), GTLS_OK);
+  ASSERT_EQ(status_of(c), GTLS_EARLY_ACCEPTED);
+  const Bytes before = output_of(c);
+  fail_output_growth(alloc, c->wire.cap);
+  const unsigned char * out = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  failed_for_memory(c, alloc, before);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

@@ -171,6 +171,8 @@ TEST(ConnectionArguments, NullsAndOutOfOrderCallsAreRefused) {
   EXPECT_EQ(gtls_conn_start_raw(nullptr, "x", 1, "y"), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_start_raw(p.s.conn, "x", 1, buf), GTLS_ERR_INVALID) << "a server has no ClientHello to bring";
   EXPECT_EQ(gtls_conn_start_raw(p.c.conn, "x", 1, buf), GTLS_ERR_INVALID) << "and a client already started has none";
+  EXPECT_EQ(gtls_conn_start_raw(p.c.conn, "\x01\0\0\0", 4, buf), GTLS_ERR_INVALID)
+      << "even with a message long enough to look at";
   EXPECT_EQ(gtls_conn_write(nullptr, "x", 1, &w), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_write(p.c.conn, nullptr, 1, &w), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_read_early(nullptr, buf, sizeof buf, &w), GTLS_ERR_INVALID);
@@ -180,6 +182,23 @@ TEST(ConnectionArguments, NullsAndOutOfOrderCallsAreRefused) {
   EXPECT_EQ(gtls_conn_session(nullptr, 0, &s), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_session(p.c.conn, 0, nullptr), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_scratch_is_wiped(nullptr), 1);
+  EXPECT_SCRATCH_WIPED(p.c.conn);
+}
+
+TEST(ConnectionArguments, ARawClientHelloThatDoesNotParseFailsTheConnection) {
+  /* The raw start is the test seam that brings a ClientHello built
+   * elsewhere; one this library cannot read back is refused, and the
+   * connection with it, before anything is sent. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  gtls_conn_free(p.c.conn);
+  p.c.conn = nullptr;
+  ASSERT_EQ(gtls_conn_new(p.c.ctx, p.host.data(), p.host.size(), &p.c.conn), GTLS_OK);
+  const unsigned char key[32] = {1};
+  const unsigned char not_a_hello[] = {1, 0, 0, 2, 3, 3};   /* a body of two bytes: a version, no random */
+  EXPECT_EQ(gtls_conn_start_raw(p.c.conn, not_a_hello, sizeof not_a_hello, key), GTLS_ERR_CORRUPT);
+  EXPECT_EQ(gtls_conn_start(p.c.conn), GTLS_ERR_FAILED);
   EXPECT_SCRATCH_WIPED(p.c.conn);
 }
 

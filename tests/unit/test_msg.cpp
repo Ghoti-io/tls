@@ -187,6 +187,8 @@ TEST(ClientHello, SessionIdIsUpToThirtyTwoBytesAndEchoed) {
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 4096);
   EXPECT_EQ(gtls_msg_build_client_hello(&p, &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_client_hello(nullptr, &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_client_hello(&p, nullptr), GTLS_ERR_INVALID);
   gtls_buf_free(&b);
 }
 
@@ -778,6 +780,26 @@ TEST(CertificateMsg, ZeroLengthCertificateAndEveryTruncationAreRefused) {
   }
   body.push_back(0);
   EXPECT_EQ(gtls_msg_parse_certificate(body.data(), body.size(), &l, &c), GTLS_ERR_CORRUPT);
+}
+
+TEST(CertificateMsg, AnEntryLongerThanTheListItIsInIsRefused) {
+  /* The list's own length is right; what is inside it is not. Truncating the
+   * message (above) breaks the list's length first, so these are the cases
+   * that reach the entries. */
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  const Bytes cert_past_list{0, 0, 10, 1, 2, 3};          /* a certificate of 10 bytes, 3 there */
+  const Bytes exts_past_list{0, 0, 2, 7, 7, 0, 5, 1};     /* its extensions claim 5, 1 there */
+  for (const Bytes & list : {cert_past_list, exts_past_list}) {
+    Bytes b{0};
+    put24(b, list.size());
+    put(b, list);
+    EXPECT_EQ(gtls_msg_parse_certificate(b.data(), b.size(), &l, &c), GTLS_ERR_CORRUPT);
+  }
+  Bytes b12;
+  put24(b12, cert_past_list.size());
+  put(b12, cert_past_list);
+  EXPECT_EQ(gtls_msg_parse_certificate12(b12.data(), b12.size(), &l, &c), GTLS_ERR_CORRUPT) << "TLS 1.2";
 }
 
 /* -------------------------------------------------------- CertificateVerify */

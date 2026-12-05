@@ -642,6 +642,41 @@ TEST(ContextChecks, AChainIsHeldToTheCapsOfTheMessageItIsSentIn) {
   }
 }
 
+TEST(ContextChecks, OnlyATopThatIssuedItselfIsLeftOutOfTheSchemes) {
+  /* A chain's top, when it names itself as issuer, is the anchor and its
+   * signature is nobody's to check; one whose issuer is another name of the
+   * same length is an ordinary link, and its signature counts. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  struct Case {
+    const char * issuer;
+    size_t schemes;
+  };
+  const Case cases[] = {{"inter", 1}, {"intes", 2}, {"root", 2}};
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.issuer);
+    CertSpec top;
+    top.subject = "inter";
+    top.issuer = k.issuer;
+    top.key_tag = 2;
+    top.signer_tag = 1;
+    top.ca = true;
+    const Bytes top_der = make_cert(top);
+    const void * chain[2] = {cred->chain[0].data(), top_der.data()};
+    const size_t lens[2] = {cred->chain[0].size(), top_der.size()};
+    GTLS_Identity id = {chain, lens, 2, cred->key, nullptr, 0};
+    GTLS_ContextConfig cfg;
+    gtls_context_config_default(&cfg);
+    cfg.role = GTLS_ROLE_SERVER;
+    cfg.identities = &id;
+    cfg.identity_count = 1;
+    GTLS_Context * ctx = nullptr;
+    ASSERT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_OK);
+    EXPECT_EQ(ctx->identities[0].schemes_known, 1);
+    EXPECT_EQ(ctx->identities[0].scheme_count, k.schemes);
+    gtls_context_free(ctx);
+  }
+}
+
 TEST(ContextChecks, ASmallOutputOrKeyLimitStillCompletesAHandshakeAndWrites) {
   std::unique_ptr<Cred> cred = ed_cred();
   Pair p(*cred);

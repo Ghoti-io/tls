@@ -301,6 +301,63 @@ TEST(Server12Seam, TheSignerSignsTheKeyExchangeAsTls12ReadsIt) {
   check_flight(s, *cred, h.random);
 }
 
+TEST(Server12Seam, TheSeamsChainAndSchemeAreWhatTheFlightCarries) {
+  /* The test seam's chain and scheme stand in for the identity's, under 1.2
+   * as under 1.3; a signer that fails fails the handshake with its own
+   * result and internal_error. P-256 under SHA-384 is a scheme this key can
+   * make as 1.2 reads it, and not the one the server would choose. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  std::unique_ptr<Cred> other = ed_cred();
+  struct Signer {
+    const GCERT_Key * key;
+    GTLS_Result fail = GTLS_OK;
+    unsigned seen = 0;
+    static GTLS_Result fn(void * user, const GTLS_Conn *, unsigned scheme,
+        const unsigned char * content, size_t n, unsigned char * out, size_t cap, size_t * len) {
+      Signer * self = static_cast<Signer *>(user);
+      self->seen = scheme;
+      if (self->fail != GTLS_OK) {
+        return self->fail;
+      }
+      return gcert_key_sign_tls12(self->key, static_cast<GCERT_SigScheme>(scheme), content, n, out,
+                 cap, len) == GCERT_OK ? GTLS_OK : GTLS_ERR_INTERNAL;
+    }
+  };
+  const unsigned char * chain[1] = {other->chain[1].data()};
+  const size_t lens[1] = {other->chain[1].size()};
+  for (bool fail : {false, true}) {
+    SCOPED_TRACE(fail ? "a signer that fails" : "a signer that signs");
+    StreamSrv s(*cred);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Signer signer;
+    signer.key = cred->key;
+    signer.fail = fail ? GTLS_ERR_IO : GTLS_OK;
+    gtls_conn_set_server_hooks(s.conn, Signer::fn, &signer, chain, lens, 1, 0x0503, nullptr, 0);
+    Hello12 h;
+    if (fail) {
+      EXPECT_EQ(s.hello(h.build12()), GTLS_ERR_IO);
+      EXPECT_EQ(s.alert(), GTLS_ALERT_INTERNAL_ERROR);
+      EXPECT_EQ(s.state(), GTLS_STATE_FAILED);
+      EXPECT_SCRATCH_WIPED(s.conn);
+      continue;
+    }
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    EXPECT_EQ(signer.seen, 0x0503u);
+    ASSERT_EQ(s.msgs.size(), 4u);
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_CertificateMsg cm;
+    Bytes cbody = s.msgs[1].body();
+    ASSERT_EQ(gtls_msg_parse_certificate12(cbody.data(), cbody.size(), &lim, &cm), GTLS_OK);
+    ASSERT_EQ(cm.count, 1u);
+    EXPECT_EQ(Bytes(cm.der[0], cm.der[0] + cm.der_len[0]), other->chain[1]);
+    GTLS_ServerKeyExchange ske;
+    Bytes kbody = s.msgs[2].body();
+    ASSERT_EQ(gtls_msg_parse_server_key_exchange(kbody.data(), kbody.size(), &lim, &ske), GTLS_OK);
+    EXPECT_EQ(ske.scheme, 0x0503u);
+  }
+}
+
 /* ---------------------------------------------------------------- version */
 
 TEST(Server12Version, WhatCannotSettleIsProtocolVersion) {
@@ -443,6 +500,12 @@ TEST(Server12Hello, WhatA12HelloMustCarry) {
           GTLS_ALERT_HANDSHAKE_FAILURE},
       {"no supported_groups", [](Hello12 & h) { h.has_groups = false; }, GTLS_ERR_UNSUPPORTED,
           GTLS_ALERT_HANDSHAKE_FAILURE},
+      {"a signature_algorithms that does not parse",
+          [](Hello12 & h) {
+            h.has_sigs = false;
+            h.extra.push_back(ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS, Bytes{0, 3, 4, 3, 5}));
+          },
+          GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
       /* RFC 5246 section 7.4.1.2: the field is optional, so a hello without
        * it parses and is refused for what it lacks, not as a truncation. */
       {"no extensions field at all", [](Hello12 & h) { h.no_extensions_field = true; },
@@ -626,6 +689,56 @@ TEST(Server12Choice, SignatureAlgorithmsCertPrefersAChainTheClientCanCheck) {
       EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
       EXPECT_EQ(index, k.identity) << "TLS 1.3";
     }
+  }
+}
+
+TEST(Server12Choice, ASignatureAlgorithmsCertThatDoesNotParseIsADecodeError) {
+  /* Read only when there is more than one identity to choose among; read,
+   * it is held to its shape under either version. */
+  std::unique_ptr<Cred> ed = ed_cred("x.example");
+  std::unique_ptr<Cred> p256 = file_cred("p256");
+  const Bytes odd = ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, Bytes{0, 3, 8, 7, 4});
+  {
+    StreamSrv s(std::vector<Cred *>{ed.get(), p256.get()});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.extra.push_back(odd);
+    EXPECT_EQ(s.hello(h.build12()), GTLS_ERR_CORRUPT) << "TLS 1.2";
+    EXPECT_EQ(s.alert(), GTLS_ALERT_DECODE_ERROR);
+  }
+  {
+    Srv s(std::vector<Cred *>{ed.get(), p256.get()});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    HelloSpec h;
+    h.extra.push_back(odd);
+    EXPECT_EQ(s.hello(h.build()), GTLS_ERR_CORRUPT) << "TLS 1.3";
+    EXPECT_EQ(s.alert(), GTLS_ALERT_DECODE_ERROR);
+  }
+}
+
+TEST(Server12Choice, AChainWithACertificateThatDoesNotParseIsListedByNothing) {
+  /* The context keeps a chain it cannot read past the leaf (it is the
+   * caller's to send), but it cannot say which schemes the client would need
+   * to check it, so signature_algorithms_cert admits it under no list. */
+  for (bool garbage : {false, true}) {
+    SCOPED_TRACE(garbage ? "a certificate in the first chain that does not parse" : "the control");
+    std::unique_ptr<Cred> ed = ed_cred("x.example");
+    if (garbage) {
+      ed->chain.push_back(Bytes{0x30, 0x03, 0x02, 0x01, 0x00});
+    }
+    std::unique_ptr<Cred> p256 = file_cred("p256");
+    StreamSrv s(std::vector<Cred *>{ed.get(), p256.get()});
+    s.names[1] = {"x.example"};
+    ASSERT_EQ(s.build(), GTLS_OK);
+    EXPECT_EQ(s.ctx->identities[0].schemes_known, garbage ? 0 : 1);
+    Hello12 h;
+    h.has_sni = true;
+    h.sni = "x.example";
+    h.sigs_cert = {0x0807, 0x0403};
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    size_t index = 9;
+    EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
+    EXPECT_EQ(index, garbage ? 1u : 0u);
   }
 }
 

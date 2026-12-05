@@ -228,6 +228,11 @@ struct Pair {
   std::vector<GTLS_TicketKey> keys;   /* the server's ticket keyring */
   const GTLS_Session * offer = nullptr;   /* a session the client offers when it starts */
   int64_t offer_time = 0;              /* ... at this second (0: now) */
+  /* Test seams: a random source for either end, set before it starts (NULL: the system's). */
+  GTLS_RandomFn crandom = nullptr;
+  void * crandom_user = nullptr;
+  GTLS_RandomFn srandom = nullptr;
+  void * srandom_user = nullptr;
   Endpoint c, s;
 
   explicit Pair(std::vector<Cred *> cs) : creds(cs) {
@@ -298,6 +303,12 @@ struct Pair {
     r = gtls_conn_new_server(s.ctx, &s.conn);
     if (r != GTLS_OK) {
       return r;
+    }
+    if (crandom != nullptr) {
+      gtls_conn_set_hooks(c.conn, crandom, crandom_user, nullptr, nullptr);
+    }
+    if (srandom != nullptr) {
+      gtls_conn_set_hooks(s.conn, srandom, srandom_user, nullptr, nullptr);
     }
     return begin();
   }
@@ -483,6 +494,75 @@ struct Run12 {
   }
   std::unique_ptr<Sim12Server> server;
 };
+
+/* ------------------------------------------------ an output that cannot grow */
+
+/**
+ * Arm @p alloc to fail the next growth of an output whose capacity is
+ * @p cap. Both ways a connection's output grows (a record appended in the
+ * clear, and a record sealed into it) ask for twice the capacity when what
+ * is added fits in that, so the allocation of exactly 2 * @p cap is the one.
+ * A test that uses it checks afterwards that the output was not changed,
+ * which is what tells this growth from another allocation of that size.
+ */
+inline void fail_output_growth(TestAlloc & alloc, size_t cap) {
+  alloc.fail_size = 2u * cap;
+  alloc.fail_size_hits = 0;
+}
+
+/**
+ * Write application data on @p conn (connected, its output consumed) until
+ * its output is exactly full: one record to measure what a record adds,
+ * then one that takes the rest. The next record grows the output.
+ */
+inline void fill_output(GTLS_Conn * conn) {
+  size_t w = 0;
+  const size_t before = conn->wire.len;
+  ASSERT_EQ(gtls_conn_write(conn, "m", 1, &w), GTLS_OK);
+  ASSERT_GT(conn->wire.len, before + 1u);
+  const size_t overhead = conn->wire.len - before - 1u;
+  const size_t room = conn->wire.cap - conn->wire.len;
+  ASSERT_GT(room, overhead) << "no room for a record of one byte";
+  ASSERT_LE(room - overhead, static_cast<size_t>(GTLS_RECORD_PLAIN_MAX));
+  const Bytes rest(room - overhead, 'f');
+  ASSERT_EQ(gtls_conn_write(conn, rest.data(), rest.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, rest.size());
+  ASSERT_EQ(conn->wire.len, conn->wire.cap);
+}
+
+/** What an output holds, to compare with what it holds after. */
+inline Bytes output_of(const GTLS_Conn * c) { return Bytes(c->wire.data, c->wire.data + c->wire.len); }
+
+/**
+ * The end has failed for want of memory, and the record that wanted the
+ * room is not in its output: that is what was there before, and at most the
+ * one alert that the failure then sent (the growth fails once).
+ */
+inline void failed_for_memory(GTLS_Conn * c, const TestAlloc & alloc, Bytes before, size_t put_first = 0) {
+  EXPECT_EQ(alloc.fail_size_hits, 1) << "the growth was asked for";
+  EXPECT_TRUE(gtls_conn_is_failed(c));
+  EXPECT_EQ(gtls_conn_failure(c), GTLS_ERR_OOM);
+  const Bytes after = output_of(c);
+  if (put_first != 0) {
+    /* A record that fitted went in ahead of the one that did not. */
+    ASSERT_GE(after.size(), before.size() + put_first);
+    before.insert(before.end(), after.begin() + static_cast<std::ptrdiff_t>(before.size()),
+        after.begin() + static_cast<std::ptrdiff_t>(before.size() + put_first));
+  }
+  ASSERT_GE(after.size(), before.size());
+  EXPECT_EQ(Bytes(after.begin(), after.begin() + static_cast<std::ptrdiff_t>(before.size())), before)
+      << "what was in the output is as it was";
+  const size_t extra = after.size() - before.size();
+  if (extra != 0) {
+    ASSERT_GE(extra, 5u);
+    const unsigned char * h = after.data() + before.size();
+    EXPECT_TRUE(h[0] == GTLS_CT_ALERT || h[0] == GTLS_CT_APPLICATION_DATA) << "an alert, in the clear or sealed";
+    EXPECT_EQ(extra, 5u + ((static_cast<size_t>(h[3]) << 8) | h[4])) << "one record and nothing else";
+    EXPECT_LE(extra, 5u + 2u + 1u + 16u + 8u) << "of an alert's size";
+  }
+  EXPECT_SCRATCH_WIPED(c);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(c));
+}
 
 inline Bytes pattern(size_t n, unsigned seed = 1) {
   Bytes b(n);

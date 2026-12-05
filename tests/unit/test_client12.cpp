@@ -584,6 +584,23 @@ TEST(Records12, AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted)
   EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
+TEST(Records12, AHelloRequestWithABodyDuringTheHandshakeIsADecodeError) {
+  /* Ignored while negotiating, but still read: HelloRequest is empty (RFC
+   * 5246 section 7.4.1.1), so one with a body is malformed, in this state as
+   * after the handshake. */
+  Run12 t("ed");
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  t.server.reset(new Sim12Server(t.o));
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  ASSERT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_CCS12);
+  const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 1, 0};
+  EXPECT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_ERR_CORRUPT);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_DECODE_ERROR);
+  EXPECT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_FAILED);
+}
+
 TEST(Records12, ACapOfZeroRefusesTheFirstHelloRequestDuringTheHandshake) {
   Run12 t("ed");
   t.c.limits.max_renegotiations = GTLS_LIMIT_ZERO;

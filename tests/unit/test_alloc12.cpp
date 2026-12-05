@@ -299,6 +299,99 @@ void sweep(F run_at, long floor, long ceiling) {
   EXPECT_EQ(past.live, 0);
 }
 
+/**
+ * The client against a scripted server that gives a session id and no
+ * ticket, the Nth allocation failing: the id becomes the client's session
+ * once the server's Finished is checked, an allocation of its own. This
+ * library's server never gives an id, so only the scripted one reaches it.
+ */
+SweepRun session_id_with_failure_at(long n, TestAlloc & alloc) {
+  SweepRun out;
+  alloc.count = 0;
+  alloc.fail_at = -1;
+  Run12 t("ed");
+  t.c.trust.reset(new Trust({t.cred->root}, &alloc.a));
+  t.c.allocator = &alloc.a;
+  alloc.count = 0;
+  alloc.fail_at = n;
+  GTLS_Result r = t.go();
+  if (t.c.conn == nullptr) {
+    out.create = r;
+    out.any_oom = r == GTLS_ERR_OOM;
+    return out;
+  }
+  GTLS_Session * s = nullptr;
+  bool good = r == GTLS_OK && gtls_conn_is_connected(t.c.conn) && gtls_conn_session_count(t.c.conn) == 1;
+  if (good) {
+    GTLS_Result got = gtls_conn_session(t.c.conn, 0, &s);
+    out.any_oom |= got == GTLS_ERR_OOM;
+    good = got == GTLS_OK && s->sid_len == 32 && s->ticket_len == 0;
+    gtls_session_free(s);
+  }
+  out.clean = good;
+  out.any_oom |= r == GTLS_ERR_OOM;
+  if (gtls_conn_is_failed(t.c.conn)) {
+    out.any_oom |= gtls_conn_failure(t.c.conn) == GTLS_ERR_OOM;
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(t.c.conn)) << "failure at allocation " << n;
+    EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u) << "a failed connection holds no sessions";
+  }
+  return out;
+}
+
+/** A random source whose draw number fail_on fails; the others are the system's. */
+struct DrawFails {
+  int calls = 0;
+  int fail_on = -1;
+  bool hit = false;
+  static GTLS_Result fn(void * user, void * out, size_t n) {
+    DrawFails * self = static_cast<DrawFails *>(user);
+    if (self->calls++ == self->fail_on) {
+      self->hit = true;
+      return GTLS_ERR_IO;
+    }
+    return gsec_random_bytes(out, n, nullptr) == GSEC_OK ? GTLS_OK : GTLS_ERR_INTERNAL;
+  }
+};
+
+/**
+ * Every draw one end makes from its random source, failed in turn: each
+ * failure fails that end with the source's error, holding no secret, and
+ * nothing connects; one past the last draw, the handshake completes. Returns
+ * the number of draws.
+ */
+int sweep_draws(Pair & proto, bool server, const std::function<void(Pair &)> & setup) {
+  int k = 0;
+  for (;; k++) {
+    std::unique_ptr<Pair> p(new Pair(proto.creds));
+    setup(*p);
+    DrawFails d;
+    d.fail_on = k;
+    (server ? p->srandom : p->crandom) = DrawFails::fn;
+    (server ? p->srandom_user : p->crandom_user) = &d;
+    GTLS_Result r = p->build();
+    if (r == GTLS_OK) {
+      p->run();
+    }
+    if (!d.hit) {
+      EXPECT_EQ(r, GTLS_OK);
+      EXPECT_TRUE(p->connected()) << "no draw failed, and the handshake did not complete";
+      break;
+    }
+    GTLS_Conn * mine = server ? p->s.conn : p->c.conn;
+    SCOPED_TRACE(::testing::Message() << (server ? "server" : "client") << " draw " << k);
+    EXPECT_FALSE(p->connected());
+    EXPECT_TRUE(gtls_conn_is_failed(mine));
+    EXPECT_TRUE(r == GTLS_ERR_IO || gtls_conn_failure(mine) == GTLS_ERR_IO) << result_name(r);
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(mine));
+    EXPECT_SCRATCH_WIPED(mine);
+    if (k > 64) {
+      ADD_FAILURE() << "more draws than a handshake makes";
+      break;
+    }
+  }
+  return k;
+}
+
 }  // namespace alloc12test
 
 using namespace alloc12test;
@@ -322,6 +415,58 @@ TEST_P(Alloc12Sweep, FailingEachAllocationOfAResumptionAndItsConversationIsRepor
 
 INSTANTIATE_TEST_SUITE_P(Flows, Alloc12Sweep, ::testing::ValuesIn(kFlows),
     [](const ::testing::TestParamInfo<Flow> & info) { return std::string(info.param.name); });
+
+TEST(Alloc12SessionId, FailingEachAllocationOfAClientKeepingASessionIdIsReportedAndLeaksNothing) {
+  /* One end only, against the scripted server: 19 allocations when this was written. */
+  sweep([&](long n, TestAlloc & a) { return session_id_with_failure_at(n, a); }, 12, 200);
+}
+
+class Random12Sweep : public ::testing::TestWithParam<Flow> {};
+
+TEST_P(Random12Sweep, EachDrawOfEitherEndFailedInTurnFailsThatEndCleanly) {
+  const Flow & f = GetParam();
+  std::unique_ptr<Cred> cred = file_cred(f.cred);
+  Pair proto(*cred);
+  auto setup = [&](Pair & p) { configure(p, f, &f.suite, f.groups); };
+  /* The client draws its random and a key; the server its random and a key. */
+  EXPECT_GE(sweep_draws(proto, false, setup), 2);
+  EXPECT_GE(sweep_draws(proto, true, setup), 2);
+}
+
+TEST_P(Random12Sweep, EachDrawOfAResumptionFailedInTurnFailsThatEndCleanly) {
+  const Flow & f = GetParam();
+  std::unique_ptr<Cred> cred = file_cred(f.cred);
+  GTLS_Session * session = make_session(*cred, f);
+  ASSERT_NE(session, nullptr);
+  Pair proto(*cred);
+  auto setup = [&](Pair & p) {
+    configure(p, f, &f.suite, f.groups);
+    p.offer = session;
+  };
+  EXPECT_GE(sweep_draws(proto, false, setup), 1);
+  EXPECT_GE(sweep_draws(proto, true, setup), 1);
+  gtls_session_free(session);
+}
+
+INSTANTIATE_TEST_SUITE_P(Flows, Random12Sweep, ::testing::ValuesIn(kFlows),
+    [](const ::testing::TestParamInfo<Flow> & info) { return std::string(info.param.name); });
+
+TEST(Random13Sweep, EachDrawOfARetriedHandshakeFailedInTurnFailsThatEndCleanly) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair proto(*cred);
+  static const GTLS_Group kBoth[2] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1};
+  static const GTLS_Group kP256 = GTLS_GROUP_SECP256R1;
+  auto setup = [&](Pair & p) {
+    /* The client's first share is X25519's; the server takes only P-256, so it
+     * asks again and the client draws a second key. */
+    p.ccfg.groups = kBoth;
+    p.ccfg.group_count = 2;
+    p.scfg.groups = &kP256;
+    p.scfg.group_count = 1;
+  };
+  EXPECT_GE(sweep_draws(proto, false, setup), 3);
+  EXPECT_GE(sweep_draws(proto, true, setup), 1);
+}
 
 /* The sweep's own control: a run whose failure nothing reports is seen. A
  * conversation that goes on as if a failed allocation had succeeded is what
