@@ -820,11 +820,12 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
 }
 
 /**
- * ALPN, for both versions: the first of the server's list that the client
- * offered. Both lists present and no overlap is fatal (RFC 7301 section 3.2);
- * a client that offered none, or a server with none, gets none.
+ * The ALPN protocol, for both versions, into c->alpn_selected: the first of
+ * the server's list that the client offered, or none for a client that
+ * offered none or a server with none. 0 when both lists are present and do
+ * not overlap; nothing is failed here.
  */
-static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o) {
+static int select_alpn(GTLS_Conn * c, const Offer * o) {
   const GTLS_Context * x = c->context;
   size_t k;
 
@@ -845,8 +846,19 @@ static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o) {
       off += 1u + n;
     }
     if (c->alpn_selected_len == 0) {
-      return gtls_conn_fail(c, GTLS_ERR_ALPN, GTLS_ALERT_NO_APPLICATION_PROTOCOL);
+      return 0;
     }
+  }
+  return 1;
+}
+
+/**
+ * ALPN, for both versions (select_alpn). Both lists present and no overlap
+ * is fatal (RFC 7301 section 3.2).
+ */
+static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o) {
+  if (!select_alpn(c, o)) {
+    return gtls_conn_fail(c, GTLS_ERR_ALPN, GTLS_ALERT_NO_APPLICATION_PROTOCOL);
   }
   return GTLS_OK;
 }
@@ -1607,14 +1619,14 @@ static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
   c->early_skip = 0;
   c->session_id_len = 0;
   result = copy_sni(c, &o->host);
-  /* ALPN first: the ticket's protocol has to be the one this hello selects. */
-  if (result == GTLS_OK) {
-    result = choose_alpn(c, o);
-  }
   if (result != GTLS_OK) {
     return result;
   }
-  resume = try_resume12(c, o, now);
+  /* The ticket's protocol has to be the one this hello selects, so it is
+   * selected first, without an alert: a hello that does not resume meets the
+   * full handshake's refusals in their own order (choose12 chooses the
+   * protocol last). */
+  resume = select_alpn(c, o) && try_resume12(c, o, now);
   if (resume) {
     choose_identity_by_name(c, o);
     result = send_abbreviated12(c, o, msg, msg_len);

@@ -346,6 +346,24 @@ TEST(Fallbacks12, AResumptionTakesTheIdentityItsServerNameNames) {
   }
 }
 
+TEST(Fallbacks12, AHelloThatDoesNotResumeMeetsTheFullHandshakesRefusalsInTheirOrder) {
+  /* No group in common and no ALPN protocol in common: the full handshake refuses the group first
+   * (handshake_failure), with or without a ticket that would have resumed, since judging the
+   * ticket's protocol sends no alert. */
+  for (bool ticket : {false, true}) {
+    SCOPED_TRACE(ticket);
+    Scripted t;
+    t.s.alpn = {"h2"};
+    GTLS_TicketPlain p = plain12(t.cred->name);
+    Hello12 h = hello_with(t.cred->name, ticket ? seal(t.s.keys, kNow - 1, p) : Bytes());
+    h.alpn = {"spdy/3"};
+    h.groups = {0x0019};  /* secp521r1, which this server has not */
+    ASSERT_EQ(t.s.build(), GTLS_OK);
+    EXPECT_EQ(t.s.hello(h.build12()), GTLS_ERR_NO_COMMON);
+    EXPECT_EQ(t.s.alert(), GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+}
+
 TEST(Fallbacks12, AHelloWithoutExtendedMasterSecretIsRefusedNotResumed) {
   Scripted t;
   GTLS_TicketPlain p = plain12(t.cred->name);

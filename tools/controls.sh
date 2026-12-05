@@ -89,7 +89,7 @@ stream-ccs-limit	src/client/stream.c	\|\| ++c->ccs_seen > GTLS_CCS_MAX	\|\| 0	te
 key-update-answer	src/client/stream.c	if (request == 1u \&\& c->ku_queued == 0 \&\& !c->local_closed) {	if (0) {	testStream
 key-update-limit	src/client/stream.c	if (c->sec.wr.seq + 1u >= c->sec.wr.limit) {	if (0) {	testStream
 bad-record-mac-alert	src/client/stream.c	return gtls_conn_fail(c, result, GTLS_ALERT_BAD_RECORD_MAC);	return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);	testStream
-server-alpn-overlap	src/server/server.c	if (c->alpn_selected_len == 0) {\n      return gtls_conn_fail(c, GTLS_ERR_ALPN,	if (0) {\n      return gtls_conn_fail(c, GTLS_ERR_ALPN,	testServer
+server-alpn-overlap	src/server/server.c	    if (c->alpn_selected_len == 0) {\n      return 0;\n    }	    if (0) {\n      return 0;\n    }	testServer
 server-sni-match	src/server/server.c	return plen == hlen \&\& names_equal(pat, host, plen);	return 1;	testServer
 server-client-finished	src/server/server.c	result = gtls_finished_check(hash, c->sec.schedule.c_hs, c->scratch.th, got, hlen,\n        \&c->scratch.mac);	result = GTLS_OK;	testServer
 server-second-retry	src/server/server.c	/* The retry would need another retry, which RFC 8446 does not allow. */\n      return gtls_conn_unexpected(c);	/* The retry would need another retry, which RFC 8446 does not allow. */\n      return gtls_conn_illegal(c);	testServer
@@ -680,7 +680,7 @@ server-resume12-enabled-suite	src/server/server.c	offered_suite(o, t->suite) \&\
 server-resume12-server-name	src/server/server.c	ticket_names_match(t, o) \&\& t->alpn_len == c->alpn_selected_len	t->alpn_len == c->alpn_selected_len	testServerresume12	Matrix/Fallbacks12.*/AnotherServerName:Matrix/Fallbacks12.*/NoServerNameNow
 server-resume12-alpn-length	src/server/server.c	ticket_names_match(t, o) \&\& t->alpn_len == c->alpn_selected_len \&\&	ticket_names_match(t, o) \&\&	testServerresume12	Matrix/Fallbacks12.*/AnAlpnProtocolTheTicketHadNone
 server-resume12-alpn-bytes	src/server/server.c	(t->alpn_len == 0 \|\| gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK);	1;	testServerresume12	Matrix/Fallbacks12.*/AnotherAlpnProtocolOfTheSameLength
-server-resume12-alpn-first	src/server/server.c	  result = copy_sni(c, \&o->host);\n  /* ALPN first: the ticket's protocol has to be the one this hello selects. */\n  if (result == GTLS_OK) {\n    result = choose_alpn(c, o);\n  }\n  if (result != GTLS_OK) {\n    return result;\n  }\n  resume = try_resume12(c, o, now);	  result = copy_sni(c, \&o->host);\n  resume = try_resume12(c, o, now);\n  if (result == GTLS_OK) {\n    result = choose_alpn(c, o);\n  }\n  if (result != GTLS_OK) {\n    return result;\n  }	testServerresume12	Fallbacks12.AnAlpnProtocolAsTheTicketsResumes
+server-resume12-alpn-first	src/server/server.c	  resume = select_alpn(c, o) \&\& try_resume12(c, o, now);	  resume = try_resume12(c, o, now);	testServerresume12	Fallbacks12.AnAlpnProtocolAsTheTicketsResumes
 server-resume12-identity-by-name	src/server/server.c	  if (resume) {\n    choose_identity_by_name(c, o);	  if (resume) {\n    c->identity_index = 1;	testServerresume12	ServerResume12.AGoodTicket*
 abbrev12-echo-id	src/server/server.c	  c->sni_acknowledged = 0;\n  sp.session_id = o->ch.session_id;\n  sp.session_id_len = o->ch.session_id_len;	  c->sni_acknowledged = 0;\n  sp.session_id = o->ch.session_id;\n  sp.session_id_len = 0;	testServerresume12	ServerResume12.AGoodTicket*
 abbrev12-resumed	src/server/server.c	  c->version = 0x0303u;\n  c->resumed = 1;	  c->version = 0x0303u;\n  c->resumed = 0;	testServerresume12	ServerResume12.*
@@ -705,6 +705,7 @@ resume-ticket-count	src/server/server.c	x->ticket_key_count == 0 \|\| x->ticket_
 resume-server-lifetime	src/server/server.c	        within_server_lifetime(t, x, now) \&\&\n        ticket_names_match(t, o) \&\&	        ticket_names_match(t, o) \&\&	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
 server-lifetime-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < x->ticket_lifetime;	(uint64_t)now - (uint64_t)t->issued <= x->ticket_lifetime;	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
 server-resume12-ems	src/server/server.c	  if (t->ems != 1) {\n    return 0; /* RFC 7627	  if (0) {\n    return 0; /* RFC 7627	testServerresume12	Matrix/Fallbacks12.*/ASessionWithoutExtendedMasterSecret
+server12-alpn-quiet	src/server/server.c	  resume = select_alpn(c, o) \&\& try_resume12(c, o, now);	  resume = choose_alpn(c, o) == GTLS_OK \&\& try_resume12(c, o, now);	testServerresume12	Fallbacks12.AHelloThatDoesNotResume*
 PLANTS
 }
 
