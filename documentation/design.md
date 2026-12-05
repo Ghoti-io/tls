@@ -1590,8 +1590,11 @@ name it serves (`--sni-hostname-fatal`), and `gnutls-cli -e`, which
 renegotiates and meets four `no_renegotiation` warnings and then
 `unexpected_message` once `max_renegotiations` is spent. A full run is 162
 cases (83 with this library as the client, 79 as the server), of which 129
-interoperate and 33 are refused for their declared reasons; the floors are
-those two numbers. The evidence is GnuTLS's own (the version, cipher, key
+interoperate and 33 are refused for their declared reasons. There are two
+floors: a full run must run 162 cases, and 129 of them must interoperate;
+`--anchors`, in `make test`, requires the population to have exactly that
+many cases and cases expected to interoperate, so that a case taken out
+fails there rather than only when the gate runs. The evidence is GnuTLS's own (the version, cipher, key
 exchange and group it reports, `This is a resumed session`, the echo it
 received) beside what this side reports, and a refusal is judged on the alert
 this side sent or was sent, as with OpenSSL.
@@ -1648,7 +1651,9 @@ full run reports 56420 probes, 52323 passes and 4345 failures, all as pinned
 (the figures do not add up because `test-tls13-serverhello-random.py` counts
 each repetition of a probe in its passes and failures, 128 of each, and not in
 its total of 8), and the floors are 97 runs matching their pins and 52323
-passing probes.
+passing probes; `--anchors`, in `make test`, requires the list to hold exactly
+97 runs whose totals pin 52323 passes. It also requires the image tag each
+`make oracle-build-*` rule builds to be the one `containers/IMAGES` pins.
 
 The list covers the 1.2 and 1.3 sanity scripts, extended master secret,
 renegotiation, the ClientHello fuzzers (version, extensions, cipher list,

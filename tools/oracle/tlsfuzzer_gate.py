@@ -39,8 +39,10 @@ passing count below the floor.
                  require each script it names to differ from its pinned result,
                  while the unplanted build matches it.
   --anchors      check the list's form, that every failure word has a reason,
-                 that the list covers what it must, and that every plant
-                 applies exactly once and is run by `make tlsfuzzer-plants`.
+                 that the list covers what it must, that the floors are what
+                 the list pins, that every plant applies exactly once and is
+                 run by `make tlsfuzzer-plants`, and that the Makefile builds
+                 the image containers/IMAGES pins.
 """
 
 import argparse
@@ -176,6 +178,19 @@ def read_list(path=LIST):
     return entries, problems
 
 
+def floor_problems(entries):
+    """The floors must be what the list pins, so that a block taken out of the list fails here, and not
+    only when the gate runs: every listed run, and the passes their totals pin."""
+    problems = []
+    passes = sum(e.totals[1] for e in entries if e.totals and len(e.totals) == 3)
+    if len(entries) != SCRIPT_FLOOR:
+        problems.append("the list has %d runs and SCRIPT_FLOOR is %d: a run was taken out, or the floor was not "
+                        "raised with a new one" % (len(entries), SCRIPT_FLOOR))
+    if passes != PROBE_PASS_FLOOR:
+        problems.append("the list's totals pin %d passes and PROBE_PASS_FLOOR is %d" % (passes, PROBE_PASS_FLOOR))
+    return problems
+
+
 def images_problems(name):
     """The image and version this harness asks for must be the ones containers/IMAGES pins."""
     path = os.path.join(HERE, "containers", "IMAGES")
@@ -187,7 +202,7 @@ def images_problems(name):
     if row[0][1:3] != [IMAGE, PIN]:
         return ["containers/IMAGES pins %s as %s, %s; this harness asks for %s, %s"
                 % (name, row[0][1], row[0][2], IMAGE, PIN)]
-    return []
+    return base.makefile_image_problems(name, row[0][1])
 
 
 # --------------------------------------------------------------------------------- running
@@ -474,12 +489,14 @@ def main():
     args = ap.parse_args()
     entries, problems = read_list()
     if args.anchors:
+        problems += floor_problems(entries)
         problems += plant_problems(entries)
         problems += images_problems("tlsfuzzer")
         for p in problems:
             print("tlsfuzzer: %s" % p, file=sys.stderr)
         if not problems:
-            print("tlsfuzzer: %d scripts listed, %d plants, each applying exactly once" % (len(entries), len(PLANTS)))
+            print("tlsfuzzer: %d runs listed, the floors as pinned; %d plants, each applying exactly once"
+                  % (len(entries), len(PLANTS)))
         return 1 if problems else 0
     if problems and not args.discover:
         for p in problems:

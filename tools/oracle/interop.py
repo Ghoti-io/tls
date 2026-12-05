@@ -1767,6 +1767,23 @@ def plant_coverage_problems(cases):
     return problems
 
 
+def makefile_image_problems(name, image):
+    """The tag `make oracle-build-NAME` builds must be the image containers/IMAGES pins, which is the one
+    the harness asks for: a third copy of the pin that nothing else checks."""
+    try:
+        with open(os.path.join(ROOT, "Makefile")) as f:
+            text = f.read()
+        rule = text[text.index("\noracle-build-%s:" % name):]
+        rule = rule[:rule.index("\n\n")]
+    except (OSError, ValueError):
+        return ["could not read the oracle-build-%s rule from the Makefile" % name]
+    tags = re.findall(r"(?:-t|--tag)\s+(\S+)", rule)
+    if tags != [image]:
+        return ["`make oracle-build-%s` builds %s; containers/IMAGES pins %s"
+                % (name, ", ".join(tags) or "no tag", image)]
+    return []
+
+
 def build_planted(name, rel, old, new):
     """A scratch copy of the tree (what git tracks, and what it would track) with @p old replaced by
     @p new in @p rel, and examples/echo built in it against $PREFIX. Returns (scratch, the planted

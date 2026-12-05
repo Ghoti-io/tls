@@ -336,7 +336,7 @@ def images_problems(name):
     if row[0][1:3] != [IMAGE, PIN]:
         return ["containers/IMAGES pins %s as %s, %s; this harness asks for %s, %s"
                 % (name, row[0][1], row[0][2], IMAGE, PIN)]
-    return []
+    return base.makefile_image_problems(name, row[0][1])
 
 
 # ----------------------------------------------------------------------------- environment
@@ -746,6 +746,13 @@ def main():
         problems = plant_problems(cases)
         declared = read_differences()
         problems += images_problems("gnutls")
+        # The floors are what the population pins, so that a case taken out fails here and not only
+        # when the gate runs: every case, and every case expected to interoperate.
+        ok = sum(1 for c in cases if c.expect == "ok")
+        if len(cases) != POPULATION_FLOOR or ok != PASS_FLOOR:
+            problems.append("the population has %d cases, %d of them expected to interoperate; the floors are %d "
+                            "and %d (a case was taken out, or a floor was not raised with a new one)"
+                            % (len(cases), ok, POPULATION_FLOOR, PASS_FLOOR))
         in_code = {c.declared for c in cases if c.declared}
         for n in sorted(in_code - set(declared)):
             problems.append("difference %s is declared by a case but not in DIFFERENCES.gnutls" % n)
@@ -754,7 +761,8 @@ def main():
         for p in problems:
             print("interop-gnutls: %s" % p, file=sys.stderr)
         if not problems:
-            print("interop-gnutls: %d plants, each applying exactly once" % len(PLANTS))
+            print("interop-gnutls: %d cases and %d expected to interoperate, as the floors pin; %d plants, each "
+                  "applying exactly once" % (len(cases), PASS_FLOOR, len(PLANTS)))
         return 1 if problems else 0
     if args.list:
         for c in cases:
