@@ -409,7 +409,9 @@ TEST(FuzzSeeds, ByteFlipsAndTruncationsOfEveryMessageAndRecordSeed) {
           run(m.data(), m.size());
         }
       }
-      for (size_t n = 0; n <= b.size() && !handshake; n += step) {
+      /* Cut at every length; for the connection mode, from the first byte of
+       * what it puts into the stream. */
+      for (size_t n = handshake ? 2 : 0; n <= b.size(); n += step) {
         run(b.data(), n);
       }
       /* The same body under every parser and every limits byte; for

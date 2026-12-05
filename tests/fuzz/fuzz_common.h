@@ -1441,7 +1441,13 @@ inline Bytes read_all12(GTLS_Conn * conn) {
  * end the bytes went to may refuse it, or still be waiting for the rest of
  * a record of theirs, but never reads anything else).
  * Input: the options byte (bits 3-4 both set), then a byte saying where
- * (bits 1-2 the flight, bit 0 after it rather than before), then the bytes.
+ * (bits 1-2 the flight, bit 0 after it rather than before; flights 2 and 3
+ * are after the handshake, to the connected endpoints), then the bytes.
+ * Bit 3 of that byte seals the bytes (at most 2^14 of them) as one handshake
+ * record under the write keys of the end that sends that flight, so that
+ * they reach the handshake layer of an endpoint past its ChangeCipherSpec (a
+ * HelloRequest, a ClientHello to a connected server); an end with no TLS 1.2
+ * write keys yet, or past its limit, has nothing put in.
  * Options: bit 0 a server with two suites (one ChaCha20) and a ticket cap no
  * ticket fits (its NewSessionTicket carries an empty ticket), bit 1 one that
  * wants only P-256, bit 2 small limits, bit 5 the bytes go to the
@@ -1455,6 +1461,7 @@ inline int record12_conn_one(const uint8_t * data, size_t size) {
   const size_t chunk = (opt & 0x40u) ? 1u : 0u;
   const unsigned where = size > 1 ? data[1] : 0u;
   const Bytes inj(data + (size > 1 ? 2 : 1), data + size);
+  const bool seal = (where & 0x08u) != 0;
   /* Flight 2k + 1 goes to the client, 2k to the server. */
   const unsigned at_step = 2u * ((where >> 1) & 3u) + (to_server ? 0u : 1u);
   last_end12() = End12();
@@ -1465,8 +1472,19 @@ inline int record12_conn_one(const uint8_t * data, size_t size) {
   for (unsigned step = 0; step < 10; step++) {
     const bool c2s = step % 2 == 0;
     Bytes & flight = c2s ? to_s : to_c;
-    if (step == at_step) {
+    if (step == at_step && !seal) {
       flight.insert((where & 1u) ? flight.end() : flight.begin(), inj.begin(), inj.end());
+    } else if (step == at_step) {
+      GTLS_RecordKeys & wr = (c2s ? c.conn : s.conn)->sec.wr;
+      if (wr.active && wr.version == GTLS_RECORD_V12) {
+        GTLS_Buf b;
+        gtls_buf_init(&b, nullptr, 1u << 16);
+        const size_t m = inj.size() < GTLS_RECORD_PLAIN_MAX ? inj.size() : GTLS_RECORD_PLAIN_MAX;
+        if (gtls_record12_seal(&wr, GTLS_CT_HANDSHAKE, m == 0 ? nullptr : inj.data(), m, &b) == GTLS_OK) {
+          flight.insert((where & 1u) ? flight.end() : flight.begin(), b.data, b.data + b.len);
+        }
+        gtls_buf_free(&b);
+      }
     }
     Bytes back;
     into12(c2s ? s.conn : c.conn, flight, chunk, &back);

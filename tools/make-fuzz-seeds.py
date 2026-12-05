@@ -723,7 +723,8 @@ def main():
     r12["raw-past-the-limit"] = raw12(0xc0, "17 0303 0020" + "41" * 32)
     # Mode 3: the harness's client and server over loopback, with bytes put
     # into one direction: the byte after the options is where (bits 1-2 the
-    # flight, bit 0 after it), bit 5 of the options sends them to the server.
+    # flight, bit 0 after it, bit 3 sealed as a handshake record under the
+    # sender's keys), bit 5 of the options sends them to the server.
     def conn12(opt, where, hexstr=""):
         return bytes([0x18 | opt, where]) + bytes.fromhex(hexstr.replace(" ", ""))
     ccs = "14 0303 0001 01"
@@ -748,6 +749,19 @@ def main():
     r12["conn-plain-hello-request-after-keys"] = conn12(0, 3, "16 0303 0004 00000000")
     r12["conn-plain-data-before-keys"] = conn12(0x20, 1, "17 0303 0005 68656c6c6f")
     r12["conn-heartbeat"] = conn12(0, 0, "18 0303 0003 010000")
+    # After the handshake (flight 2, after it): a plaintext ChangeCipherSpec
+    # into each connected end, and with bit 3 of where, messages sealed under
+    # the sending end's keys, which reach the connected end's handshake layer:
+    # a HelloRequest to each end (only a client may be sent one), a
+    # ClientHello to the server (a renegotiation), and two HelloRequests in
+    # one record to a client with small limits.
+    hello12 = next(r for r in load12() if r["name"] == "server-full-ecdsa-aes128-ed25519")["records"][0][5:]
+    r12["conn-ccs-into-connected-server"] = conn12(0x20, 0x05, ccs)
+    r12["conn-ccs-into-connected-client"] = conn12(0, 0x05, ccs)
+    r12["conn-sealed-hello-request"] = conn12(0, 0x0d, "00000000")
+    r12["conn-sealed-hello-request-to-server"] = conn12(0x20, 0x0d, "00000000")
+    r12["conn-sealed-client-hello"] = conn12(0x20, 0x0d) + hello12
+    r12["conn-sealed-two-hello-requests-small-limits"] = conn12(4, 0x0d, "00000000 00000000")
 
     # Two endpoints. Option bits: 0-1 suite (3 is the default order), 2-3 group
     # (3 the default order), 4 a server that wants P-256 only, 5-7 feed size;
