@@ -457,6 +457,21 @@ TEST(Resume, AServerWithATicketCountOfZeroAcceptsNoTicket) {
   EXPECT_EQ(decision(e, h.s, [](Pair & p) { p.scfg.ticket_count = 0; }), 0);
 }
 
+TEST(Resume, ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake) {
+  /* Lowering ticket_lifetime shortens the tickets already out, under 1.3 as under 1.2: the ticket
+   * says six hours, and the server now says 100 seconds. */
+  Env e;
+  ASSERT_NO_FATAL_FAILURE(run_full(e.p));
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(h.take(e.p));
+  const int64_t later = e.p.now + 100;
+  auto lifetime = [later](uint32_t s) {
+    return [later, s](Pair & p) { p.now = later; p.scfg.ticket_lifetime = s; };
+  };
+  EXPECT_EQ(decision(e, h.s, lifetime(101), later), 1) << "the control: one second younger than the cap";
+  EXPECT_EQ(decision(e, h.s, lifetime(100), later), 0);
+}
+
 TEST(Resume, ANameOrAnAlpnProtocolThatChangedIsAFullHandshake) {
   Env e;
   static const char * const both[] = {"h2", "http/1.1"};

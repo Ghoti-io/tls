@@ -641,6 +641,18 @@ static int ticket_names_match(const GTLS_TicketPlain * t, const Offer * o) {
 }
 
 /**
+ * 0 when a ticket issued at or before now is as old as this server's current
+ * ::GTLS_ContextConfig::ticket_lifetime or older, in either version: lowering
+ * the setting shortens the tickets already out, so the setting bounds the age
+ * of every session the server resumes (RFC 9325 section 3.4). A ticket issued
+ * after now is left to each version's own rule.
+ */
+static int within_server_lifetime(const GTLS_TicketPlain * t, const GTLS_Context * x,
+    int64_t now) {
+  return now < t->issued || (uint64_t)now - (uint64_t)t->issued < x->ticket_lifetime;
+}
+
+/**
  * Look for an identity of the offer that this server can resume. Every way a
  * ticket can fail to qualify is quiet: the offer is passed over and the
  * handshake is the full one (RFC 8446 section 4.2.11). The binder is not
@@ -666,6 +678,7 @@ static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume 
     }
     good = offered_suite(o, t->suite) && context_suite(x, t->suite) &&
         gtls_ticket_fresh(t, now, en->age, x->ticket_age_window * 1000u) &&
+        within_server_lifetime(t, x, now) &&
         ticket_names_match(t, o) &&
         (t->alpn_len == 0 || offered_alpn(o, t->alpn, t->alpn_len));
     if (good) {
@@ -981,7 +994,6 @@ static int context_suite12(const GTLS_Context * x, uint32_t suite) {
 static int try_resume12(GTLS_Conn * c, const Offer * o, int64_t now) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
-  uint32_t lifetime;
 
   if (!o->t12.session_ticket || o->t12.ticket_len == 0 || x->ticket_key_count == 0 ||
       x->ticket_count == 0) {
@@ -991,8 +1003,8 @@ static int try_resume12(GTLS_Conn * c, const Offer * o, int64_t now) {
           o->t12.ticket_len, t, &c->scratch.ticket) != GTLS_OK) {
     return 0;
   }
-  lifetime = t->lifetime < x->ticket_lifetime ? t->lifetime : x->ticket_lifetime;
-  return t->issued <= now && (uint64_t)(now - t->issued) < lifetime &&
+  return t->issued <= now && (uint64_t)now - (uint64_t)t->issued < t->lifetime &&
+      within_server_lifetime(t, x, now) &&
       offered_suite(o, t->suite) && context_suite12(x, t->suite) &&
       ticket_names_match(t, o) && t->alpn_len == c->alpn_selected_len &&
       (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK);

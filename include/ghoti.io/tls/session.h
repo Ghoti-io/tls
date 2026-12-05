@@ -65,7 +65,8 @@
  * ::GTLS_ContextConfig::ticket_count tickets per connection reaches the figure
  * that many times sooner.
  *
- * A server that does not accept a ticket (expired, a key it no longer has, another name, another
+ * A server that does not accept a ticket (expired, or older than the server's
+ * current ::GTLS_ContextConfig::ticket_lifetime, a key it no longer has, another name, another
  * suite, an ALPN protocol the client no longer offers, an age outside its
  * window, or a server whose ::GTLS_ContextConfig::ticket_count is 0) is not an error: the handshake continues as a full one, and
  * ::gtls_conn_resumed says which happened. A ticket whose *binder* is wrong is

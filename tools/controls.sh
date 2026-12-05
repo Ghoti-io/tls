@@ -672,9 +672,9 @@ tls12-trailing-after-shd	src/client/client.c	        before == GTLS_STATE_WAIT_S
 tls12-ticket-ack-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SESSION_TICKET) != 0 \&\& !offered_ext(c, GTLS_EXT_SESSION_TICKET))) {	0) {	testNegative12	Failures12.ASessionTicketAcknowledgementToAHelloWithoutTheExtensionIsUnsupported
 server-resume12-open-version	src/server/server.c	now, 0x0303u, o->t12.ticket,	now, 0x0304u, o->t12.ticket,	testServerresume12	ServerResume12.*:Fallbacks12.TheControl*
 server-resume12-ticket-count	src/server/server.c	      x->ticket_count == 0) {\n    return 0;	      0) {\n    return 0;	testServerresume12	Matrix/Fallbacks12.*/TicketCountZero
-server-resume12-age-edge	src/server/server.c	return t->issued <= now \&\& (uint64_t)(now - t->issued) < lifetime \&\&	return t->issued <= now \&\& (uint64_t)(now - t->issued) <= lifetime \&\&	testServerresume12	Matrix/Fallbacks12.*/Expired
-server-resume12-server-lifetime	src/server/server.c	lifetime = t->lifetime < x->ticket_lifetime ? t->lifetime : x->ticket_lifetime;	lifetime = t->lifetime;	testServerresume12	Matrix/Fallbacks12.*/OlderThanThisServersLifetime
-server-resume12-ticket-lifetime	src/server/server.c	lifetime = t->lifetime < x->ticket_lifetime ? t->lifetime : x->ticket_lifetime;	lifetime = x->ticket_lifetime;	testServerresume12	Matrix/Fallbacks12.*/Expired
+server-resume12-age-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < t->lifetime \&\&\n      within_server_lifetime	(uint64_t)now - (uint64_t)t->issued <= t->lifetime \&\&\n      within_server_lifetime	testServerresume12	Matrix/Fallbacks12.*/Expired
+server-resume12-server-lifetime	src/server/server.c	      within_server_lifetime(t, x, now) \&\&\n      offered_suite(o, t->suite) \&\& context_suite12	      offered_suite(o, t->suite) \&\& context_suite12	testServerresume12	Matrix/Fallbacks12.*/OlderThanThisServersLifetime
+server-resume12-ticket-lifetime	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < t->lifetime \&\&\n      within_server_lifetime	1 \&\&\n      within_server_lifetime	testServerresume12	Matrix/Fallbacks12.*/Expired
 server-resume12-offered-suite	src/server/server.c	offered_suite(o, t->suite) \&\& context_suite12(x, t->suite) \&\&	context_suite12(x, t->suite) \&\&	testServerresume12	Matrix/Fallbacks12.*/SuiteNotOffered
 server-resume12-enabled-suite	src/server/server.c	offered_suite(o, t->suite) \&\& context_suite12(x, t->suite) \&\&	offered_suite(o, t->suite) \&\&	testServerresume12	Matrix/Fallbacks12.*/SuiteNoLongerEnabled
 server-resume12-server-name	src/server/server.c	ticket_names_match(t, o) \&\& t->alpn_len == c->alpn_selected_len	t->alpn_len == c->alpn_selected_len	testServerresume12	Matrix/Fallbacks12.*/AnotherServerName:Matrix/Fallbacks12.*/NoServerNameNow
@@ -702,6 +702,8 @@ issue12-limit-empty	src/server/server.c	    if (result == GTLS_ERR_LIMIT) {\n   
 issue12-no-key-empty	src/server/server.c	  if (gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL) {\n    p->version = 0x0303u;	  if (1) {\n    p->version = 0x0303u;	testServerresume12	ServerIssue12.AKeyThatRanOutAfterTheHelloSendsAnEmptyTicket
 issue12-plain-epoch	src/server/server.c	      result = emit(c, GTLS_EPOCH_INITIAL, \&m);\n    }\n    gtls_buf_free(\&m);\n  }\n  (void)gsec_wipe(p, sizeof *p);	      result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, m.data, m.len);\n    }\n    gtls_buf_free(\&m);\n  }\n  (void)gsec_wipe(p, sizeof *p);	testServerresume12	ServerIssue12.One*:ServerResume12Loopback.EverySuite*
 resume-ticket-count	src/server/server.c	x->ticket_key_count == 0 \|\| x->ticket_count == 0) {\n    return; /* psk_ke	x->ticket_key_count == 0 \|\| 0) {\n    return; /* psk_ke	testResume	Resume.AServerWithATicketCountOfZeroAcceptsNoTicket
+resume-server-lifetime	src/server/server.c	        within_server_lifetime(t, x, now) \&\&\n        ticket_names_match(t, o) \&\&	        ticket_names_match(t, o) \&\&	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
+server-lifetime-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < x->ticket_lifetime;	(uint64_t)now - (uint64_t)t->issued <= x->ticket_lifetime;	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
 PLANTS
 }
 

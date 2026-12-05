@@ -1712,8 +1712,8 @@ PLANTS = {
                                     "server/tls12-resume-dual"]),
     # The age of a 1.2 ticket against its lifetime and this server's.
     "tls12-server-ticket-age": ("src/server/server.c",
-                                "return t->issued <= now && (uint64_t)(now - t->issued) < lifetime &&",
-                                "return t->issued <= now && lifetime != 0 &&",
+                                "return t->issued <= now && (uint64_t)now - (uint64_t)t->issued < t->lifetime &&\n      within_server_lifetime(t, x, now) &&",
+                                "return t->issued <= now &&",
                                 ["server/tls12-resume-refused-clock"]),
     # The ticket's ALPN protocol against the one this hello selects.
     "tls12-server-ticket-alpn": ("src/server/server.c",
