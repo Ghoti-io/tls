@@ -59,7 +59,16 @@ cases in which the second connection must NOT be resumed and must still
 complete (a server whose key changed, a clock too far from the client's, an
 ALPN protocol not offered again, a server that is a different process) count
 in the denominator as full handshakes, with the evidence that the ticket was
-offered and not taken. Differences
+offered and not taken. Under TLS 1.2 too (RFC 5077, RFC 5246 section 7.3):
+this library's client resumes an `s_server -tls1_2` by its ticket, and by its
+session id when it sends no ticket (-no_ticket), for each suite, with ALPN and
+with both versions enabled, and falls back to a full handshake with a server
+that is another process; this library's server issues one ticket in the full
+handshake and resumes an `s_client -tls1_2` that offers it, for each suite,
+with ALPN and with both versions enabled, and gives the full handshake to a
+ticket under a key it no longer has, a renamed key, a ticket older than its
+lifetime, another ALPN protocol or no server_name, and no session at all to a
+client that asks for no ticket. Differences
 between the two stacks that are not defects are declared in DIFFERENCES: a
 disagreement that is not declared fails the run, and a declared one that no
 longer happens fails it too.
@@ -94,8 +103,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 212   # cases a full run must have run
-PASS_FLOOR = 186         # and how many of them must have interoperated
+POPULATION_FLOOR = 237   # cases a full run must have run
+PASS_FLOOR = 211         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -166,7 +175,7 @@ class Case:
                  resumption=None, expect_resumed=True, advance=0, second_alpn=None, second_name=None,
                  rekey=False, new_server=False, rename=False, unplanted=None,
                  early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
-                 expect_sni=None, expect_sentinel=None):
+                 expect_sni=None, expect_sentinel=None, no_session=False):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
@@ -242,6 +251,10 @@ class Case:
         # This library's server under 1.2: True when the last eight bytes of its random must be the
         # TLS 1.2 downgrade sentinel, False when they must not be, read from `s_client -msg`.
         self.expect_sentinel = expect_sentinel
+        # This library's server under 1.2, to an s_client that asks for no tickets: the first connection
+        # leaves s_client no session to save (no ticket, and an empty session id), so the second offers
+        # none, and that no session was saved is checked.
+        self.no_session = no_session
 
 
 def population():
@@ -470,6 +483,20 @@ def population12():
     c12("refuse-no-common-suite", kind="rsa", suite12="ecdsa-aes128", expect="refuse", peer_alert=40)
     c12("refuse-wrong-name", server_name="other.example.com", expect="refuse", our_alert=42)
     c12("refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48)
+    # Resumption under 1.2 (RFC 5077, RFC 5246 section 7.3): the client keeps the ticket s_server sends,
+    # or, from a server that sends none (-no_ticket), the session id it issued, and offers it on the
+    # second connection, which s_server must resume (its session cache hits count the resumptions).
+    for s, (_, _, kind) in SUITES12.items():
+        c12("resume-suite-%s" % s, kind=kind, suite12=s, resumption="yes")
+    c12("resume-by-id", theirs_extra=["-no_ticket"], resumption="yes")
+    c12("resume-alpn", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2",
+        resumption="yes")
+    # A client with both versions keeps a 1.2 session and offers it again, its ticket beside 1.3.
+    c12("resume-dual", versions="13,12", resumption="yes")
+    # ... and where it must not: a server that is another process, with ticket keys and a cache of its own.
+    c12("resume-refused-new-server", resumption="no", expect_resumed=False, new_server=True)
+    c12("resume-refused-new-server-by-id", theirs_extra=["-no_ticket"], resumption="no", expect_resumed=False,
+        new_server=True)
     return cases + population12_server()
 
 
@@ -529,6 +556,32 @@ def population12_server():
     # answers with a warning no_renegotiation (RFC 5746 section 4.2), and OpenSSL ends the connection.
     s12("refuse-renegotiation", theirs_input=[("R", "RENEGOTIATING")], expect="refuse", our_alert=0,
         peer_alert=40, theirs_has=["no renegotiation"])
+    # Resumption under 1.2: this server issues one ticket in each full handshake, a first s_client saves
+    # its session (-sess_out), and a second offers the ticket (-sess_in), which must resume. The
+    # random is not read here (the trace is -trace, not -msg).
+    def r12(name, **kw):
+        kw.setdefault("expect_sentinel", None)
+        s12(name, **kw)
+    for s, (_, _, kind) in SUITES12.items():
+        r12("resume-suite-%s" % s, kind=kind, suite12=s, resumption="yes")
+    r12("resume-alpn", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2",
+        resumption="yes")
+    # A server with both versions resumes a 1.2-only client in 1.2.
+    r12("resume-dual", versions="13,12", resumption="yes")
+    # ... and where it must not, with the handshake still completing in full and a new ticket in it.
+    r12("resume-refused-rekey", resumption="no", expect_resumed=False, rekey=True,
+        unplanted="a ticket under a key the server no longer has is refused by the key lookup and by "
+                  "the AEAD alike (see resume-refused-rekey)")
+    r12("resume-refused-key-name", resumption="no", expect_resumed=False, rename=True)
+    r12("resume-refused-clock", resumption="no", expect_resumed=False, advance=100,
+        ours_extra=["--ticket-lifetime", "60"])
+    r12("resume-refused-alpn", resumption="no", expect_resumed=False,
+        alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], second_alpn=["http/1.1"],
+        expect_alpn="http/1.1")
+    r12("resume-refused-name", resumption="no", expect_resumed=False, second_name="")
+    # A client that asks for no ticket gets none, and the server's session id is empty: nothing to offer.
+    r12("resume-none-without-tickets", resumption="no", expect_resumed=False, theirs_extra=["-no_ticket"],
+        no_session=True)
     return cases
 
 
@@ -884,13 +937,27 @@ def check_resumption(case, outcome, errors):
     else:
         if first["sessions"] != 0:
             errors.append("a server holds no sessions")
-        psks = outcome.theirs.count("extension_type=psk(41)")
-        word = "Reused, TLSv1.3" if want else "New, TLSv1.3"
-        other = "New, TLSv1.3" if want else "Reused, TLSv1.3"
+        version = "TLSv1.2" if case.tls12 else "TLSv1.3"
+        word = ("Reused, " if want else "New, ") + version
+        other = ("New, " if want else "Reused, ") + version
         if word not in outcome.theirs or other in outcome.theirs:
             errors.append("s_client did not say %r on the second connection" % word)
-        if "New, TLSv1.3" not in getattr(outcome, "theirs_first", ""):
+        if "New, " + version not in getattr(outcome, "theirs_first", ""):
             errors.append("s_client did not say New on the first connection")
+        if case.no_session and getattr(outcome, "saved_first", True):
+            errors.append("s_client saved a session from a server that sent no ticket and an empty session id")
+        if case.tls12:
+            # The session_ticket extension in s_client's trace: the ClientHello's, carrying the ticket,
+            # and the ServerHello's acknowledgement of a full handshake that issues a new one. A
+            # resumption renews nothing, so it has the ClientHello's alone; a client that asks for no
+            # tickets (-no_ticket) has none at all.
+            asked = "-no_ticket" not in case.theirs_extra
+            tickets = outcome.theirs.count("extension_type=session_ticket(35)")
+            wanted = 0 if not asked else (1 if want else 2)
+            if tickets != wanted:
+                errors.append("session_ticket was in %d messages of s_client's trace, wanted %d" % (tickets, wanted))
+            return
+        psks = outcome.theirs.count("extension_type=psk(41)")
         if want and psks < 2:
             errors.append("the PSK was in %d messages of s_client's trace, wanted the ClientHello and the ServerHello" % psks)
         if not want and psks != 1:
@@ -1167,6 +1234,11 @@ def run_resume_case(case, echo, pems, tmp):
                 srv += ["-groups", GROUPS[case.group][0]]
             if case.alpn_theirs:
                 srv += ["-alpn", ",".join(case.alpn_theirs)]
+            if case.tls12:
+                srv += ["-tls1_2"]
+            if case.suite12:
+                srv += ["-cipher", SUITES12[case.suite12][0]]
+            srv += case.theirs_extra
             cmd = [ENGINE, "run"] + (["-i"] if case.early else []) + ["--rm", "--name", name, "--network", "host",
                                                                       "-v", mount, IMAGE] + srv
             with open(out, "w") as to:
@@ -1243,7 +1315,8 @@ def run_resume_case(case, echo, pems, tmp):
     connections = 3 if case.replay else 2
     ours_cmd = [echo, "server", "--time", now, "--tickets", "1", "--connections", str(connections)]
     if case.early:
-        ours_cmd += ["--early", str(EARLY_ALLOWANCE)] + case.ours_extra
+        ours_cmd += ["--early", str(EARLY_ALLOWANCE)]
+    ours_cmd += case.ours_extra
     if case.rekey:
         ours_cmd += ["--rekey"]
     if case.rename:
@@ -1256,6 +1329,7 @@ def run_resume_case(case, echo, pems, tmp):
     ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     names = []
     results = []
+    saved_first = False
     try:
         if not wait_listening(port, ours_proc):
             out, err = ours_proc.communicate(timeout=5) if ours_proc.poll() is not None else ("", "")
@@ -1265,7 +1339,8 @@ def run_resume_case(case, echo, pems, tmp):
             names.append(name)
             alpn = case.alpn_theirs if n == 1 or case.second_alpn is None else case.second_alpn
             cli = ["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
-                   "-verify_return_error", "-no_ign_eof", "-tls1_3"] + suite_flags
+                   "-verify_return_error", "-no_ign_eof", "-tls1_2" if case.tls12 else "-tls1_3"]
+            cli += suite_flags + case.theirs_extra
             if n == 2 and case.second_name == "":
                 cli += ["-noservername"]
             else:
@@ -1276,7 +1351,10 @@ def run_resume_case(case, echo, pems, tmp):
                 cli += ["-groups", ":".join(GROUPS[g][0] for g in case.groups)]
             if alpn:
                 cli += ["-alpn", ",".join(alpn)]
-            cli += ["-sess_out", "/work/sess.pem"] if n == 1 else ["-sess_in", "/work/sess.pem", "-trace"]
+            if n == 1:
+                cli += ["-sess_out", "/work/sess.pem"]
+            else:
+                cli += ([] if case.no_session else ["-sess_in", "/work/sess.pem"]) + ["-trace"]
             if case.early and n > 1:
                 cli += ["-early_data", "/work/early.txt"]
             typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
@@ -1285,6 +1363,9 @@ def run_resume_case(case, echo, pems, tmp):
             # s_client has read them and saved the session: the echo is the readiness for both.
             type_and_wait(typist, [("hello", line_seen("hello"))])
             results.append(typist.finish())
+            if n == 1:
+                saved = os.path.join(tmp, "sess.pem")
+                saved_first = os.path.exists(saved) and os.path.getsize(saved) != 0
         try:
             out, err = ours_proc.communicate(timeout=15)
         except subprocess.TimeoutExpired:
@@ -1306,6 +1387,7 @@ def run_resume_case(case, echo, pems, tmp):
     o = Outcome(True, "", parse_ours(out, -1), theirs, out + err)
     o.first = parse_ours(out, 0)
     o.theirs_first = results[0]
+    o.saved_first = saved_first
     o.every = [parse_ours(out, i) for i in range(connections)]
     o.theirs_all = results
     return o
@@ -1499,10 +1581,10 @@ PLANTS = {
     "resume-sni": ("src/server/server.c",
                    "  return t->sni_len == o->host.len && names_equal(t->sni, o->host.p, t->sni_len);",
                    "  (void)t;\n  (void)o;\n  return 1;",
-                   ["server/resume-refused-name"]),
+                   ["server/resume-refused-name", "server/tls12-resume-refused-name"]),
     "resume-key-name": ("src/session/ticket.c",
                         "gsec_equal(keys[i].name, ticket, GTLS_TICKET_KEY_NAME_LEN) == GSEC_OK) {", "1) {",
-                        ["server/resume-refused-key-name"]),
+                        ["server/resume-refused-key-name", "server/tls12-resume-refused-key-name"]),
     "resume-client-assumes": ("src/client/client.c",
                               "if ((sh.flags & GTLS_SH_FLAG_PSK) != 0) {", "if (c->offer != NULL) {",
                               ["client/resume-refused-new-server", "client/early-refused-new-server"]),
@@ -1600,6 +1682,49 @@ PLANTS = {
                                         "  if ((c->context->versions & GTLS_VERSION_TLS13) != 0) {\n    memcpy(random",
                                         "  if (1) {\n    memcpy(random",
                                         ["server/tls12-only-to-a-dual-client", "server/tls12-only-to-a-dual-client-rsa"]),
+    # TLS 1.2 resumption. The master secret a resumption runs under is the session's: without it
+    # every resumed handshake fails at the Finished.
+    "tls12-client-resume-master": ("src/client/client.c",
+                                   "  memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);\n  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6",
+                                   "  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6",
+                                   ["client/tls12-resume-suite-ecdsa-aes128",
+                                    "client/tls12-resume-suite-ecdsa-aes256",
+                                    "client/tls12-resume-suite-ecdsa-chacha",
+                                    "client/tls12-resume-suite-rsa-aes128",
+                                    "client/tls12-resume-suite-rsa-aes256",
+                                    "client/tls12-resume-suite-rsa-chacha", "client/tls12-resume-by-id",
+                                    "client/tls12-resume-alpn", "client/tls12-resume-dual"]),
+    # A client that takes any ServerHello to a hello with a session on offer as a resumption, rather
+    # than one that echoes its session id, mistakes a full handshake from another server for one.
+    "tls12-client-resume-echo": ("src/client/client.c",
+                                 "  if (sh->session_id_len != 0 && sh->session_id_len == c->session_id_len &&\n      gsec_equal(sh->session_id, c->session_id, sh->session_id_len) == GSEC_OK) {",
+                                 "  if (offer12(c) != NULL) {",
+                                 ["client/tls12-resume-refused-new-server", "client/tls12-resume-refused-new-server-by-id"]),
+    "tls12-server-resume-master": ("src/server/server.c",
+                                   "  memcpy(c->sec.master12, t->master, sizeof c->sec.master12);\n  result = install_keys12(c, suite);",
+                                   "  result = install_keys12(c, suite);",
+                                   ["server/tls12-resume-suite-ecdsa-aes128",
+                                    "server/tls12-resume-suite-ecdsa-aes256",
+                                    "server/tls12-resume-suite-ecdsa-chacha",
+                                    "server/tls12-resume-suite-rsa-aes128",
+                                    "server/tls12-resume-suite-rsa-aes256",
+                                    "server/tls12-resume-suite-rsa-chacha", "server/tls12-resume-alpn",
+                                    "server/tls12-resume-dual"]),
+    # The age of a 1.2 ticket against its lifetime and this server's.
+    "tls12-server-ticket-age": ("src/server/server.c",
+                                "return t->issued <= now && (uint64_t)(now - t->issued) < lifetime &&",
+                                "return t->issued <= now && lifetime != 0 &&",
+                                ["server/tls12-resume-refused-clock"]),
+    # The ticket's ALPN protocol against the one this hello selects.
+    "tls12-server-ticket-alpn": ("src/server/server.c",
+                                 "ticket_names_match(t, o) && t->alpn_len == c->alpn_selected_len &&\n      (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK);",
+                                 "ticket_names_match(t, o);",
+                                 ["server/tls12-resume-refused-alpn"]),
+    # session_ticket acknowledged to a client that did not ask: OpenSSL refuses the extension.
+    "tls12-server-ticket-unasked": ("src/server/server.c",
+                                    "c->ticket12_acked = o->t12.session_ticket && x->ticket_count != 0 &&",
+                                    "c->ticket12_acked = x->ticket_count != 0 &&",
+                                    ["server/tls12-resume-none-without-tickets"]),
 }
 
 

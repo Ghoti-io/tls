@@ -65,7 +65,9 @@
  *   --compat         ask for middlebox compatibility mode (client)
  *   --time SECONDS   the time to check certificates at, default now
  *   --tickets N      send N session tickets after each handshake, under a key
- *                    this program draws at random (a caller's job)   (server)
+ *                    this program draws at random (a caller's job); under
+ *                    TLS 1.2, one ticket in the handshake whatever N is above
+ *                    0, to a client that asks for one              (server)
  *   --ticket-lifetime S  how long a ticket is good for, in seconds   (server)
  *   --connections N  serve N connections one after another, from one context,
  *                    so that a ticket from the first can be used by the next
@@ -78,7 +80,8 @@
  *   --advance S      the server's clock runs S seconds ahead from the second
  *                    connection on (server)
  *   --resume         connect twice: the second time offering the session the
- *                    first was sent (client)
+ *                    first was sent: a ticket, or under TLS 1.2 the session
+ *                    id of a server that sends none (client)
  *   --gate FILE      with --resume, wait for FILE to exist before the second
  *                    connection (client)
  *   --resumes K      with --resume, connect K more times (default 1), each

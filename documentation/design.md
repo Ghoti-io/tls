@@ -1268,8 +1268,9 @@ fixed delay before closing the input is what it replaced: a container slower
 to start than the delay could have its input closed before its handshake was done,
 and the case would fail for a reason that was not in the library.
 
-**Early data is in the population, in both roles** (25 cases; the population is
-212, of which 186 interoperate and 26 are refused for their declared reasons).
+**Early data is in the population, in both roles** (25 cases; with TLS 1.2
+resumption, 25 cases more, the population is 237, of which 211 interoperate and
+26 are refused for their declared reasons).
 The second connection of a resumption sends bytes ahead of the server's answer:
 accepted for every suite and group, with ALPN and in compatibility mode; refused
 by a HelloRetryRequest, by a replay (the third connection offers the first's
