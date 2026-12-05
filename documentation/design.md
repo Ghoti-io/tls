@@ -1671,14 +1671,15 @@ ClientHello and a ChangeCipherSpec the server refuses without waiting for the
 server's flight, so whether the flight goes out before the alert depends on how
 the bytes arrive, and a refusal discards a flight not yet sent. Both outcomes
 are the refusal; a probe that always sends them together pins it without the
-race. A full run reports 57540 probes and 54249 passes, all as pinned (the
-figures do not add up to the totals because the `*-random.py` and padding
-scripts count each repetition of a probe in their passes and failures and not
-in their totals), and the floors are 142 runs matching their pins and 52524
-passing probes over the runs whose passes are pinned; `--anchors`, in `make
-test`, requires the list to hold exactly 142 runs whose totals pin 52524
-passes. It also requires the image tag each `make oracle-build-*` rule builds
-to be the one `containers/IMAGES` pins.
+race. Two full runs each reported 57540 probes, all as pinned, with 54249 and
+53532 passes: only the padding script's passes moved (the figures do not add up
+to the totals because the `*-random.py` and padding scripts count each
+repetition of a probe in their passes and failures and not in their totals),
+and the floors are 142 runs matching their pins and 52524 passing probes over
+the runs whose passes are pinned; `--anchors`, in `make test`, requires the
+list to hold exactly 142 runs whose totals pin 52524 passes. It also requires
+the image tag each `make oracle-build-*` rule builds to be the one
+`containers/IMAGES` pins.
 
 The list covers the 1.2 and 1.3 sanity scripts, extended master secret,
 renegotiation, the ClientHello fuzzers (version, extensions, cipher list,
