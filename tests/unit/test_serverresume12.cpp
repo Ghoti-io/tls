@@ -153,6 +153,26 @@ TEST(ServerResume12, AGoodTicketGivesTheAbbreviatedFlightAndNoCertificate) {
   }
 }
 
+TEST(ServerResume12, ATicketWithAnEmptySessionIdResumesAndTheEmptyIdIsEchoed) {
+  /* RFC 5077 section 3.4 lets a client send its ticket with an empty session id; the abbreviated
+   * ServerHello echoes it as sent, empty. */
+  Scripted t;
+  ASSERT_EQ(t.s.build(), GTLS_OK);
+  GTLS_TicketPlain p = plain12(t.cred->name);
+  Hello12 h = hello_with(t.cred->name, seal(t.s.keys, kNow, p));
+  h.session_id.clear();
+  Sim12Client sc;
+  ASSERT_EQ(t.s.feed(sc.hello(h.build12())), GTLS_OK);
+  EXPECT_EQ(gtls_conn_resumed(t.s.conn), 1);
+  ASSERT_EQ(t.s.records.size(), 3u) << "ServerHello, ChangeCipherSpec, Finished";
+  GTLS_ServerHello sh = parse_sh(t.s.msgs[0]);
+  EXPECT_EQ(sh.session_id_len, 0u);
+  Bytes back = sc.resume(t.s.wire(), Bytes(p.master, p.master + 48));
+  EXPECT_TRUE(sc.server_finished_ok);
+  ASSERT_EQ(t.s.feed(back), GTLS_OK);
+  EXPECT_TRUE(gtls_conn_is_connected(t.s.conn));
+}
+
 TEST(ServerResume12, TheClientsFinishedIsCheckedAndItsChangeCipherSpecComesOnce) {
   struct Case {
     const char * name;
