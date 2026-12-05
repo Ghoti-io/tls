@@ -1611,6 +1611,83 @@ left unanswered, and a resumption without the session's master secret at either
 end. (A server that leaves the sentinel out is not among them: `gnutls-cli`
 with 1.2 alone does not look for it, as `s_client` does not.)
 
+**tlsfuzzer runs against the server** (`make check-tlsfuzzer`,
+`tools/oracle/tlsfuzzer_gate.py`). Its scripts run as published, in an image
+built from `tools/oracle/containers/tlsfuzzer` (`make oracle-build-tlsfuzzer`):
+Debian 13 by digest with its Python and `python3-ecdsa` by full apt version,
+and tlsfuzzer and tlslite-ng checked out at pinned commits whose tree hashes
+the build verifies. `tools/oracle/tlsfuzzer-scripts.txt` lists 97 runs, each
+against a fresh `examples/echo` server (`--keep-serving`, since a script opens
+a connection per probe and expects many to be refused; `--http`, a short web
+answer, since the scripts are written against web servers, or the plain echo
+for the length scripts), with the script's documented options and the result
+pinned: the probe counts, every probe that fails with the word its failure
+shows (the alert this server sent, `closed`, `timeout`, or what it sent
+instead), and for each word the reason, with the RFC section that allows this
+library's answer. A result that differs in any way fails the gate, naming the
+script and the probe: a pinned failure that passes, a pass that fails, a
+failure for another reason, a count that moved. tlsfuzzer's own expected-failure
+flag is not used, since it would accept a failure for any reason. Every script
+that samples its probes at random is given `-n 0`, so a run is the same run
+each time. Three probes are left out (`exclude`, which passes `-e` and carries
+the reason; the script must then report exactly that many skipped), all in
+`test-tls13-multiple-ccs-messages.py`: each sends the ClientHello and a
+ChangeCipherSpec the server refuses without waiting for the server's flight,
+so whether the flight goes out before the alert depends on how the bytes
+arrive, and a refusal discards a flight not yet sent. Both outcomes are the
+refusal; a probe that always sends them together pins it without the race. A
+full run reports 56420 probes, 52323 passes and 4345 failures, all as pinned
+(the figures do not add up because `test-tls13-serverhello-random.py` counts
+each repetition of a probe in its passes and failures, 128 of each, and not in
+its total of 8), and the floors are 97 runs matching their pins and 52323
+passing probes.
+
+The list covers the 1.2 and 1.3 sanity scripts, extended master secret,
+renegotiation, the ClientHello fuzzers (version, extensions, cipher list,
+compression, size), ChangeCipherSpec order, Finished tampering, record sizes
+and every record length in both versions, alerts, ECDHE point validation,
+signature_algorithms, HelloRetryRequest and key_share, resumption, key update,
+and the ROBOT and Bleichenbacher scripts. Most pinned failures are one of a few
+decisions: many TLS 1.2 scripts offer only RSA key transport or CBC, or have no
+option for extended master secret, so every probe is refused at the hello with
+`handshake_failure` (which still pins that the refusal stays the documented
+one; the ROBOT and Bleichenbacher scripts are among them); features not built
+(TLS 1.1 and below, the CCM suites, X448, P-521, the finite-field groups,
+Ed448, brainpool, RSASSA-PSS certificates, `psk_ke`, RFC 8449's
+`record_size_limit`, the SSLv2-compatible hello, a session-id cache); and the
+caps in `GTLS_Limits` (32 extensions, a 16384-byte ClientHello, 128 entries in
+a list), refused with `decode_error`. Where tlsfuzzer expects another alert
+than the one sent and the RFC allows both, the reason says so: an empty
+key_exchange is `decode_error` (RFC 8446 section 4.2.8 bounds it below at one
+byte), hellos with only groups TLS 1.3 retired get `handshake_failure` (no
+group in common, section 4.1.1), and two dummy ChangeCipherSpec records are
+dropped as section 5 requires (a third is refused, which a second run with
+`--ccs 3` shows). Three scripts are not run, with the reason in the list.
+
+tlsfuzzer found four defects, each fixed with a unit test that failed first: a
+ClientHello without the extensions field refused as malformed (RFC 5246
+section 7.4.1.2 allows it; it is now refused for want of extended master
+secret, with `handshake_failure`), an empty alert record answered with
+`decode_error` instead of `unexpected_message` (RFC 8446 section 5.4), record
+padding not counted toward the 2^14 + 1 bytes of a TLS 1.3 inner plaintext
+(section 5.4), and a second ClientHello whose extensions had changed order
+accepted (section 4.1.2).
+
+Five plants must each make named scripts differ from their pins
+(`make tlsfuzzer-plants`, `tlsfuzzer_gate.py --plant`): extended master secret
+no longer required of a 1.2 client (seen by `test-renegotiation-disabled.py`,
+whose hellos carry no extended_master_secret), a 1.2 ChangeCipherSpec taken
+while the server waits for the client's key exchange, even between two of its
+fragments (CVE-2014-0224, seen by `test-interleaved-CKE-with-CCS.py`), a 1.3
+dummy ChangeCipherSpec taken in every state, and the server's Finished made
+with the wrong label in 1.2 and from the wrong secret in 1.3. No plant leaves
+out the 1.2 downgrade sentinel, and none is aimed at
+`test-extended-master-secret-extension.py`: that script and
+`test-downgrade-protection.py` offer only RSA key transport or CBC suites in
+their 1.2 hellos and have no option for the suite, so against this server
+every such probe ends at `handshake_failure` before the sentinel or the
+extension is looked at. The interop plants cover the sentinel.
+
 ## Constant time
 
 What this library compares of a secret is the `Finished` (`gsec_equal`, in
@@ -1643,22 +1720,22 @@ in the Controls table: `Failures12/X` is the `X` case of
 
 | Attack | What it needs | Why it fails here | Evidence |
 | --- | --- | --- | --- |
-| Triple handshake (2014) | Two connections with the same master secret (a key exchange the attacker relays, then resumption), followed by renegotiation, which binds only to the previous Finished | The master secret is the extended one, over the session hash, in both roles, and a session without it is never resumed (RFC 7627 sections 5.2 and 5.3); and nothing renegotiates | `Failures12/NoExtendedMasterSecret` (plant `tls12-ems-required`), `Server12Hello.WhatA12HelloMustCarry` (`server12-ems-required`, `server12-ems-empty`), `AbbreviatedFailures/NoExtendedMasterSecret`, `Fallbacks12.AHelloWithoutExtendedMasterSecretIsRefusedNotResumed` (`server-resume12-ems`); the master secret's label and seed (`tls12-ems-label`, `tls12-ems-seed`); decision: no renegotiation |
-| Renegotiation injection (2009) | A peer that renegotiates, so the attacker's prefix and the victim's handshake become one connection | No renegotiation in either role: a HelloRequest after the handshake, or a ClientHello after it, is answered with a warning `no_renegotiation` and counted against a cap; `renegotiation_info` is sent empty and required back empty (RFC 5746) | `Records12.AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap` (`tls12-no-renegotiation-warning`, `tls12-renegotiation-cap`), `Server12After.AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap` (`server12-renegotiation-refused`, `server12-renegotiation-cap`), `Failures12/NoRenegotiationInfo`, `Failures12/RenegotiationInfoNotEmpty` (`tls12-renegotiation-info-required`, `tls12-renegotiation-info-empty`), `Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient` (`server12-renegotiation-signal`) |
-| Early ChangeCipherSpec (CVE-2014-0224) | A ChangeCipherSpec accepted before the master secret exists, so the keys are derived from an empty one | A ChangeCipherSpec is read only in `WAIT_CCS12` and `S_WAIT_CCS12`, only as one record of the one byte 1, only at the end of the record before it; anywhere else it is `unexpected_message` | `Failures12/CcsAfterTheServerHello`, `Failures12/CcsBeforeTheKeyExchange`, `Failures12/CcsBeforeServerHelloDone`, `Failures12/TwoCcs`, `Failures12.ACcsBeforeATls12ServerHelloIsUnexpected` (`tls12-ccs-state`, `tls12-ccs-before-hello`), `Server12ClientFlight.AChangeCipherSpecOutOfPlaceIsUnexpected`, `Matrix12Server.AnEarlyOrSecondChangeCipherSpecIsUnexpected` (`server12-ccs-state`, `server12-ccs-record-end`), `AbbreviatedFailures/AChangeCipherSpecAheadOfTheServerHello` |
+| Triple handshake (2014) | Two connections with the same master secret (a key exchange the attacker relays, then resumption), followed by renegotiation, which binds only to the previous Finished | The master secret is the extended one, over the session hash, in both roles, and a session without it is never resumed (RFC 7627 sections 5.2 and 5.3); and nothing renegotiates | `Failures12/NoExtendedMasterSecret` (plant `tls12-ems-required`), `Server12Hello.WhatA12HelloMustCarry` (`server12-ems-required`, `server12-ems-empty`), `AbbreviatedFailures/NoExtendedMasterSecret`, `Fallbacks12.AHelloWithoutExtendedMasterSecretIsRefusedNotResumed` (`server-resume12-ems`); the master secret's label and seed (`tls12-ems-label`, `tls12-ems-seed`); decision: no renegotiation; tlsfuzzer `test-renegotiation-disabled.py` (plant `tls12-server-ems-required`) |
+| Renegotiation injection (2009) | A peer that renegotiates, so the attacker's prefix and the victim's handshake become one connection | No renegotiation in either role: a HelloRequest after the handshake, or a ClientHello after it, is answered with a warning `no_renegotiation` and counted against a cap; `renegotiation_info` is sent empty and required back empty (RFC 5746) | `Records12.AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap` (`tls12-no-renegotiation-warning`, `tls12-renegotiation-cap`), `Server12After.AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap` (`server12-renegotiation-refused`, `server12-renegotiation-cap`), `Failures12/NoRenegotiationInfo`, `Failures12/RenegotiationInfoNotEmpty` (`tls12-renegotiation-info-required`, `tls12-renegotiation-info-empty`), `Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient` (`server12-renegotiation-signal`); tlsfuzzer `test-renegotiation-disabled.py`, `test-legacy-renegotiation.py`, `test-interleaved-application-data-in-renegotiation.py` |
+| Early ChangeCipherSpec (CVE-2014-0224) | A ChangeCipherSpec accepted before the master secret exists, so the keys are derived from an empty one | A ChangeCipherSpec is read only in `WAIT_CCS12` and `S_WAIT_CCS12`, only as one record of the one byte 1, only at the end of the record before it; anywhere else it is `unexpected_message` | `Failures12/CcsAfterTheServerHello`, `Failures12/CcsBeforeTheKeyExchange`, `Failures12/CcsBeforeServerHelloDone`, `Failures12/TwoCcs`, `Failures12.ACcsBeforeATls12ServerHelloIsUnexpected` (`tls12-ccs-state`, `tls12-ccs-before-hello`), `Server12ClientFlight.AChangeCipherSpecOutOfPlaceIsUnexpected`, `Matrix12Server.AnEarlyOrSecondChangeCipherSpecIsUnexpected` (`server12-ccs-state`, `server12-ccs-record-end`), `AbbreviatedFailures/AChangeCipherSpecAheadOfTheServerHello`; tlsfuzzer `test-interleaved-CKE-with-CCS.py` (plant `tls12-early-ccs`), `test-ccs.py` |
 | SKIP-TLS, FREAK (2015) | A state machine that lets a message be skipped (the ServerKeyExchange, the ChangeCipherSpec, the Finished) or accepts one out of order | Each waiting state takes one message type, and nothing else, in both roles and in the abbreviated flows; a message where the ChangeCipherSpec is due is refused; FREAK's export RSA does not exist here | `StateTable12.EveryMessageTypeInEveryWaitingState` (client; `tls12-wait-cert12-type`, `tls12-wait-ske-type`, `tls12-wait-shd-type`, `nst12-type`, `tls12-wait-ccs-message`), `Resume12.EveryMessageTypeInEachStateOfTheAbbreviatedHandshake` (`tls12-wait-fin12-type`, `abbrev12-wait-ccs-message`, same edit as `tls12-wait-ccs-message`), `Server12State.EveryMessageTypeInEveryStateOfTheFullHandshake` (`server12-wait-cke-type`, `server12-wait-ccs12-message`, `server12-post-handshake-unexpected`), `Server12State.TheClientsFinishedAloneMayComeUnderItsKeys` (`server12-finished-only`), `ServerResume12.EveryMessageTypeInEachStateOfTheAbbreviatedHandshake` (`abbrev12-server-finished-only`, same edit as `server12-finished-only`) |
 | Logjam (2015) | Finite-field Diffie-Hellman, export-grade or with small groups the server signs | No DHE suite and no FFDHE group: every suite is ECDHE over X25519, P-256 or P-384, named curves only | decision: no DHE (Not here); `Failures12/ExplicitCurve`, `Failures12/UnknownCurve` |
 | Raccoon (2020) | A DH premaster secret whose leading zero bytes are stripped, so the time to hash it leaks | No DHE; an ECDHE premaster is the fixed-length x-coordinate (RFC 8422 section 5.10), never stripped | decision: no DHE (Not here) |
-| ROBOT, Bleichenbacher (1998, 2017) | RSA key transport, whose PKCS#1 v1.5 decryption is an oracle | No `TLS_RSA_*` suite in either role: a server offered only those finds nothing to pick, and a client refuses a ServerHello that picks one | `Server12Hello.WhatA12HelloMustCarry` ("only CBC and RSA key transport suites", `server12-suite-offered-cbc`, same edit as `server12-suite-offered`), `Failures12/RsaKeyTransportSuite`, `Failures12/RsaKeyTransportCbcSuite` (`tls12-suite-offered`); decision: no RSA key transport |
+| ROBOT, Bleichenbacher (1998, 2017) | RSA key transport, whose PKCS#1 v1.5 decryption is an oracle | No `TLS_RSA_*` suite in either role: a server offered only those finds nothing to pick, and a client refuses a ServerHello that picks one | `Server12Hello.WhatA12HelloMustCarry` ("only CBC and RSA key transport suites", `server12-suite-offered-cbc`, same edit as `server12-suite-offered`), `Failures12/RsaKeyTransportSuite`, `Failures12/RsaKeyTransportCbcSuite` (`tls12-suite-offered`); decision: no RSA key transport; tlsfuzzer `test-bleichenbacher-workaround.py`, `test-invalid-rsa-key-exchange-messages.py`, `test-truncating-of-kRSA-client-key-exchange.py`, each refused at the hello |
 | Lucky Thirteen (2013) | A CBC suite whose MAC-then-encrypt padding check takes time that depends on the padding | No CBC suite: the six suites are AEAD (AES-GCM, ChaCha20-Poly1305), whose tag is checked before any plaintext is used | `Failures12/CbcSuite` (`tls12-suite-offered`), `Server12Hello.WhatA12HelloMustCarry` (`server12-suite-offered-cbc`); decision: no CBC |
 | POODLE (2014) | SSL 3.0, whose CBC padding is not covered by the MAC, reached by a version fallback | Nothing below TLS 1.2 is spoken: a ServerHello below 1.2 is `protocol_version`, and a server never settles below 1.2; no CBC | `Failures12/Tls11Server` (`tls12-legacy-version`), `Server12Version.WhatCannotSettleIsProtocolVersion` (`server12-legacy-version`), `Matrix12Server.VersionsThatCannotSettleAreProtocolVersion` |
 | BEAST (2011) | TLS 1.0 CBC with a predictable IV | No TLS 1.0 and no CBC, as above | as POODLE; decision: no CBC |
 | Sweet32 (2016) | A 64-bit block cipher (3DES, Blowfish) used for some 2^32 blocks | No 64-bit block cipher; and each write key is retired at `max_records_per_key` records, below the AES-GCM limit of RFC 9325 section 4.4, in both roles | `Records12.AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit` (`tls12-write-key-limit`), `Server12After.TheKeyUsageLimitClosesTheServersSide` (`server12-write-key-limit`) |
 | SLOTH (2016) | MD5 or SHA-1 in a signature or a transcript, for a collision | No MD5 or SHA-1 signature scheme is offered or accepted under 1.2 (RFC 9155); the PRF and the session hash are SHA-256 or SHA-384 | `Failures12/Md5Scheme`, `Failures12/Sha1RsaScheme`, `Failures12/Sha1EcdsaScheme`, `Failures12/UnofferedScheme` (`tls12-ske-scheme-offered`), `Matrix12Server.OnlyMd5AndSha1SchemesFindNothing` (`server12-scheme-offered`) |
 | CRIME (2012) | TLS compression, whose output length leaks the secret it compresses beside chosen text | No compression: a ServerHello that picks a method other than null is refused, and a server picks null or refuses a hello without it | `Failures12/Compression` (`tls12-compression`), `Server12Hello.WhatA12HelloMustCarry` ("compression without null", `server12-compression`) |
-| Heartbleed (2014) | The heartbeat extension (RFC 6520), with a length the reader trusts | No heartbeat: the extension is never sent, and a record of the heartbeat type is `unexpected_message` | `Records12.AProtectedChangeCipherSpecOrAnUnknownTypeIsUnexpected` (type 24); decision: no heartbeat (Not here) |
-| Invalid curve (2015) | An ECDHE point not on the curve, or of small order, accepted, so the private scalar leaks modulo small orders | Every received point is checked: its length and form for the curve, on the curve (security's ECDH refuses one that is not), and an X25519 result of all zeros refused; the result is `illegal_parameter`, in both roles | `Failures12/P256OffTheCurve`, `Failures12/X25519AllZero` (`tls12-ske-shared-secret`, `tls12-ske-point-on-curve`), `Handshake12.AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeItsSignatureIsRead` (`tls12-ske-x25519-length`, `tls12-ske-p256-length`, `tls12-ske-p384-length`), `Server12ClientFlight.APointOfTheWrongShapeIsIllegal` (`server12-cke-point-on-curve`, same edit as `tls12-ske-point-on-curve`), `Matrix12Server.ABadClientKeyExchangePointIsIllegal` (`server12-cke-shared-secret`) |
-| Downgrade: version rollback | A ClientHello or ServerHello rewritten to a lower version, which both ends then accept | The highest common version is chosen (`supported_versions` over the legacy version); a dual server answering 1.2 writes the RFC 8446 section 4.1.3 sentinel in its random, and a client that offered 1.3 refuses that sentinel (and the one for 1.1 and below from anyone); the Finished covers the whole transcript | Server half: `Server12Flight.AServerThatCanDoTls13WritesTheDowngradeSentinel`, `Matrix12Server.SentinelADualServerWritesItAndADualClientRefusesIt` (`server12-sentinel`), `Matrix12Server.NoSentinelFromA12OnlyServer` (`server12-sentinel-only-dual`), `Server12Version.Tls13IsStillPreferredWhenBothEndsCanDoIt`; client half: `Failures12/Tls12SentinelToADualClient` (`tls12-sentinel-tls12`), `Failures12/Tls11SentinelToADualClient`, `Failures12/Tls11SentinelToATls12OnlyClient` (`tls12-sentinel-tls11`), `Failures12.TheTls12SentinelIsNoDowngradeForATls12OnlyClient` (`tls12-sentinel-gate`), `Tls13Unchanged.ADualClientStillPrefersTls13`; decision: `TLS_FALLBACK_SCSV` not built (Not here) |
+| Heartbleed (2014) | The heartbeat extension (RFC 6520), with a length the reader trusts | No heartbeat: the extension is never sent, and a record of the heartbeat type is `unexpected_message` | `Records12.AProtectedChangeCipherSpecOrAnUnknownTypeIsUnexpected` (type 24); decision: no heartbeat (Not here); tlsfuzzer `test-heartbeat.py`, `test-no-heartbeat.py` |
+| Invalid curve (2015) | An ECDHE point not on the curve, or of small order, accepted, so the private scalar leaks modulo small orders | Every received point is checked: its length and form for the curve, on the curve (security's ECDH refuses one that is not), and an X25519 result of all zeros refused; the result is `illegal_parameter`, in both roles | `Failures12/P256OffTheCurve`, `Failures12/X25519AllZero` (`tls12-ske-shared-secret`, `tls12-ske-point-on-curve`), `Handshake12.AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeItsSignatureIsRead` (`tls12-ske-x25519-length`, `tls12-ske-p256-length`, `tls12-ske-p384-length`), `Server12ClientFlight.APointOfTheWrongShapeIsIllegal` (`server12-cke-point-on-curve`, same edit as `tls12-ske-point-on-curve`), `Matrix12Server.ABadClientKeyExchangePointIsIllegal` (`server12-cke-shared-secret`); tlsfuzzer `test-x25519.py`, `test-tls13-ecdhe-curves.py`, `test-tls13-crfg-curves.py` |
+| Downgrade: version rollback | A ClientHello or ServerHello rewritten to a lower version, which both ends then accept | The highest common version is chosen (`supported_versions` over the legacy version); a dual server answering 1.2 writes the RFC 8446 section 4.1.3 sentinel in its random, and a client that offered 1.3 refuses that sentinel (and the one for 1.1 and below from anyone); the Finished covers the whole transcript | Server half: `Server12Flight.AServerThatCanDoTls13WritesTheDowngradeSentinel`, `Matrix12Server.SentinelADualServerWritesItAndADualClientRefusesIt` (`server12-sentinel`), `Matrix12Server.NoSentinelFromA12OnlyServer` (`server12-sentinel-only-dual`), `Server12Version.Tls13IsStillPreferredWhenBothEndsCanDoIt`; client half: `Failures12/Tls12SentinelToADualClient` (`tls12-sentinel-tls12`), `Failures12/Tls11SentinelToADualClient`, `Failures12/Tls11SentinelToATls12OnlyClient` (`tls12-sentinel-tls11`), `Failures12.TheTls12SentinelIsNoDowngradeForATls12OnlyClient` (`tls12-sentinel-gate`), `Tls13Unchanged.ADualClientStillPrefersTls13`; decision: `TLS_FALLBACK_SCSV` not built (Not here); tlsfuzzer `test-tls13-version-negotiation.py` |
 | Downgrade: suite or group | A ServerHello or ServerKeyExchange rewritten to a weaker choice | The ServerKeyExchange signature covers both randoms and the curve and point; the suite must be one the client offered; the Finished covers everything | `Failures12/SignedOverAnotherClientRandom`, `Failures12/SignedOverAnotherServerRandom`, `Failures12/SignedOverOtherParams`, and `Handshake12.EverySuiteGroupAndFittingSchemeOverEveryKeyKind` (`tls12-ske-signed-client-random`, `tls12-ske-signed-server-random`, `tls12-ske-signed-params`: a slot left out of the signed content fails every handshake, which only a handshake that should succeed can see), `Failures12/UnofferedTls12Suite` (`tls12-suite-offered`), `Failures12/UnofferedCurve` (`tls12-ske-curve-offered`), `Server12Flight.ThisLibrarysClientAcceptsTheFlight` (`server12-ske-signed-client-random`, `server12-ske-signed-server-random`, `server12-ske-signed-params`) |
 | ALPACA (2021) | A connection redirected to another service on a certificate valid for both, which accepts it because neither ALPN nor the name is enforced | ALPN is strict: a client refuses a protocol it did not offer, and a server with a list and no overlap refuses (`no_application_protocol`); a client checks the certificate against its name; a server picks its identity by the name | `Failures12/AlpnNotOffered`, `Failures12/AlpnProtocolNotOffered`, `Failures12/WrongHost`, `Server12Flight.AlpnIsChosenAsUnderTls13`, `Server12Choice.TheSuiteChoosesAmongIdentitiesForOneName` |
 

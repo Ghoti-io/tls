@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
+#
+# Copyright (C) 2026 Corey Pennycuff
+#
+# This file is part of Ghoti.io TLS.
+#
+# Ghoti.io TLS is free software: you can redistribute it and/or modify it
+# under the terms of the GNU Lesser General Public License version 3 as
+# published by the Free Software Foundation.
+"""tlsfuzzer's scripts against this library's server, each result pinned.
+
+    tlsfuzzer_gate.py [--echo PATH] [--only SUBSTRING] [-j N] [--discover] [--plant NAME] [--anchors]
+
+tlsfuzzer is not linked or vendored: its scripts run, as published, in a
+container (podman, or $GHOTI_CONTAINER_ENGINE) from the image
+tools/oracle/containers/tlsfuzzer builds (`make oracle-build-tlsfuzzer`), on
+the host network, against examples/echo.c serving on credentials from
+tests/data/pki. Each script gets a server of its own (--keep-serving, so one
+refused connection does not end it, and --http, since the scripts are written
+against web servers), and the scripts run a few at a time.
+
+What runs is tools/oracle/tlsfuzzer-scripts.txt: a block per script, with the
+script's arguments, the server's key and options, and its result pinned: the
+probe counts (total, passed, failed) and, for every probe that fails, its name
+and a word its failure must contain, and for each such word the reason it
+fails (a feature not built, or a decision this library made, with the RFC
+section that allows it). A probe whose outcome depends on timing rather than
+on the server can be left out, with its reason (`exclude`, run as -e); the
+script must then report exactly that many skipped. A result that differs in any way - a probe that
+passed failing, a pinned failure passing, a failure for another reason, a count
+that moved - fails the gate, naming the script and the probe; so does a
+passing count below the floor.
+
+  --discover     run the listed scripts and print, for each, the totals and
+                 fail lines its result would pin (a tool for writing the
+                 list; it checks nothing).
+  --plant NAME   build a scratch copy with a defect planted (see PLANTS) and
+                 require each script it names to differ from its pinned result,
+                 while the unplanted build matches it.
+  --anchors      check the list's form, that every failure word has a reason,
+                 that the list covers what it must, and that every plant
+                 applies exactly once and is run by `make tlsfuzzer-plants`.
+"""
+
+import argparse
+import collections
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import interop as base  # noqa: E402  (sockets and the planted builds)
+
+ROOT = base.ROOT
+PKI = base.PKI
+ENGINE = base.ENGINE
+LIST = os.path.join(HERE, "tlsfuzzer-scripts.txt")
+IMAGE = os.environ.get("GHOTI_TLS_TLSFUZZER_IMAGE", "localhost/ghoti-tls-oracle-tlsfuzzer:51aad6e")
+PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
+SCRIPT_TIMEOUT = 1200
+SCRIPT_FLOOR = 97        # runs that must match their pins, every listed one
+PROBE_PASS_FLOOR = 52323 # probes that must pass, over every run
+KINDS = base.KINDS
+
+# What the list must cover (each a `covers` word some block carries).
+COVERAGE = ("sanity12", "sanity13", "ems", "renegotiation", "clienthello", "ccs", "finished", "record-size",
+            "alerts", "ecdhe-points", "sigalgs", "hrr-keyshare", "rsa-key-transport")
+
+
+class Entry:
+    def __init__(self, line):
+        self.line = line          # where the block starts in the list
+        self.script = None
+        self.args = []
+        self.kind = "rsa"
+        self.server = []          # echo options beyond the defaults
+        self.covers = []
+        self.totals = None        # (total, passed, failed)
+        self.fails = []           # (probe, word)
+        self.because = {}         # word -> reason
+        self.excludes = {}        # probe left out (run as -e) -> reason
+
+    @property
+    def key(self):
+        return self.script + ("" if not self.args else " " + " ".join(self.args))
+
+
+def read_list(path=LIST):
+    entries, problems = [], []
+    cur = None
+    with open(path) as f:
+        lines = f.read().split("\n")
+    for n, raw in enumerate(lines, 1):
+        line = raw.rstrip()
+        if not line or line.startswith("#"):
+            if not line and cur is not None:
+                entries.append(cur)
+                cur = None
+            continue
+        word, _, rest = line.partition(" ")
+        rest = rest.strip()
+        if cur is None:
+            cur = Entry(n)
+        if word == "script":
+            cur.script = rest
+        elif word == "args":
+            cur.args = shlex.split(rest)
+        elif word == "server":
+            parts = shlex.split(rest)
+            cur.kind, cur.server = parts[0], parts[1:]
+        elif word == "covers":
+            cur.covers += rest.split()
+        elif word == "totals":
+            cur.totals = tuple(int(x) for x in rest.split())
+        elif word == "fail":
+            probe, _, w = rest.partition("\t")
+            cur.fails.append((probe, w.strip()))
+        elif word == "because":
+            w, _, reason = rest.partition("\t")
+            cur.because[w.strip()] = reason.strip()
+        elif word == "exclude":
+            probe, _, reason = rest.partition("\t")
+            cur.excludes[probe.strip()] = reason.strip()
+        else:
+            problems.append("line %d: unknown word %r" % (n, word))
+    if cur is not None:
+        entries.append(cur)
+    keys = collections.Counter(e.key for e in entries)
+    for e in entries:
+        if not e.script:
+            problems.append("line %d: a block with no script" % e.line)
+            continue
+        if e.kind not in KINDS:
+            problems.append("%s: unknown key kind %r" % (e.key, e.kind))
+        if e.totals is None or len(e.totals) != 3:
+            problems.append("%s: no `totals TOTAL PASSED FAILED`" % e.key)
+        elif e.totals[2] != len(e.fails):
+            # (TOTAL counts a script's probes and PASS and FAIL its runs of them, so a script that repeats
+            # a probe can pass and fail more often than it has probes.)
+            problems.append("%s: totals %s do not agree with %d fail lines" % (e.key, e.totals, len(e.fails)))
+        for _, w in e.fails:
+            if w not in e.because:
+                problems.append("%s: no `because` for the failure word %r" % (e.key, w))
+        for w in e.because:
+            if w not in {x for _, x in e.fails}:
+                problems.append("%s: a `because` for %r, which no failure carries" % (e.key, w))
+        for probe, reason in e.excludes.items():
+            if not reason:
+                problems.append("%s: no reason for leaving out the probe %r" % (e.key, probe))
+        if "-e" in e.args:
+            problems.append("%s: a probe is left out with `exclude`, which carries the reason, not with -e" % e.key)
+        if keys[e.key] > 1:
+            problems.append("%s is listed twice" % e.key)
+    covered = {c for e in entries for c in e.covers}
+    for c in COVERAGE:
+        if c not in covered:
+            problems.append("no script covers %s" % c)
+    return entries, problems
+
+
+def images_problems(name):
+    """The image and version this harness asks for must be the ones containers/IMAGES pins."""
+    path = os.path.join(HERE, "containers", "IMAGES")
+    with open(path) as f:
+        rows = [l.rstrip("\n").split("\t") for l in f if l.strip() and not l.startswith("#")]
+    row = [r for r in rows if r[0] == name]
+    if len(row) != 1:
+        return ["containers/IMAGES has %d lines for %s" % (len(row), name)]
+    if row[0][1:3] != [IMAGE, PIN]:
+        return ["containers/IMAGES pins %s as %s, %s; this harness asks for %s, %s"
+                % (name, row[0][1], row[0][2], IMAGE, PIN)]
+    return []
+
+
+# --------------------------------------------------------------------------------- running
+
+def engine_ok():
+    if shutil.which(ENGINE) is None:
+        return "no container engine (%s)" % ENGINE
+    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "tlsfuzzer-version"], capture_output=True, text=True)
+    if r.returncode != 0 or r.stdout.strip() != PIN:
+        return ("the reference did not report %r (it said %r, rc %d, stderr %r). Build the image with `make "
+                "oracle-build-tlsfuzzer`." % (PIN, r.stdout.strip(), r.returncode, r.stderr.strip()[:200]))
+    return None
+
+
+_lock = threading.Lock()
+_counter = [0]
+
+
+def container_name():
+    with _lock:
+        _counter[0] += 1
+        return "gtls-tlsfuzzer-%d-%d" % (os.getpid(), _counter[0])
+
+
+def word_of(message):
+    """The word a pinned failure is matched by: the alert received, or what happened instead."""
+    m = re.search(r'received "([a-z_]+)"', message)
+    if m:
+        return m.group(1)
+    m = re.search(r"Alert\((?:fatal|warning), ([a-z_]+)\)", message)
+    if m:
+        return m.group(1)
+    if re.search(r"Unexpected closure|ConnectionResetError|BrokenPipeError|Connection reset", message):
+        return "closed"
+    m = re.search(r"Unexpected message from peer: ([A-Za-z]+)", message)
+    if m:
+        return m.group(1)
+    if "Timeout" in message or "timed out" in message:
+        return "timeout"
+    return re.sub(r"[^A-Za-z0-9_]+", "-", message)[:40].strip("-")
+
+
+def parse(text):
+    """(totals or None, [(probe, message)] for each probe that failed)."""
+    counts = dict((k, int(v)) for k, v in re.findall(r"^(TOTAL|PASS|FAIL|SKIP|XFAIL|XPASS): (\d+)$", text, re.M))
+    failed = []
+    cur, msg, done = None, None, True
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
+        # A probe starts "name ..."; one a script repeats starts '"name" repeat N...', and is pinned by
+        # its name, as often as it fails. A check a script makes over its probes once they are done
+        # starts "name..." and is followed at once by OK or by a line that ends "FAIL".
+        m = re.match(r'^"(.+)" repeat \d+\.\.\.$', line) or re.match(r"^(.+) \.\.\.$", line)
+        if not m and n + 1 < len(lines) and (lines[n + 1] == "OK" or lines[n + 1].endswith("FAIL")):
+            m = re.match(r"^(\S.*[^ .])\.\.\.$", line)
+        if m:
+            if cur is not None and not done:
+                failed.append((cur, msg or "no message"))
+            cur, msg, done = m.group(1), None, False
+            continue
+        if cur is None or done:
+            continue
+        if line == "OK":
+            done = True
+        elif re.match(r"^[A-Za-z_.]*(Error|Exception)\b", line) or line.endswith(", FAIL"):
+            msg = line   # the last one is the one that ended the probe
+        elif line.startswith("Test end") or line.startswith("====="):
+            failed.append((cur, msg or "no message"))
+            done = True
+    if cur is not None and not done:
+        failed.append((cur, msg or "no message"))
+    if not counts:
+        return None, failed
+    return (counts.get("TOTAL", 0), counts.get("PASS", 0), counts.get("FAIL", 0), counts.get("SKIP", 0),
+            counts.get("XFAIL", 0), counts.get("XPASS", 0)), failed
+
+
+def run_entry(e, echo):
+    """(rc, tlsfuzzer's output, our server's output)."""
+    port = base.free_port()
+    # `no-http` on a block's server line asks for the plain echo (a script that sends records of each
+    # length and expects each back); every other block's server answers as a web server.
+    http = [] if "no-http" in e.server else ["--http"]
+    ours = [echo, "server", "--keep-serving"] + http + ["--versions", "13,12",
+            "--chain", os.path.join(PKI, e.kind + "-leaf.der"), "--key", os.path.join(PKI, e.kind + "-leaf.pkcs8"),
+            "--name", KINDS[e.kind]] + [o for o in e.server if o != "no-http"] + [str(port)]
+    srv_out = tempfile.TemporaryFile()
+    srv = subprocess.Popen(ours, stdout=srv_out, stderr=subprocess.STDOUT)
+    name = container_name()
+    try:
+        if not base.wait_listening(port, srv):
+            srv_out.seek(0)
+            return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace")
+        cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", IMAGE, "python3",
+               "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(port)] + e.args
+        for probe in sorted(e.excludes):
+            cmd += ["-e", probe]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT)
+            rc, out = r.returncode, r.stdout + r.stderr
+        except subprocess.TimeoutExpired as t:
+            rc, out = 124, (t.stdout or b"").decode("utf-8", "replace") + "\n(timed out)"
+    finally:
+        subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+        srv.kill()
+        srv.wait()
+    srv_out.seek(0)
+    return rc, out, srv_out.read().decode("utf-8", "replace")
+
+
+def compare(e, rc, out):
+    """The ways a result differs from its pin (empty when it matches)."""
+    totals, failed = parse(out)
+    if totals is None:
+        return ["the script printed no summary (rc %d): %s" % (rc, out.strip().replace("\n", " ")[-300:])]
+    problems = []
+    total, passed, nfail, skip, xfail, xpass = totals
+    if (xfail, xpass) != (0, 0):
+        problems.append("XFAIL %d, XPASS %d; nothing is pinned through tlsfuzzer's own -x" % (xfail, xpass))
+    if skip != len(e.excludes):
+        problems.append("SKIP %d, but %d probe(s) are left out with `exclude`" % (skip, len(e.excludes)))
+    if (total, passed, nfail) != e.totals:
+        problems.append("totals %d %d %d, pinned %d %d %d" % ((total, passed, nfail) + e.totals))
+    if (rc == 0) != (nfail == 0):
+        problems.append("exit status %d with %d failed" % (rc, nfail))
+    want = collections.Counter(e.fails)
+    got = collections.Counter((p, word_of(m)) for p, m in failed)
+    for (p, w), n in sorted((want - got).items()):
+        problems.append("probe %r: pinned to fail (%s) %d time(s) more than it did" % (p, w, n))
+    for (p, w), n in sorted((got - want).items()):
+        msg = [m for q, m in failed if q == p]
+        problems.append("probe %r failed (%s) %d time(s) more than pinned: %s" % (p, w, n, msg[-1][:160]))
+    return problems
+
+
+def run_all(entries, echo, jobs, report):
+    results = {}
+
+    def one(e):
+        started = time.time()
+        rc, out, srv = run_entry(e, echo)
+        report(e, rc, out, srv, time.time() - started)
+        return e.key, (rc, out, srv)
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for k, v in pool.map(one, entries):
+            results[k] = v
+    return results
+
+
+# ------------------------------------------------------------------------------------ plants
+
+# name: (an interop.py plant whose edit is made here too, or (file, old, new) of its own;
+#        the scripts, by their key in the list, that must differ from their pinned results).
+PLANTS = {
+    # Extended master secret no longer required of a 1.2 client.
+    # test-renegotiation-disabled.py has no -M at the pinned commit, so its hellos are refused for want
+    # of it, and without the requirement they are not. test-extended-master-secret-extension.py cannot
+    # see this: it has no option for the suite, and every hello it sends offers only RSA key transport
+    # or CBC, so each is refused for want of a suite before extended master secret is looked at.
+    #
+    # No plant leaves out the TLS 1.2 downgrade sentinel: the script written for it,
+    # test-downgrade-protection.py, offers only CBC suites in its TLS 1.2 hello and has no option for
+    # the suite, so against this server its 1.2 probe ends at handshake_failure with or without the
+    # sentinel. The interop gates plant that defect instead (interop.py's
+    # tls12-server-sentinel-written).
+    "tls12-server-ems-required": ("tls12-server-ems-required", ["test-renegotiation-disabled.py -d "
+                                                                "-C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"]),
+    # A TLS 1.2 ChangeCipherSpec taken before the client's key exchange is complete (CVE-2014-0224):
+    # the server waiting for the ClientKeyExchange takes one, even between two of its fragments, which
+    # is where test-interleaved-CKE-with-CCS puts it (test-ccs sends no early one).
+    "tls12-early-ccs": (("src/client/stream.c",
+                         "  if (c->state != (client ? GTLS_STATE_WAIT_CCS12 : GTLS_STATE_S_WAIT_CCS12) ||\n"
+                         "      c->in.len != 0 || n != 1u || body[0] != 1u) {",
+                         "  if (c->state != GTLS_STATE_S_WAIT_CKE &&\n"
+                         "      (c->state != (client ? GTLS_STATE_WAIT_CCS12 : GTLS_STATE_S_WAIT_CCS12) ||\n"
+                         "       c->in.len != 0 || n != 1u || body[0] != 1u)) {"),
+                        ["test-interleaved-CKE-with-CCS.py -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M"]),
+    # A TLS 1.3 dummy ChangeCipherSpec taken in every state (RFC 8446 section 5 allows it only during
+    # the handshake).
+    "tls13-ccs-anywhere": (("src/client/stream.c",
+                            "    allowed = c->state == GTLS_STATE_S_WAIT_CH2 || c->state == GTLS_STATE_S_WAIT_FIN ||\n"
+                            "        c->state == GTLS_STATE_S_WAIT_EOED;",
+                            "    allowed = 1;"),
+                           ["test-tls13-ccs.py"]),
+    # Finished labels: the server's TLS 1.2 Finished made with the client's label, and its TLS 1.3
+    # Finished under the client's handshake secret.
+    "tls12-server-finished": ("tls12-server-finished", ["test-conversation.py -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M"]),
+    "tls13-server-finished": (("src/server/server.c",
+                               "result = gtls_finished_verify_data(hash, c->sec.schedule.s_hs, k->th, k->verify,",
+                               "result = gtls_finished_verify_data(hash, c->sec.schedule.c_hs, k->th, k->verify,"),
+                              ["test-tls13-conversation.py"]),
+}
+
+
+def plant_edit(name):
+    src = PLANTS[name][0]
+    if isinstance(src, tuple):
+        return src
+    rel, old, new, _ = base.PLANTS[src]
+    return rel, old, new
+
+
+def plant_problems(entries):
+    problems = []
+    keys = {e.key for e in entries}
+    for n, (src, must) in sorted(PLANTS.items()):
+        if not isinstance(src, tuple) and src not in base.PLANTS:
+            problems.append("the plant %s names %s, which interop.py no longer has" % (n, src))
+            continue
+        rel, old, _ = plant_edit(n)
+        with open(os.path.join(ROOT, rel)) as f:
+            count = f.read().count(old)
+        if count != 1:
+            problems.append("plant %s: its text occurs %d times in %s (stale plant)" % (n, count, rel))
+        for m in must:
+            if m not in keys:
+                problems.append("plant %s names the script %r, which is not in the list" % (n, m))
+    try:
+        with open(os.path.join(ROOT, "Makefile")) as f:
+            text = f.read()
+        rule = text[text.index("\ntlsfuzzer-plants:"):]
+        rule = rule[:rule.index("\n\n")]
+        for n in PLANTS:
+            if n not in re.findall(r"[\w-]+", rule):
+                problems.append("the plant %s is not run by `make tlsfuzzer-plants`" % n)
+    except (OSError, ValueError):
+        problems.append("could not read the tlsfuzzer-plants rule from the Makefile")
+    return problems
+
+
+def plant_run(name, entries, args):
+    if name not in PLANTS:
+        print("unknown plant %r; the plants are: %s" % (name, ", ".join(sorted(PLANTS))))
+        return 2
+    rel, old, new = plant_edit(name)
+    must = PLANTS[name][1]
+    wanted = [e for e in entries if e.key in must]
+    if len(wanted) != len(must):
+        print("plant %s: a script it names is not in the list" % name)
+        return 1
+    scratch, planted, why = base.build_planted(name, rel, old, new)
+    try:
+        if why:
+            print(why)
+            return 1
+        status = 0
+        for e in wanted:
+            good = compare(e, *run_entry(e, args.echo)[:2])
+            bad = compare(e, *run_entry(e, planted)[:2])
+            if good:
+                print("plant %s: %s differs from its pin BEFORE the plant (%s), so nothing was measured"
+                      % (name, e.key, good[0]))
+                status = 1
+            elif not bad:
+                print("plant %s: %s still matches its pin with the defect planted" % (name, e.key))
+                status = 1
+            else:
+                print("plant %s: %s matches its pin, and differs with the defect planted (%s)"
+                      % (name, e.key, bad[0][:120]))
+        return status
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--echo", default=os.path.join(ROOT, "build/linux/release/apps/examples/echo"))
+    ap.add_argument("--only")
+    ap.add_argument("-j", type=int, default=4)
+    ap.add_argument("--discover", action="store_true")
+    ap.add_argument("--plant")
+    ap.add_argument("--anchors", action="store_true")
+    args = ap.parse_args()
+    entries, problems = read_list()
+    if args.anchors:
+        problems += plant_problems(entries)
+        problems += images_problems("tlsfuzzer")
+        for p in problems:
+            print("tlsfuzzer: %s" % p, file=sys.stderr)
+        if not problems:
+            print("tlsfuzzer: %d scripts listed, %d plants, each applying exactly once" % (len(entries), len(PLANTS)))
+        return 1 if problems else 0
+    if problems and not args.discover:
+        for p in problems:
+            print("tlsfuzzer: %s" % p, file=sys.stderr)
+        return 2
+    if not os.path.exists(args.echo):
+        print("tlsfuzzer: %s was not built (make build/linux/release/apps/examples/echo)" % args.echo, file=sys.stderr)
+        return 2
+    why = engine_ok()
+    if why:
+        print("### tlsfuzzer: the reference is not reachable ###\n%s" % why, file=sys.stderr)
+        print("The tlsfuzzer gate was NOT run: that is not a pass.", file=sys.stderr)
+        return 1
+    print("reference: %s in %s (%s)" % (PIN, IMAGE, ENGINE), flush=True)
+    if args.plant:
+        return plant_run(args.plant, entries, args)
+    chosen = [e for e in entries if not args.only or args.only in e.key]
+    if not chosen:
+        print("tlsfuzzer: --only %r matches no script" % args.only, file=sys.stderr)
+        return 2
+
+    if args.discover:
+        def show(e, rc, out, srv, secs):
+            totals, failed = parse(out)
+            with _lock:
+                print("# %s (rc %d, %.0fs)" % (e.key, rc, secs))
+                if totals is None:
+                    print("#   no summary: %s" % out.strip().replace("\n", " ")[-400:])
+                    return
+                print("totals %d %d %d" % totals[:3])
+                for p, m in failed:
+                    print("fail %s\t%s" % (p, word_of(m)))
+                for w, n in collections.Counter(word_of(m) for _, m in failed).items():
+                    examples = [m for _, m in failed if word_of(m) == w]
+                    print("#   %s x%d: %s" % (w, n, examples[0][:200]))
+                print(flush=True)
+        run_all(chosen, args.echo, args.j, show)
+        return 0
+
+    failures = []
+    stats = {"scripts": 0, "clean": 0, "pinned": 0, "probes": 0, "passed": 0}
+
+    def report(e, rc, out, srv, secs):
+        diff = compare(e, rc, out)
+        with _lock:
+            stats["scripts"] += 1
+            totals, _ = parse(out)
+            if totals:
+                stats["probes"] += totals[0]
+                stats["passed"] += totals[1]
+            if diff:
+                failures.append((e, diff))
+                print("DIFFERS  %-70s %.0fs" % (e.key, secs), flush=True)
+                for d in diff:
+                    print("           " + d)
+            else:
+                stats["clean" if not e.fails else "pinned"] += 1
+                print("%-8s %-70s %.0fs" % ("PASS" if not e.fails else "AS-PINNED", e.key, secs), flush=True)
+    run_all(chosen, args.echo, args.j, report)
+    print()
+    print("scripts: %d run, %d with every probe passing, %d failing only as pinned, %d differing"
+          % (stats["scripts"], stats["clean"], stats["pinned"], len(failures)))
+    print("probes: %d run, %d passed" % (stats["probes"], stats["passed"]))
+    if args.only:
+        print("\nNOTE: --only ran a subset, so the floors were NOT applied: this is not a pass of the gate.")
+    else:
+        if stats["clean"] + stats["pinned"] < SCRIPT_FLOOR or stats["passed"] < PROBE_PASS_FLOOR:
+            failures.append((None, ["%d scripts matched and %d probes passed: the floors are %d and %d"
+                                    % (stats["clean"] + stats["pinned"], stats["passed"], SCRIPT_FLOOR,
+                                       PROBE_PASS_FLOOR)]))
+    if failures:
+        print("\n### tlsfuzzer: %d script(s) differ from their pinned results ###" % len(failures))
+        for e, diff in failures:
+            print("  %s: %s" % (e.key if e else "floors", diff[0]))
+        return 1
+    print("\ntlsfuzzer: every script matched its pinned result")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

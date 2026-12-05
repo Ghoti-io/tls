@@ -1,0 +1,55 @@
+# tlsfuzzer 51aad6e, with tlslite-ng 0.9.0b2 and python-ecdsa 0.19.1, in one image.
+#
+# Built here, so the finished image has no digest to pin. Everything the build
+# reads is pinned instead: the Debian base by digest; python3, python3-ecdsa
+# and git by full apt version; tlsfuzzer and tlslite-ng by commit, each checked
+# against its tree hash after the checkout, so the build refuses a checkout
+# whose files are not the pinned ones. tlslite-ng is the version tlsfuzzer's
+# own requirements.txt names at that commit (0.9.0b2, a tag on the commit
+# pinned here).
+#
+# Nothing is installed with pip: the two checkouts sit on PYTHONPATH, which is
+# the way tlsfuzzer's USAGE.md describes running its scripts. The run-time
+# check - tlsfuzzer-version - is what a second build has to satisfy.
+FROM docker.io/library/debian:13-slim@sha256:7792b1f7702a86946cd518db72b6a407302c3e9bc1635634368b878189e8221c
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends \
+      python3=3.13.5-1 \
+      python3-minimal=3.13.5-1 \
+      python3.13=3.13.5-2+deb13u5 \
+      libpython3.13-stdlib=3.13.5-2+deb13u5 \
+      python3-ecdsa=0.19.1-1+deb13u1 \
+      git=1:2.47.3-0+deb13u1 \
+      ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# fetch <dir> <url> <commit> <tree>: the commit, at depth 1, refused unless its
+# tree is the pinned one; the commit is kept in <dir>/PIN and .git removed.
+RUN set -eu; \
+    fetch() { \
+      git init -q "$1"; \
+      git -C "$1" remote add origin "$2"; \
+      git -C "$1" fetch -q --depth 1 origin "$3"; \
+      git -C "$1" checkout -q --detach FETCH_HEAD; \
+      got=$(git -C "$1" rev-parse HEAD) tree=$(git -C "$1" rev-parse 'HEAD^{tree}'); \
+      if [ "$got" != "$3" ] || [ "$tree" != "$4" ]; then \
+        echo "$2: commit $got tree $tree, the pin is commit $3 tree $4" >&2; exit 1; \
+      fi; \
+      printf '%s %s\n' "$3" "$4" > "$1/PIN"; \
+      rm -rf "$1/.git"; \
+    }; \
+    fetch /opt/tlsfuzzer https://github.com/tlsfuzzer/tlsfuzzer.git \
+      51aad6e9ae42f5b045fa9b76129fe0746631784d 855fe1a55827d99e949353a00c3c04b681eb2bca; \
+    fetch /opt/tlslite-ng https://github.com/tlsfuzzer/tlslite-ng.git \
+      02d1506badb16473faf50ebc3a413c6d789fe31f 5fc92beeb575cf43a558af17f003062479b2966e
+
+ENV PYTHONPATH=/opt/tlsfuzzer:/opt/tlslite-ng \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/tlsfuzzer
+
+COPY tlsfuzzer-version /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/tlsfuzzer-version

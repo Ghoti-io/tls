@@ -1,0 +1,21 @@
+#!/bin/sh
+# Print the pinned tlsfuzzer identity, or what was found and a failure.
+#
+# The commits are the ones the build checked (with their trees) before it
+# removed the git metadata; ecdsa and python are asked as they load. Every
+# match is exact.
+set -eu
+fuzzer=$(cat /opt/tlsfuzzer/PIN)
+lite=$(cat /opt/tlslite-ng/PIN)
+ecdsa=$(python3 -c 'import ecdsa; print(ecdsa.__version__)')
+litever=$(python3 -c 'import tlslite; print(tlslite.__version__)')
+py=$(python3 -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')
+want_fuzzer="51aad6e9ae42f5b045fa9b76129fe0746631784d 855fe1a55827d99e949353a00c3c04b681eb2bca"
+want_lite="02d1506badb16473faf50ebc3a413c6d789fe31f 5fc92beeb575cf43a558af17f003062479b2966e"
+if [ "$fuzzer" = "$want_fuzzer" ] && [ "$lite" = "$want_lite" ] && [ "$litever" = "0.9.0b2" ] &&
+    [ "$ecdsa" = "0.19.1" ] && [ "$py" = "3.13.5" ]; then
+  printf '%s\n' 'tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1'
+else
+  printf 'tlsfuzzer %s; tlslite-ng %s (%s); ecdsa %s; python %s\n' "$fuzzer" "$lite" "$litever" "$ecdsa" "$py" >&2
+  exit 1
+fi
