@@ -66,6 +66,7 @@ const Harness kHarnesses[] = {
  * named, rather than left to read as reached. */
 const unsigned kTls12States = (1u << GTLS_STATE_WAIT_CERT12) | (1u << GTLS_STATE_WAIT_SKE) |
     (1u << GTLS_STATE_WAIT_SHD) | (1u << GTLS_STATE_WAIT_CCS12) | (1u << GTLS_STATE_WAIT_FIN12) |
+    (1u << GTLS_STATE_WAIT_NST12) |
     (1u << GTLS_STATE_S_WAIT_CKE) | (1u << GTLS_STATE_S_WAIT_CCS12) |
     (1u << GTLS_STATE_S_WAIT_FIN12);
 static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");

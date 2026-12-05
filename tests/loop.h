@@ -457,11 +457,28 @@ struct Run12 {
     o.suite = kind == "rsa" ? 0xC02F : 0xC02B;
     o.scheme = kind == "rsa" ? 0x0804 : (kind == "ed" || kind == "mem" ? 0x0807 : 0x0403);
   }
-  GTLS_Result go(size_t chunk = 0) {
+  const GTLS_Session * offer = nullptr;  /* when set, offered before the handshake starts */
+  GTLS_Result begin() {
     GTLS_Result r = c.build();
     if (r != GTLS_OK) return r;
+    if (offer != nullptr) {
+      r = gtls_conn_set_session(c.conn, offer, c.now);
+      if (r != GTLS_OK) return r;
+    }
     server.reset(new Sim12Server(o));
+    return GTLS_OK;
+  }
+  GTLS_Result go(size_t chunk = 0) {
+    GTLS_Result r = begin();
+    if (r != GTLS_OK) return r;
     return c.handshake(*server, chunk);
+  }
+  /** An abbreviated handshake, the server resuming under @p master. */
+  GTLS_Result resume(const Bytes & master, size_t chunk = 0) {
+    o.resume_master = master;
+    GTLS_Result r = begin();
+    if (r != GTLS_OK) return r;
+    return c.resume(*server, chunk);
   }
   std::unique_ptr<Sim12Server> server;
 };

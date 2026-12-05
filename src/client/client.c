@@ -124,6 +124,8 @@ void gtls_conn_drop_sessions(GTLS_Conn * c) {
   c->session_cap = 0;
   gtls_session_free(c->offer);
   c->offer = NULL;
+  gtls_session_free(c->pending12);
+  c->pending12 = NULL;
 }
 
 /** Failure of a parser or a buffer, with the alert its result calls for. */
@@ -504,9 +506,22 @@ GTLS_Result gtls_conn_queue(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
 
 /* ------------------------------------------------------------------- start */
 
+/**
+ * The session on offer as a 1.3 PSK, or NULL: a 1.2 session on offer is not
+ * one, and nothing 1.3 reads it.
+ */
+static const GTLS_Session * offer13(const GTLS_Conn * c) {
+  return c->offer != NULL && c->offer->version == 0x0304u ? c->offer : NULL;
+}
+
+/** The session on offer for TLS 1.2 resumption, or NULL. */
+static const GTLS_Session * offer12(const GTLS_Conn * c) {
+  return c->offer != NULL && c->offer->version == 0x0303u ? c->offer : NULL;
+}
+
 /** The hash of the PSK on offer, or ::GTLS_HASH_NONE when none is, which no suite's hash equals. */
 static GTLS_Hash offered_hash(const GTLS_Conn * c) {
-  return c->offer != NULL ? gtls_suite_hash(c->offer->suite) : GTLS_HASH_NONE;
+  return offer13(c) != NULL ? gtls_suite_hash(c->offer->suite) : GTLS_HASH_NONE;
 }
 
 /** The age to report for @p s at @p now: milliseconds since it arrived, plus its age_add, modulo 2^32 (RFC 8446 section 4.2.11.1). */
@@ -622,6 +637,8 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   GTLS_HelloParams p;
   GTLS_PskParams psk;
   GTLS_Result result;
+  const GTLS_Session * o13;
+  const GTLS_Session * o12;
   int p_early;
 
   if (c == NULL) {
@@ -636,12 +653,30 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   if (c->state != GTLS_STATE_NEW) {
     return GTLS_ERR_INVALID;
   }
+  o13 = offer13(c);
+  o12 = offer12(c);
   memset(&p, 0, sizeof p);
   result = gtls_conn_draw(c, p.random, 32);
-  if (result == GTLS_OK && c->context->middlebox_compat) {
+  if (result == GTLS_OK && (c->context->middlebox_compat ||
+                            (o12 != NULL && o12->ticket_len != 0))) {
+    /* A ticket goes with a fresh random session id, which the server echoes
+     * when it accepts (RFC 5077 section 3.4); the one drawn for middlebox
+     * compatibility is that. */
     result = gtls_conn_draw(c, p.session_id, 32);
     p.session_id_len = 32;
   }
+  if (o12 != NULL && o12->ticket_len != 0) {
+    p.ticket = o12->ticket;
+    p.ticket_len = o12->ticket_len;
+  } else if (o12 != NULL) {
+    /* Resumption by id: the server's own id, which it echoes when it
+     * accepts (RFC 5246 section 7.4.1.2). */
+    memcpy(p.session_id, o12->sid, o12->sid_len);
+    p.session_id_len = o12->sid_len;
+  }
+  /* Every hello that offers 1.2 asks for a ticket, or holds one; a hello
+   * that offers only 1.3 has no use for the extension. */
+  p.session_ticket = (c->context->versions & GTLS_VERSION_TLS12) != 0;
   if (result == GTLS_OK && (c->context->versions & GTLS_VERSION_TLS13) != 0) {
     /* A 1.2-only hello carries no key share: the server's curve comes in its
      * ServerKeyExchange, and the client's key is drawn then. */
@@ -669,22 +704,22 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.tls12_suite_count = c->context->tls12_suite_count;
   memcpy(c->session_id, p.session_id, 32);
   c->session_id_len = p.session_id_len;
-  if (c->offer != NULL) {
+  if (o13 != NULL) {
     memset(&psk, 0, sizeof psk);
-    psk.identity = c->offer->ticket;
-    psk.identity_len = c->offer->ticket_len;
-    psk.obfuscated_age = obfuscated_age(c->offer, c->offer_time);
-    psk.binder_len = c->offer->psk_len;
+    psk.identity = o13->ticket;
+    psk.identity_len = o13->ticket_len;
+    psk.obfuscated_age = obfuscated_age(o13, c->offer_time);
+    psk.binder_len = o13->psk_len;
     p.psk = &psk;
   }
   /* Early data is offered when the caller's context allows it and the session
    * permits it; nothing else turns it on. */
-  p_early = c->offer != NULL && c->offer->max_early_data != 0 &&
+  p_early = o13 != NULL && o13->max_early_data != 0 &&
       c->context->max_early_data != 0;
   p.early_data = p_early;
   result = gtls_msg_build_client_hello(&p, &c->hello);
   (void)gsec_wipe(&p, sizeof p);
-  if (result == GTLS_OK && c->offer != NULL) {
+  if (result == GTLS_OK && o13 != NULL) {
     /* Nothing precedes the first ClientHello in the transcript. */
     GTLS_Transcript empty;
 
@@ -795,6 +830,8 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
    * a binder over the new transcript; with another it is dropped, and the
    * handshake that follows is a full one (section 4.1.2 and 4.2.11). */
   if (c->offer != NULL) {
+    /* A 1.2 session, whose suite has no 1.3 hash, is dropped here too: it
+     * has no use once the server has chosen 1.3. */
     if (hash == gtls_suite_hash(c->offer->suite)) {
       memset(&psk, 0, sizeof psk);
       psk.identity = c->offer->ticket;
@@ -842,6 +879,47 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
 static int offered_suite12(const GTLS_Conn * c, unsigned suite) {
   return gtls_tls12_suite_params(suite, NULL, NULL, NULL, NULL) &&
       (c->context->versions & GTLS_VERSION_TLS12) != 0 && offered_suite(c, suite);
+}
+
+/**
+ * A ServerHello that echoed the session id of the 1.2 session on offer: the
+ * server resumes it (RFC 5246 section 7.3, RFC 5077 section 3.4). What the
+ * session settled must hold again: its suite, and its ALPN protocol or none
+ * (both illegal_parameter otherwise); extended_master_secret is required of
+ * every 1.2 ServerHello already (RFC 7627 section 5.3). A server resuming
+ * acknowledges no server_name (RFC 6066 section 3). The keys come from the
+ * session's master secret and the two new randoms; no certificate or key
+ * exchange follows.
+ */
+static GTLS_Result accept_resumption12(GTLS_Conn * c, const GTLS_ServerHello * sh,
+    const GTLS_Session * o) {
+  uint32_t suite = sh->suite;
+  GTLS_Result result;
+
+  if (suite != o->suite || c->alpn_selected_len != o->alpn_len ||
+      (o->alpn_len != 0 && gsec_equal(c->alpn_selected, o->alpn, o->alpn_len) != GSEC_OK) ||
+      (sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0) {
+    return gtls_conn_illegal(c);
+  }
+  memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);
+  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6, sh->random,
+      &c->scratch.keys12);
+  /* Both directions now, as after a full flight: the read keys once the
+   * server's ChangeCipherSpec has come, the write keys once the client's has
+   * gone, which is after the server's Finished. */
+  if (result == GTLS_OK) {
+    result = gtls_record12_keys_install(&c->sec.wr, suite, &c->scratch.keys12, 1,
+        c->limits.max_records_per_key);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_record12_keys_install(&c->sec.rd, suite, &c->scratch.keys12, 0, 0);
+  }
+  (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->resumed = 1;
+  return GTLS_OK;
 }
 
 /**
@@ -943,12 +1021,24 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
     }
     c->sni_acknowledged = 1;
   }
-  /* A server that is not resuming gives a fresh id, or none. Ours back
-   * would be a resumption of a session this client never offered. */
+  /* RFC 5077 section 3.2: the server's session_ticket is empty. */
+  if ((sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0 && sh->session_ticket_len != 0) {
+    return gtls_conn_fail(c, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+  }
+  /* The session id echoed is a resumption of the 1.2 session on offer; any
+   * other is a full handshake, which is the fallback. Ours back with no
+   * session on offer would resume a session this client never offered. */
   if (sh->session_id_len != 0 && sh->session_id_len == c->session_id_len &&
       gsec_equal(sh->session_id, c->session_id, sh->session_id_len) == GSEC_OK) {
-    return gtls_conn_illegal(c);
+    if (offer12(c) == NULL) {
+      return gtls_conn_illegal(c);
+    }
+    result = accept_resumption12(c, sh, c->offer);
+    if (result != GTLS_OK) {
+      return result;
+    }
   }
+  c->ticket12_acked = (sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0;
   memcpy(c->sid12, sh->session_id, sh->session_id_len);
   c->sid12_len = sh->session_id_len;
   memcpy(c->server_random, sh->random, GTLS_TLS12_RANDOM_LEN);
@@ -966,7 +1056,11 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   }
   c->suite12 = (GTLS_Tls12Suite)sh->suite;
   c->version = 0x0303u;
-  c->state = GTLS_STATE_WAIT_CERT12;
+  /* Resuming, the server's ChangeCipherSpec and Finished come next, with a
+   * NewSessionTicket ahead of them if session_ticket was acknowledged (RFC
+   * 5077 section 3.3). */
+  c->state = !c->resumed ? GTLS_STATE_WAIT_CERT12
+      : c->ticket12_acked ? GTLS_STATE_WAIT_NST12 : GTLS_STATE_WAIT_CCS12;
   return GTLS_OK;
 }
 
@@ -1625,7 +1719,7 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  c->state = GTLS_STATE_WAIT_CCS12;
+  c->state = c->ticket12_acked ? GTLS_STATE_WAIT_NST12 : GTLS_STATE_WAIT_CCS12;
   return GTLS_OK;
 }
 
@@ -1641,9 +1735,125 @@ static GTLS_Result on_server_hello_done(GTLS_Conn * c, const unsigned char * msg
   return result;
 }
 
+/**
+ * Add @p s to the sessions the connection holds, taking it: on failure it is
+ * freed and the connection failed.
+ */
+static GTLS_Result keep_session(GTLS_Conn * c, GTLS_Session * s) {
+  if (c->session_count == c->session_cap) {
+    size_t cap = c->session_cap == 0 ? 4u : 2u * c->session_cap;
+    GTLS_Session ** grown = gcu_allocator_calloc(c->allocator, cap, sizeof *grown);
+
+    if (grown == NULL) {
+      gtls_session_free(s);
+      return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+    }
+    if (c->session_count != 0) {
+      memcpy(grown, c->sessions, c->session_count * sizeof *grown);
+    }
+    gcu_allocator_free(c->allocator, c->sessions);
+    c->sessions = grown;
+    c->session_cap = cap;
+  }
+  c->sessions[c->session_count++] = s;
+  return GTLS_OK;
+}
+
+/**
+ * A TLS 1.2 session of this connection: its suite, master secret, name and
+ * ALPN protocol, and either @p ticket or (with none) the server's session id.
+ * NULL when there is no memory for it.
+ */
+static GTLS_Session * session12(const GTLS_Conn * c, const unsigned char * ticket,
+    size_t ticket_len, uint32_t lifetime, int64_t now) {
+  GTLS_Session * s = gtls_session_alloc(c->allocator, ticket_len);
+
+  if (s == NULL) {
+    return NULL;
+  }
+  s->version = 0x0303u;
+  s->suite = (uint32_t)c->suite12;
+  memcpy(s->master12, c->sec.master12, sizeof s->master12);
+  s->ems = 1; /* no 1.2 handshake completes without it */
+  s->lifetime = lifetime;
+  s->received = now;
+  memcpy(s->host, c->host, c->host_len);
+  s->host_len = c->host_len;
+  memcpy(s->alpn, c->alpn_selected, c->alpn_selected_len);
+  s->alpn_len = c->alpn_selected_len;
+  if (ticket_len != 0) {
+    memcpy(s->ticket, ticket, ticket_len);
+  } else {
+    memcpy(s->sid, c->sid12, c->sid12_len);
+    s->sid_len = c->sid12_len;
+  }
+  return s;
+}
+
+/**
+ * A TLS 1.2 NewSessionTicket (RFC 5077 section 3.3), where the
+ * acknowledgement of session_ticket said it would come: ahead of the server's
+ * ChangeCipherSpec. Its ticket makes the session this connection gives once
+ * the server's Finished verifies; an empty one makes none. A hint of 0 says
+ * nothing of the lifetime, which is then a session id's, and no hint is taken
+ * past seven days.
+ */
+static GTLS_Result on_new_session_ticket12(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now) {
+  GTLS_NewSessionTicket12 t;
+  GTLS_Result result;
+  uint32_t lifetime;
+
+  result = gtls_msg_parse_new_session_ticket12(msg + 4, msg_len - 4u, &c->limits, &t);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  if (t.ticket_len != 0) {
+    lifetime = t.lifetime_hint == 0 ? GTLS_SESSION12_ID_LIFETIME
+        : t.lifetime_hint < GTLS_TICKET_LIFETIME_MAX ? t.lifetime_hint : GTLS_TICKET_LIFETIME_MAX;
+    c->pending12 = session12(c, t.ticket, t.ticket_len, lifetime, now);
+    if (c->pending12 == NULL) {
+      return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+    }
+  }
+  c->state = GTLS_STATE_WAIT_CCS12;
+  return GTLS_OK;
+}
+
+/**
+ * The client's own Finished of an abbreviated handshake, over the transcript
+ * through the server's (RFC 5246 section 7.4.9), queued to go after its
+ * ChangeCipherSpec: which is only now, once the server's Finished is read.
+ */
+static GTLS_Result queue_finished12(GTLS_Conn * c, GTLS_Hash hash) {
+  GTLS_Result result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+
+  if (result == GTLS_OK) {
+    result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,
+        c->scratch.verify);
+  }
+  if (result == GTLS_OK) {
+    c->scratch.fin[0] = GTLS_HS_FINISHED;
+    c->scratch.fin[1] = 0;
+    c->scratch.fin[2] = 0;
+    c->scratch.fin[3] = GTLS_TLS12_VERIFY_LEN;
+    memcpy(c->scratch.fin + 4, c->scratch.verify, GTLS_TLS12_VERIFY_LEN);
+    result = gtls_transcript_update(&c->sec.transcript, c->scratch.fin,
+        4u + GTLS_TLS12_VERIFY_LEN);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return gtls_conn_queue(c, GTLS_EPOCH_HANDSHAKE, c->scratch.fin, 4u + GTLS_TLS12_VERIFY_LEN);
+}
+
 /** The server's Finished, after its ChangeCipherSpec: the handshake is done. */
 static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
+    size_t msg_len, int64_t now) {
   GTLS_Hash hash = hash12(c);
   const unsigned char * verify = NULL;
   GTLS_Result result;
@@ -1666,17 +1876,42 @@ static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  /* Nothing resumes yet, so nothing needs the master secret again. */
+  if (c->resumed) {
+    result = queue_finished12(c, hash);
+    if (result != GTLS_OK) {
+      return result; /* the connection has been failed */
+    }
+  }
+  /* The session the connection gives: a new ticket's; or, after a full
+   * handshake without one, the session id the server gave, if any. A
+   * resumption by id keeps the session the caller already holds. */
+  if (c->pending12 != NULL) {
+    GTLS_Session * s = c->pending12;
+
+    c->pending12 = NULL;
+    result = keep_session(c, s);
+  } else if (!c->resumed && c->sid12_len != 0) {
+    GTLS_Session * s = session12(c, NULL, 0, GTLS_SESSION12_ID_LIFETIME, now);
+
+    result = s == NULL ? gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR)
+                       : keep_session(c, s);
+  }
+  if (result != GTLS_OK) {
+    return result; /* the connection has been failed */
+  }
+  /* Any session has its copy, so nothing here needs the master secret again. */
   (void)gsec_wipe(c->sec.master12, sizeof c->sec.master12);
   c->state = GTLS_STATE_CONNECTED;
   return GTLS_OK;
 }
 
 static GTLS_Result on_finished12(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
-  GTLS_Result result = on_finished12_inner(c, msg, msg_len);
+    size_t msg_len, int64_t now) {
+  GTLS_Result result = on_finished12_inner(c, msg, msg_len, now);
 
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
   return result;
 }
 
@@ -1750,11 +1985,16 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
         return gtls_conn_unexpected(c);
       }
       return on_server_hello_done(c, msg, msg_len);
+    case GTLS_STATE_WAIT_NST12:
+      if (type != GTLS_HS_NEW_SESSION_TICKET) {
+        return gtls_conn_unexpected(c);
+      }
+      return on_new_session_ticket12(c, msg, msg_len, now);
     case GTLS_STATE_WAIT_FIN12:
       if (type != GTLS_HS_FINISHED) {
         return gtls_conn_unexpected(c);
       }
-      return on_finished12(c, msg, msg_len);
+      return on_finished12(c, msg, msg_len, now);
     case GTLS_STATE_CONNECTED:
       return on_post_handshake12(c, type, msg, msg_len);
     default:
@@ -1795,23 +2035,7 @@ static GTLS_Result keep_ticket(GTLS_Conn * c, const GTLS_NewSessionTicket * t, i
   memcpy(s->alpn, c->alpn_selected, c->alpn_selected_len);
   s->alpn_len = c->alpn_selected_len;
   memcpy(s->ticket, t->ticket, t->ticket_len);
-  if (c->session_count == c->session_cap) {
-    size_t cap = c->session_cap == 0 ? 4u : 2u * c->session_cap;
-    GTLS_Session ** grown = gcu_allocator_calloc(c->allocator, cap, sizeof *grown);
-
-    if (grown == NULL) {
-      gtls_session_free(s);
-      return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
-    }
-    if (c->session_count != 0) {
-      memcpy(grown, c->sessions, c->session_count * sizeof *grown);
-    }
-    gcu_allocator_free(c->allocator, c->sessions);
-    c->sessions = grown;
-    c->session_cap = cap;
-  }
-  c->sessions[c->session_count++] = s;
-  return GTLS_OK;
+  return keep_session(c, s);
 }
 
 static GTLS_Result on_post_handshake(GTLS_Conn * c, unsigned type,
@@ -1902,6 +2126,7 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     case GTLS_STATE_WAIT_SHD:
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
+    case GTLS_STATE_WAIT_NST12:
     case GTLS_STATE_S_WAIT_CKE:
     case GTLS_STATE_S_WAIT_CCS12:
     case GTLS_STATE_S_WAIT_FIN12:
@@ -2008,9 +2233,13 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
      * must be the last of its epoch (RFC 8446 section 5.1 and RFC 9001
      * section 4.1.4). Under 1.2 the server's first flight is one epoch, from
      * ServerHello to ServerHelloDone, and ends there: what follows comes
-     * after the ChangeCipherSpec. */
+     * after the ChangeCipherSpec; or, with session_ticket acknowledged, after
+     * a NewSessionTicket the server sends once it has read the client's
+     * flight. Resuming, the ServerHello and a NewSessionTicket may share a
+     * record, and the ChangeCipherSpec ends it. */
     if (len > 0 && (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) ||
         (before == GTLS_STATE_WAIT_SH && c->version != 0x0303u) || before == GTLS_STATE_WAIT_SH2 ||
+        before == GTLS_STATE_WAIT_SHD ||
         c->state == GTLS_STATE_WAIT_CCS12 || c->state == GTLS_STATE_S_WAIT_CCS12 ||
         before == GTLS_STATE_S_WAIT_CH || before == GTLS_STATE_S_WAIT_CH2 ||
         (was_key_update && c->mode == GTLS_MODE_STREAM))) {
@@ -2145,6 +2374,7 @@ static int negotiated(const GTLS_Conn * c) {
     case GTLS_STATE_WAIT_SHD:
     case GTLS_STATE_WAIT_CCS12:
     case GTLS_STATE_WAIT_FIN12:
+    case GTLS_STATE_WAIT_NST12:
     case GTLS_STATE_S_WAIT_CKE:
     case GTLS_STATE_S_WAIT_CCS12:
     case GTLS_STATE_S_WAIT_FIN12:

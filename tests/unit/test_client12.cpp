@@ -91,7 +91,8 @@ TEST(Handshake12, EverySuiteGroupAndFittingSchemeOverEveryKeyKind) {
           EXPECT_EQ(gtls_conn_version(t.c.conn), 0x0303u);
           EXPECT_EQ(gtls_conn_suite(t.c.conn), suite);
           EXPECT_EQ(gtls_conn_group(t.c.conn), group);
-          EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u);
+          EXPECT_EQ(gtls_conn_session_count(t.c.conn), 1u)
+              << "the scripted server gives a session id, which is a session to resume";
           EXPECT_TRUE(gtls_conn_secrets_are_wiped(t.c.conn) == 0)
               << "the record keys are live";
           unsigned char master_zero[48] = {0};

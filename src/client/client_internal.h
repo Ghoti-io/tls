@@ -141,8 +141,9 @@ typedef enum GTLS_State {
   GTLS_STATE_WAIT_CERT12,   /* wants Certificate */
   GTLS_STATE_WAIT_SKE,      /* wants ServerKeyExchange */
   GTLS_STATE_WAIT_SHD,      /* wants ServerHelloDone */
-  GTLS_STATE_WAIT_CCS12,    /* ClientKeyExchange and Finished queued; wants the server's ChangeCipherSpec */
+  GTLS_STATE_WAIT_CCS12,    /* ClientKeyExchange and Finished queued, or a resumption accepted; wants the server's ChangeCipherSpec */
   GTLS_STATE_WAIT_FIN12,    /* reading under the server's keys; wants its Finished */
+  GTLS_STATE_WAIT_NST12,    /* session_ticket acknowledged; wants NewSessionTicket (RFC 5077 section 3.3) ahead of the ChangeCipherSpec */
   /* A TLS 1.2 server's states, entered from S_WAIT_CH by a ClientHello that
    * settled on 1.2; they end in CONNECTED or FAILED. */
   GTLS_STATE_S_WAIT_CKE,    /* flight through ServerHelloDone sent; wants ClientKeyExchange */
@@ -347,8 +348,10 @@ struct GTLS_Conn {
   /* TLS 1.2. */
   unsigned char server_random[GTLS_TLS12_RANDOM_LEN];
   unsigned char client_random[GTLS_TLS12_RANDOM_LEN]; /* server: the ClientHello's, for the key block and the signature */
-  unsigned char sid12[32];          /* the session id the server gave (S5 resumes with it) */
+  unsigned char sid12[32];          /* the session id the server gave, which a session-ID session resumes with */
   size_t sid12_len;
+  GTLS_Session * pending12;         /* client: the session a NewSessionTicket made, kept once the server's Finished verifies */
+  int ticket12_acked;               /* client: the ServerHello acknowledged session_ticket, so NewSessionTicket comes next */
   unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
   size_t kx12_pub_len;
   unsigned renegotiations;          /* HelloRequests received, during the handshake and after it */

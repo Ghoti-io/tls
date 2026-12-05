@@ -113,9 +113,9 @@ const Case kCases[] = {
     {"ServerNameNotEmpty", "ed", [](Run12 & t) {
           t.o.sh_extras = {SimServer::ext(GTLS_EXT_SERVER_NAME, Bytes{0})};
         }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
-    {"SessionTicketNotOffered", "ed", [](Run12 & t) {
-          t.o.sh_extras = {SimServer::ext(35, Bytes())};
-        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
+    {"SessionTicketWithABody", "ed", [](Run12 & t) {
+          t.o.sh_extras = {SimServer::ext(GTLS_EXT_SESSION_TICKET, Bytes{0})};
+        }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
     {"KeyShareInATls12Hello", "ed", [](Run12 & t) {
           dual(t);
           t.o.sh_extras = {SimServer::ext(GTLS_EXT_KEY_SHARE, Bytes{0, 29, 0, 1, 9})};
@@ -266,6 +266,51 @@ TEST_P(Failures12, FailWithTheirOwnResultAndAlert) {
 INSTANTIATE_TEST_SUITE_P(Matrix, Failures12, ::testing::ValuesIn(kCases),
     [](const ::testing::TestParamInfo<Case> & i) { return std::string(i.param.name); });
 
+/* Every hello this client builds for 1.2 offers session_ticket, so an
+ * acknowledgement nobody asked for needs a hello brought whole: the same
+ * hello without the extension. */
+TEST(Failures12, ASessionTicketAcknowledgementToAHelloWithoutTheExtensionIsUnsupported) {
+  for (bool acked : {true, false}) {
+    Run12 t("ed");
+    ASSERT_EQ(t.c.build(), GTLS_OK);
+    const GTLS_Context * ctx = t.c.conn->context;
+    GTLS_HelloParams p;
+    std::memset(&p, 0, sizeof p);
+    for (int i = 0; i < 32; i++) p.random[i] = static_cast<unsigned char>(i + 1);
+    p.versions = ctx->versions;
+    p.suites = ctx->suites;
+    p.suite_count = ctx->suite_count;
+    p.host = t.c.host.data();
+    p.host_len = t.c.host.size();
+    p.groups = ctx->groups;
+    p.group_count = ctx->group_count;
+    p.sig_algs = ctx->sig_algs;
+    p.sig_alg_count = ctx->sig_alg_count;
+    p.tls12_suites = ctx->tls12_suites;
+    p.tls12_suite_count = ctx->tls12_suite_count;
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1 << 16);
+    ASSERT_EQ(gtls_msg_build_client_hello(&p, &b), GTLS_OK);
+    Bytes hello(b.data, b.data + b.len);
+    gtls_buf_free(&b);
+    const unsigned char key[32] = {7};
+    ASSERT_EQ(gtls_conn_start_raw(t.c.conn, hello.data(), hello.size(), key), GTLS_OK);
+    if (acked) {
+      t.o.sh_extras = {SimServer::ext(GTLS_EXT_SESSION_TICKET, Bytes())};
+    }
+    t.server.reset(new Sim12Server(t.o));
+    t.server->accept_hello(t.c.take());
+    EXPECT_FALSE(t.server->offered_ticket);
+    GTLS_Result r = t.c.feed(t.server->flight1);
+    if (acked) {
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNSUPPORTED_EXTENSION);
+    } else {
+      EXPECT_EQ(r, GTLS_OK) << "the control: the same hello, unanswered";
+    }
+  }
+}
+
 TEST(Failures12, TheTls12SentinelIsNoDowngradeForATls12OnlyClient) {
   Run12 t("ed");
   t.o.sentinel = 2;
@@ -356,13 +401,15 @@ struct Driven12 {
   Run12 t{"ed"};
   explicit Driven12(GTLS_State target) {
     t.o.separate_records = true;
+    /* NewSessionTicket is waited for only after an acknowledgement. */
+    t.o.ack_ticket = target == GTLS_STATE_WAIT_NST12;
     EXPECT_EQ(t.c.build(), GTLS_OK);
     t.server.reset(new Sim12Server(t.o));
     EXPECT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
     t.server->accept_hello(t.c.take());
     std::vector<Record12> recs = split_records(t.server->flight1);
     const GTLS_State after[] = {GTLS_STATE_WAIT_CERT12, GTLS_STATE_WAIT_SKE, GTLS_STATE_WAIT_SHD,
-        GTLS_STATE_WAIT_CCS12};
+        t.o.ack_ticket ? GTLS_STATE_WAIT_NST12 : GTLS_STATE_WAIT_CCS12};
     EXPECT_EQ(recs.size(), 4u);
     for (size_t i = 0; i < recs.size() && i < 4; i++) {
       EXPECT_EQ(t.c.feed(plain_record(recs[i].type, recs[i].version, recs[i].body)), GTLS_OK);
@@ -396,7 +443,8 @@ struct Driven12 {
 
 TEST(StateTable12, EveryTls12StateIsReached) {
   for (GTLS_State target : {GTLS_STATE_WAIT_CERT12, GTLS_STATE_WAIT_SKE, GTLS_STATE_WAIT_SHD,
-           GTLS_STATE_WAIT_CCS12, GTLS_STATE_WAIT_FIN12, GTLS_STATE_CONNECTED}) {
+           GTLS_STATE_WAIT_NST12, GTLS_STATE_WAIT_CCS12, GTLS_STATE_WAIT_FIN12,
+           GTLS_STATE_CONNECTED}) {
     Driven12 d(target);
     EXPECT_EQ(gtls_conn_state(d.t.c.conn), target) << target;
     EXPECT_EQ(gtls_conn_version(d.t.c.conn), 0x0303u) << target;
@@ -418,6 +466,7 @@ TEST(StateTable12, EveryMessageTypeInEveryWaitingState) {
       {GTLS_STATE_WAIT_CERT12, GTLS_HS_CERTIFICATE, GTLS_ERR_CORRUPT},
       {GTLS_STATE_WAIT_SKE, GTLS_HS_SERVER_KEY_EXCHANGE, GTLS_ERR_CORRUPT},
       {GTLS_STATE_WAIT_SHD, GTLS_HS_SERVER_HELLO_DONE, GTLS_OK},
+      {GTLS_STATE_WAIT_NST12, GTLS_HS_NEW_SESSION_TICKET, GTLS_ERR_CORRUPT},
       {GTLS_STATE_WAIT_CCS12, 0x100, GTLS_OK},  /* a ChangeCipherSpec, not a message */
       {GTLS_STATE_WAIT_FIN12, GTLS_HS_FINISHED, GTLS_ERR_CORRUPT},
       {GTLS_STATE_CONNECTED, GTLS_HS_HELLO_REQUEST, GTLS_OK},
@@ -430,7 +479,7 @@ TEST(StateTable12, EveryMessageTypeInEveryWaitingState) {
       GTLS_Result r = d.offer(type);
       const bool before_ccs = w.state == GTLS_STATE_WAIT_CERT12 ||
           w.state == GTLS_STATE_WAIT_SKE || w.state == GTLS_STATE_WAIT_SHD ||
-          w.state == GTLS_STATE_WAIT_CCS12;
+          w.state == GTLS_STATE_WAIT_NST12 || w.state == GTLS_STATE_WAIT_CCS12;
       if (type == w.type) {
         EXPECT_EQ(r, w.empty);
       } else if (type == GTLS_HS_HELLO_REQUEST && (before_ccs || w.state == GTLS_STATE_WAIT_FIN12)) {

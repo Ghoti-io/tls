@@ -435,14 +435,13 @@ GTLS_Result gtls_conn_set_session(GTLS_Conn * c, const GTLS_Session * session,
   /* A session is offered only under its own version: a 1.3 one as a PSK, a
    * 1.2 one as 1.2 resumption, and neither on a context without its version
    * (RFC 8446 appendix E.1 forbids a PSK across versions, and no hello could
-   * carry it). */
+   * carry it). A context without 1.2 enables no 1.2 suite, so the suite
+   * check below is what refuses a 1.2 session there. */
   if (session->version == 0x0304u) {
     if ((c->context->versions & GTLS_VERSION_TLS13) == 0) {
       return GTLS_ERR_INVALID;
     }
-  } else if (session->version != 0x0303u ||
-             (c->context->versions & GTLS_VERSION_TLS12) == 0 ||
-             1 /* the client offers a 1.2 session from the next step on */) {
+  } else if (session->version != 0x0303u) {
     return GTLS_ERR_INVALID;
   }
   /* A session is for the name it was issued for and the hash of its suite;

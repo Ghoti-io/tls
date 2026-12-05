@@ -707,6 +707,7 @@ struct Sim12Options {
   Bytes alpn;                       /* the protocol chosen; empty: not sent */
   bool ack_sni = false;
   bool echo_session_id = false;
+  Bytes session_id = Bytes(32, 0x5a);  /* the id of a full handshake */
   std::vector<Bytes> sh_extras;
   /* The ServerKeyExchange. */
   unsigned curve_type = 3;
@@ -728,6 +729,17 @@ struct Sim12Options {
   Bytes before_first_record;        /* whole records put ahead of the first flight */
   Bytes after_first_record;         /* whole records put after the first flight's first record */
   std::function<void(Bytes &)> mut_sh, mut_cert, mut_ske, mut_fin;
+  /* Resumption (RFC 5077, RFC 5246 section 7.3). */
+  bool ack_ticket = false;          /* an empty session_ticket in the ServerHello */
+  bool send_ticket = false;         /* a NewSessionTicket where it belongs: after the client's
+                                       Finished, or after the ServerHello when resuming */
+  Bytes ticket = Bytes(48, 0x7e);   /* the ticket it holds */
+  uint32_t ticket_hint = 7200;
+  std::function<void(Bytes &)> mut_nst;
+  bool ticket_after_shd = false;    /* the NewSessionTicket in the first flight, after ServerHelloDone */
+  bool ticket_after_ccs = false;    /* the NewSessionTicket after the ChangeCipherSpec, sealed */
+  Bytes resume_master;              /* when set, an abbreviated handshake under this master
+                                       secret that echoes the client's session id */
 };
 
 /** A plaintext or protected record, as the stream carries it. */
@@ -780,7 +792,10 @@ class Sim12Server {
   bool hold_finished = false; /* accept_flight returns the ChangeCipherSpec alone; the Finished is kept unsealed */
   Bytes finished_msg;         /* the server's Finished, as sent or held */
   Bytes flight1;              /* the first flight's records */
-  Bytes sh_msg, cert_msg, ske_msg, shd_msg;
+  Bytes sh_msg, cert_msg, ske_msg, shd_msg, nst_msg;
+  bool offered_ticket = false; /* the ClientHello carried session_ticket */
+  Bytes client_ticket;         /* ... holding this */
+  bool resuming = false;
   std::vector<Record12> client_plain;   /* what the client sent, opened */
 
   explicit Sim12Server(const Sim12Options & opts) : o(opts) {
@@ -854,6 +869,13 @@ class Sim12Server {
     ASSERT_EQ(gtls_msg_parse_client_hello(ch.data() + 4, ch.size() - 4, &lim, &h), GTLS_OK);
     client_random.assign(h.random, h.random + 32);
     client_session_id.assign(h.session_id, h.session_id + h.session_id_len);
+    {
+      GTLS_ClientHello12 h12;
+      ASSERT_EQ(gtls_msg_parse_ch_tls12(&h, &h12), GTLS_OK);
+      offered_ticket = h12.session_ticket != 0;
+      client_ticket.assign(h12.ticket, h12.ticket + h12.ticket_len);
+    }
+    resuming = !o.resume_master.empty();
     if (!gtls_tls12_suite_params(o.suite, &hash, nullptr, nullptr, nullptr)) {
       hash = GTLS_HASH_SHA256; /* a suite the client should refuse */
     }
@@ -892,13 +914,16 @@ class Sim12Server {
     if (o.ack_sni) {
       exts.push_back(SimServer::ext(GTLS_EXT_SERVER_NAME, Bytes()));
     }
+    if (o.ack_ticket) {
+      exts.push_back(SimServer::ext(GTLS_EXT_SESSION_TICKET, Bytes()));
+    }
     for (const Bytes & e : o.sh_extras) {
       exts.push_back(e);
     }
     Bytes body;
     SimServer::put16(body, o.legacy_version);
     body.insert(body.end(), server_random.begin(), server_random.end());
-    Bytes sid = o.echo_session_id ? client_session_id : Bytes(32, 0x5a);
+    Bytes sid = o.echo_session_id || resuming ? client_session_id : o.session_id;
     body.push_back(static_cast<unsigned char>(sid.size()));
     body.insert(body.end(), sid.begin(), sid.end());
     SimServer::put16(body, o.suite);
@@ -910,6 +935,11 @@ class Sim12Server {
     sh_msg = SimServer::wrap(GTLS_HS_SERVER_HELLO, body);
     if (o.mut_sh) o.mut_sh(sh_msg);
     absorb(sh_msg);
+    nst_msg = new_session_ticket();
+    if (resuming) {
+      abbreviated_flight();
+      return;
+    }
 
     std::vector<const unsigned char *> ders;
     std::vector<size_t> lens;
@@ -978,6 +1008,9 @@ class Sim12Server {
       msgs.push_back(SimServer::wrap(GTLS_HS_CERTIFICATE_REQUEST, Bytes{1, 64, 0, 2, 4, 3, 0, 0}));
     }
     msgs.push_back(shd_msg);
+    if (o.ticket_after_shd) {
+      msgs.push_back(nst_msg);
+    }
     if (o.flight_after_shd) {
       msgs.push_back(SimServer::wrap(GTLS_HS_HELLO_REQUEST, Bytes()));
     }
@@ -998,6 +1031,100 @@ class Sim12Server {
           o.after_first_record.end());
     }
     flight1.insert(flight1.begin(), o.before_first_record.begin(), o.before_first_record.end());
+  }
+
+  /** The NewSessionTicket this server sends (RFC 5077 section 3.3), built by hand. */
+  Bytes new_session_ticket() const {
+    Bytes b;
+    for (int i = 3; i >= 0; i--) b.push_back(static_cast<unsigned char>(o.ticket_hint >> (8 * i)));
+    SimServer::put16(b, o.ticket.size());
+    b.insert(b.end(), o.ticket.begin(), o.ticket.end());
+    Bytes m = SimServer::wrap(GTLS_HS_NEW_SESSION_TICKET, b);
+    if (o.mut_nst) o.mut_nst(m);
+    return m;
+  }
+
+  /** Keys from the master secret and the two randoms, both directions. */
+  void install_keys() {
+    GTLS_Tls12Keys keys;
+    EXPECT_EQ(gtls_tls12_traffic_keys(o.suite, master.data(), client_random.data(),
+                  server_random.data(), &keys), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&rd, o.suite, &keys, 1, 0), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&wr, o.suite, &keys, 0, 0), GTLS_OK);
+    gsec_wipe(&keys, sizeof keys);
+    keyed = true;
+  }
+
+  /** The server's Finished over the transcript so far, as the options make it; absorbed. */
+  Bytes server_finished() {
+    Bytes sf(12);
+    Bytes t = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), sf.data()),
+        GTLS_OK);
+    if (o.bad_finished) sf[3] ^= 1;
+    sf.resize(static_cast<size_t>(o.finished_len), 0x42);
+    Bytes fin_msg = SimServer::wrap(GTLS_HS_FINISHED, sf);
+    if (o.mut_fin) o.mut_fin(fin_msg);
+    finished_msg = fin_msg;
+    absorb(fin_msg);
+    return fin_msg;
+  }
+
+  /**
+   * Resuming (RFC 5246 section 7.3): ServerHello, a NewSessionTicket when
+   * asked, then the ChangeCipherSpec and the Finished, in flight1.
+   */
+  void abbreviated_flight() {
+    master = o.resume_master;
+    std::vector<Bytes> msgs = {sh_msg};
+    if (o.send_ticket) {
+      msgs.push_back(nst_msg);
+      absorb(nst_msg);
+    }
+    install_keys();
+    Bytes fin = server_finished();
+    flight1 = build_records(msgs);
+    flight1.insert(flight1.begin(), o.before_first_record.begin(), o.before_first_record.end());
+    Bytes ccs = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
+    flight1.insert(flight1.end(), ccs.begin(), ccs.end());
+    if (o.second_ccs) {
+      flight1.insert(flight1.end(), ccs.begin(), ccs.end());
+    }
+    if (o.ticket_after_ccs) {
+      Bytes sealed = seal(GTLS_CT_HANDSHAKE, nst_msg);
+      flight1.insert(flight1.end(), sealed.begin(), sealed.end());
+    }
+    if (hold_finished) {
+      return;
+    }
+    Bytes sealed = seal(GTLS_CT_HANDSHAKE, fin);
+    flight1.insert(flight1.end(), sealed.begin(), sealed.end());
+  }
+
+  /**
+   * Resuming: take the client's ChangeCipherSpec and Finished, which come
+   * after the server's, and check them.
+   */
+  void accept_finish(const Bytes & wire) {
+    std::vector<Record12> recs = split_records(wire);
+    EXPECT_EQ(recs.size(), 2u) << "ChangeCipherSpec, Finished";
+    if (recs.size() != 2u) return;
+    EXPECT_EQ(recs[0].type, GTLS_CT_CHANGE_CIPHER_SPEC);
+    EXPECT_EQ(recs[0].body, Bytes{1});
+    EXPECT_EQ(recs[1].type, GTLS_CT_HANDSHAKE);
+    Bytes header = plain_record(recs[1].type, recs[1].version, recs[1].body);
+    Bytes fin(GTLS_RECORD_CIPHERTEXT_MAX);
+    size_t fin_len = 0;
+    EXPECT_EQ(gtls_record12_open(&rd, header.data(), header.data() + 5, recs[1].body.size(),
+                  fin.data(), &fin_len), GTLS_OK);
+    fin.resize(fin_len);
+    Bytes want(12);
+    Bytes t = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t.data(), want.data()),
+        GTLS_OK);
+    client_finished_ok = fin == SimServer::wrap(GTLS_HS_FINISHED, want);
+    EXPECT_TRUE(client_finished_ok) << "the client's Finished";
+    absorb(fin);
   }
 
   /** The messages as records: one record, or one each; the first record says 1.2 always. */
@@ -1042,13 +1169,7 @@ class Sim12Server {
     master.assign(48, 0);
     EXPECT_EQ(gtls_tls12_master_secret(hash, pms.data(), pms.size(), session_hash.data(),
                   master.data()), GTLS_OK);
-    GTLS_Tls12Keys keys;
-    EXPECT_EQ(gtls_tls12_traffic_keys(o.suite, master.data(), client_random.data(),
-                  server_random.data(), &keys), GTLS_OK);
-    EXPECT_EQ(gtls_record12_keys_install(&rd, o.suite, &keys, 1, 0), GTLS_OK);
-    EXPECT_EQ(gtls_record12_keys_install(&wr, o.suite, &keys, 0, 0), GTLS_OK);
-    gsec_wipe(&keys, sizeof keys);
-    keyed = true;
+    install_keys();
     /* The client's Finished, opened and checked. */
     Bytes header = plain_record(recs[2].type, recs[2].version, recs[2].body);
     Bytes fin(GTLS_RECORD_CIPHERTEXT_MAX);
@@ -1064,19 +1185,23 @@ class Sim12Server {
     client_finished_ok = fin == want_msg;
     EXPECT_TRUE(client_finished_ok) << "the client's Finished";
     absorb(fin);
-    Bytes sf(12);
-    Bytes t2 = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t2.data(), sf.data()),
-        GTLS_OK);
-    if (o.bad_finished) sf[3] ^= 1;
-    sf.resize(static_cast<size_t>(o.finished_len), 0x42);
-    Bytes fin_msg = SimServer::wrap(GTLS_HS_FINISHED, sf);
-    if (o.mut_fin) o.mut_fin(fin_msg);
-    finished_msg = fin_msg;
-    Bytes out = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
+    /* RFC 5077 section 3.3: the NewSessionTicket goes ahead of the
+     * ChangeCipherSpec, and the Finished covers it. */
+    Bytes out;
+    if (o.send_ticket) {
+      absorb(nst_msg);
+      out = plain_record(GTLS_CT_HANDSHAKE, 0x0303, nst_msg);
+    }
+    Bytes fin_msg = server_finished();
+    Bytes ccs = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
+    out.insert(out.end(), ccs.begin(), ccs.end());
     if (o.second_ccs) {
       Bytes again = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
       out.insert(out.end(), again.begin(), again.end());
+    }
+    if (o.ticket_after_ccs) {
+      Bytes late = seal(GTLS_CT_HANDSHAKE, nst_msg);
+      out.insert(out.end(), late.begin(), late.end());
     }
     if (hold_finished) {
       return out;
@@ -1442,6 +1567,30 @@ struct Client12 {
     r = feed(back, chunk);
     if (r != GTLS_OK) return r;
     return gtls_conn_is_connected(conn) ? GTLS_OK : GTLS_ERR_INTERNAL;
+  }
+
+  /**
+   * An abbreviated handshake against @p s, which resumes: its flight, then
+   * the client's ChangeCipherSpec and Finished. The first result that was not
+   * OK, or OK with the client connected.
+   */
+  GTLS_Result resume(Sim12Server & s, size_t chunk = 0) {
+    GTLS_Result r = gtls_conn_start(conn);
+    if (r != GTLS_OK) return r;
+    s.accept_hello(take());
+    r = feed(s.flight1, chunk);
+    if (r != GTLS_OK) return r;
+    if (!gtls_conn_is_connected(conn)) return GTLS_ERR_INTERNAL;
+    s.accept_finish(take());
+    return GTLS_OK;
+  }
+
+  /** The one session the connection holds, copied; null when it holds none. */
+  GTLS_Session * session() {
+    if (gtls_conn_session_count(conn) != 1) return nullptr;
+    GTLS_Session * out = nullptr;
+    EXPECT_EQ(gtls_conn_session(conn, 0, &out), GTLS_OK);
+    return out;
   }
 };
 

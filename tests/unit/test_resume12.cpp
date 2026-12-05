@@ -1,0 +1,590 @@
+/**
+ * @file
+ *
+ * TLS 1.2 resumption from the client's side, against the scripted TLS 1.2
+ * server (sim.h): a session from a NewSessionTicket (RFC 5077) or from the
+ * server's session id, offered in the next hello and resumed in an
+ * abbreviated handshake (RFC 5246 section 7.3), or passed over in a full
+ * one; and every way a server that claims to resume, or sends a ticket, can
+ * be wrong.
+ *
+ * Copyright 2026 by Corey Pennycuff
+ */
+
+#include "loop.h"
+
+#include <functional>
+
+using namespace gtlstest;
+
+namespace {
+
+/** A session a first, full handshake gave, with the master secret the server holds for it. */
+struct Issued {
+  GTLS_Session * session = nullptr;
+  Bytes master;
+  Bytes server_sid;
+  ~Issued() { gtls_session_free(session); }
+};
+
+/**
+ * A full handshake of @p kind against a server that acknowledges
+ * session_ticket and sends a ticket (or, with @p ticket false, neither,
+ * leaving its session id as the session), after @p setup.
+ */
+void issue(Issued * out, const std::string & kind, bool ticket,
+    const std::function<void(Run12 &)> & setup = nullptr) {
+  Run12 t(kind);
+  t.o.ack_ticket = ticket;
+  t.o.send_ticket = ticket;
+  if (setup) setup(t);
+  ASSERT_EQ(t.go(), GTLS_OK) << gtls_result_string(t.c.result);
+  EXPECT_EQ(gtls_conn_resumed(t.c.conn), 0);
+  ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+  out->session = t.c.session();
+  ASSERT_NE(out->session, nullptr);
+  out->master = t.server->master;
+}
+
+/** Application data both ways on a connected pair, and close_notify from the client. */
+void exchange(Run12 & t) {
+  Sim12Server & s = *t.server;
+  Bytes msg = pattern(3000, 4);
+  size_t w = 0;
+  ASSERT_EQ(gtls_conn_write(t.c.conn, msg.data(), msg.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, msg.size());
+  std::vector<Record12> recs;
+  ASSERT_TRUE(s.open(t.c.take(), &recs));
+  Bytes got;
+  for (const Record12 & r : recs) {
+    EXPECT_EQ(r.type, GTLS_CT_APPLICATION_DATA);
+    got.insert(got.end(), r.body.begin(), r.body.end());
+  }
+  EXPECT_EQ(got, msg);
+  Bytes reply = pattern(2000, 6);
+  t.c.got.clear();
+  ASSERT_EQ(t.c.feed(s.seal(GTLS_CT_APPLICATION_DATA, reply)), GTLS_OK);
+  EXPECT_EQ(t.c.got, reply);
+}
+
+unsigned suite_of(const GTLS_Session * s) {
+  GTLS_SessionInfo info;
+  EXPECT_EQ(gtls_session_info(s, &info), GTLS_OK);
+  return info.suite;
+}
+
+const unsigned char kZero48[48] = {0};
+
+}  // namespace
+
+/* ------------------------------------------------------------ the sessions */
+
+TEST(Sessions12, ANewSessionTicketMakesASessionOfTheTicketWithTheConnectionsSecret) {
+  Run12 t("ed");
+  t.c.alpn = {"h2"};
+  t.o.alpn = Bytes{'h', '2'};
+  t.o.ack_ticket = true;
+  t.o.send_ticket = true;
+  t.o.ticket_hint = 5000;
+  ASSERT_EQ(t.go(), GTLS_OK) << gtls_result_string(t.c.result);
+  EXPECT_TRUE(t.server->offered_ticket);
+  EXPECT_TRUE(t.server->client_ticket.empty()) << "nothing to resume: the extension asks for one";
+  ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+  GTLS_Session * s = t.c.session();
+  ASSERT_NE(s, nullptr);
+  GTLS_SessionInfo info;
+  ASSERT_EQ(gtls_session_info(s, &info), GTLS_OK);
+  EXPECT_EQ(info.version, 0x0303u);
+  EXPECT_EQ(info.suite, 0xC02Bu);
+  EXPECT_EQ(info.lifetime, 5000u);
+  EXPECT_EQ(info.received, t.c.now);
+  EXPECT_EQ(Bytes(info.alpn, info.alpn + info.alpn_len), (Bytes{'h', '2'}));
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(info.host), info.host_len), t.c.host);
+  EXPECT_EQ(info.max_early_data, 0u);
+  EXPECT_EQ(Bytes(s->ticket, s->ticket + s->ticket_len), t.o.ticket);
+  EXPECT_EQ(s->sid_len, 0u) << "a ticket session holds no id";
+  EXPECT_EQ(Bytes(s->master12, s->master12 + 48), t.server->master);
+  EXPECT_EQ(s->ems, 1);
+  EXPECT_EQ(std::memcmp(t.c.conn->sec.master12, kZero48, 48), 0)
+      << "the connection's copy is wiped once the session has its own";
+  gtls_session_free(s);
+}
+
+TEST(Sessions12, WithoutATicketTheServersSessionIdIsTheSession) {
+  Run12 t("ed");
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+  GTLS_Session * s = t.c.session();
+  ASSERT_NE(s, nullptr);
+  EXPECT_EQ(s->ticket_len, 0u);
+  EXPECT_EQ(Bytes(s->sid, s->sid + s->sid_len), Bytes(32, 0x5a));
+  EXPECT_EQ(Bytes(s->master12, s->master12 + 48), t.server->master);
+  EXPECT_EQ(s->lifetime, GTLS_SESSION12_ID_LIFETIME);
+  gtls_session_free(s);
+}
+
+TEST(Sessions12, AServerThatGivesNeitherAnIdNorATicketGivesNoSession) {
+  Run12 t("ed");
+  t.o.session_id.clear();
+  ASSERT_EQ(t.go(), GTLS_OK) << gtls_result_string(t.c.result);
+  EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u);
+}
+
+TEST(Sessions12, AnEmptyTicketMakesNoTicketSessionAndTheIdStillServes) {
+  Run12 t("ed");
+  t.o.ack_ticket = true;
+  t.o.send_ticket = true;
+  t.o.ticket.clear();
+  ASSERT_EQ(t.go(), GTLS_OK) << gtls_result_string(t.c.result);
+  ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+  GTLS_Session * s = t.c.session();
+  ASSERT_NE(s, nullptr);
+  EXPECT_EQ(s->ticket_len, 0u);
+  EXPECT_EQ(s->sid_len, 32u);
+  gtls_session_free(s);
+}
+
+TEST(Sessions12, AHintOfZeroIsADayAndNoHintIsTakenPastSevenDays) {
+  const struct {
+    uint32_t hint;
+    uint32_t lifetime;
+  } cases[] = {{0, GTLS_SESSION12_ID_LIFETIME}, {1, 1}, {GTLS_TICKET_LIFETIME_MAX, GTLS_TICKET_LIFETIME_MAX},
+      {GTLS_TICKET_LIFETIME_MAX + 1, GTLS_TICKET_LIFETIME_MAX}, {0xffffffffu, GTLS_TICKET_LIFETIME_MAX}};
+  for (const auto & k : cases) {
+    Run12 t("ed");
+    t.o.ack_ticket = true;
+    t.o.send_ticket = true;
+    t.o.ticket_hint = k.hint;
+    ASSERT_EQ(t.go(), GTLS_OK) << k.hint;
+    GTLS_Session * s = t.c.session();
+    ASSERT_NE(s, nullptr);
+    EXPECT_EQ(s->lifetime, k.lifetime) << k.hint;
+    gtls_session_free(s);
+  }
+}
+
+TEST(Sessions12, ATicketAtTheLimitIsKeptAndOneByteOverIsALimit) {
+  for (size_t extra : {size_t{0}, size_t{1}}) {
+    Run12 t("ed");
+    t.c.limits.max_ticket_bytes = 100;
+    t.o.ack_ticket = true;
+    t.o.send_ticket = true;
+    t.o.ticket = Bytes(100 + extra, 0x61);
+    if (extra == 0) {
+      ASSERT_EQ(t.go(), GTLS_OK);
+      GTLS_Session * s = t.c.session();
+      ASSERT_NE(s, nullptr);
+      EXPECT_EQ(s->ticket_len, 100u);
+      gtls_session_free(s);
+    } else {
+      EXPECT_EQ(t.go(), GTLS_ERR_LIMIT);
+      EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_DECODE_ERROR);
+      EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u);
+    }
+  }
+}
+
+/* --------------------------------------------------------------- resuming */
+
+TEST(Resume12, ATicketResumesInAnAbbreviatedHandshakeForEverySuite) {
+  int runs = 0;
+  for (const std::string kind : {"ed", "rsa"}) {
+    for (unsigned suite : kind == "rsa" ? std::vector<unsigned>{0xC02F, 0xC030, 0xCCA8}
+                                        : std::vector<unsigned>{0xC02B, 0xC02C, 0xCCA9}) {
+      SCOPED_TRACE(kind + " " + std::to_string(suite));
+      Issued is;
+      issue(&is, kind, true, [&](Run12 & t) { t.o.suite = suite; });
+      ASSERT_NE(is.session, nullptr);
+      EXPECT_EQ(suite_of(is.session), suite);
+      Run12 t(kind);
+      t.o.suite = suite;
+      t.offer = is.session;
+      ASSERT_EQ(t.resume(is.master), GTLS_OK) << gtls_result_string(t.c.result);
+      EXPECT_EQ(gtls_conn_resumed(t.c.conn), 1);
+      EXPECT_EQ(gtls_conn_version(t.c.conn), 0x0303u);
+      EXPECT_EQ(gtls_conn_suite(t.c.conn), suite);
+      EXPECT_TRUE(t.server->client_finished_ok);
+      EXPECT_EQ(t.server->client_ticket, t.o.ticket) << "the ticket went back in session_ticket";
+      EXPECT_EQ(t.server->client_session_id.size(), 32u)
+          << "with a fresh session id, which the server echoed (RFC 5077 section 3.4)";
+      EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u)
+          << "no new ticket, and a resumption gives no id session";
+      EXPECT_EQ(std::memcmp(t.c.conn->sec.master12, kZero48, 48), 0);
+      exchange(t);
+      runs++;
+    }
+  }
+  EXPECT_EQ(runs, 6);
+}
+
+TEST(Resume12, EachOfferOfATicketHasAFreshSessionId) {
+  Issued is;
+  issue(&is, "ed", true);
+  Bytes first;
+  for (int i = 0; i < 2; i++) {
+    Run12 t("ed");
+    t.offer = is.session;
+    ASSERT_EQ(t.resume(is.master), GTLS_OK);
+    if (i == 0) {
+      first = t.server->client_session_id;
+    } else {
+      EXPECT_NE(t.server->client_session_id, first);
+    }
+  }
+}
+
+TEST(Resume12, ASessionIdResumesWithItsIdAndAnEmptySessionTicket) {
+  Issued is;
+  issue(&is, "ed", false);
+  ASSERT_NE(is.session, nullptr);
+  Run12 t("ed");
+  t.offer = is.session;
+  ASSERT_EQ(t.resume(is.master), GTLS_OK) << gtls_result_string(t.c.result);
+  EXPECT_EQ(t.server->client_session_id, Bytes(32, 0x5a));
+  EXPECT_TRUE(t.server->offered_ticket);
+  EXPECT_TRUE(t.server->client_ticket.empty());
+  EXPECT_EQ(gtls_conn_resumed(t.c.conn), 1);
+  EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u) << "the caller still holds the one it offered";
+  exchange(t);
+}
+
+TEST(Resume12, AResumingServerMayRenewWithANewTicket) {
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  t.o.ack_ticket = true;
+  t.o.send_ticket = true;
+  t.o.ticket = Bytes(60, 0x33);
+  t.o.ticket_hint = 900;
+  ASSERT_EQ(t.resume(is.master), GTLS_OK) << gtls_result_string(t.c.result);
+  ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+  GTLS_Session * s = t.c.session();
+  ASSERT_NE(s, nullptr);
+  EXPECT_EQ(Bytes(s->ticket, s->ticket + s->ticket_len), Bytes(60, 0x33));
+  EXPECT_EQ(s->lifetime, 900u);
+  EXPECT_EQ(Bytes(s->master12, s->master12 + 48), is.master) << "the session's own master secret";
+  gtls_session_free(s);
+}
+
+TEST(Resume12, AnEmptyRenewalLeavesNoNewSession) {
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  t.o.ack_ticket = true;
+  t.o.send_ticket = true;
+  t.o.ticket.clear();
+  ASSERT_EQ(t.resume(is.master), GTLS_OK) << gtls_result_string(t.c.result);
+  EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u);
+}
+
+TEST(Resume12, AServerThatPassesTheSessionOverGivesAFullHandshake) {
+  for (bool ticket : {true, false}) {
+    Issued is;
+    issue(&is, "ed", ticket);
+    Run12 t("ed");
+    t.offer = is.session;
+    t.o.ack_ticket = true;
+    t.o.send_ticket = true;
+    t.o.ticket = Bytes(20, 0x44);
+    t.o.session_id = Bytes(32, 0x6b);  /* a new id: the one offered is passed over */
+    ASSERT_EQ(t.go(), GTLS_OK) << gtls_result_string(t.c.result);
+    EXPECT_EQ(gtls_conn_resumed(t.c.conn), 0);
+    EXPECT_NE(t.server->master, is.master);
+    GTLS_Session * s = t.c.session();
+    ASSERT_NE(s, nullptr);
+    EXPECT_EQ(Bytes(s->ticket, s->ticket + s->ticket_len), Bytes(20, 0x44)) << "the new session";
+    gtls_session_free(s);
+  }
+}
+
+TEST(Resume12, TheClientsChangeCipherSpecWaitsForTheServersFinished) {
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  t.o.resume_master = is.master;
+  ASSERT_EQ(t.begin(), GTLS_OK);
+  t.server->hold_finished = true;
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  EXPECT_EQ(gtls_conn_state(t.c.conn), GTLS_STATE_WAIT_FIN12);
+  EXPECT_TRUE(t.c.take().empty()) << "nothing goes out before the server's Finished";
+  size_t w = 0;
+  EXPECT_EQ(gtls_conn_write(t.c.conn, "x", 1, &w), GTLS_ERR_INVALID) << "and no data";
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, t.server->finished_msg)), GTLS_OK);
+  EXPECT_TRUE(gtls_conn_is_connected(t.c.conn));
+  t.server->accept_finish(t.c.take());
+  EXPECT_TRUE(t.server->client_finished_ok);
+}
+
+TEST(Resume12, TheAbbreviatedFlightMayComeAByteAtATimeOrAMessageARecord) {
+  for (bool separate : {false, true}) {
+    for (size_t chunk : {size_t{1}, size_t{7}, size_t{0}}) {
+      Issued is;
+      issue(&is, "p256", true);
+      Run12 t("p256");
+      t.offer = is.session;
+      t.o.separate_records = separate;
+      t.o.ack_ticket = true;
+      t.o.send_ticket = true;
+      ASSERT_EQ(t.resume(is.master, chunk), GTLS_OK) << separate << " " << chunk;
+      EXPECT_EQ(gtls_conn_session_count(t.c.conn), 1u);
+    }
+  }
+}
+
+TEST(Resume12, ADualClientOffersATls12SessionWithoutAPreSharedKey) {
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.c.cfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  t.c.cfg.max_early_data = 4096;
+  t.offer = is.session;
+  ASSERT_EQ(t.begin(), GTLS_OK);
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  EXPECT_EQ(t.c.conn->early_status, GTLS_EARLY_NONE);
+  GTLS_ClientHello h;
+  Bytes hello(t.c.conn->hello.data, t.c.conn->hello.data + t.c.conn->hello.len);
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  ASSERT_EQ(gtls_msg_parse_client_hello(hello.data() + 4, hello.size() - 4, &lim, &h), GTLS_OK);
+  bool psk = false, modes = false, early = false, ticket = false;
+  for (size_t i = 0; i < h.ext_count; i++) {
+    psk |= h.exts[i].type == GTLS_EXT_PRE_SHARED_KEY;
+    modes |= h.exts[i].type == GTLS_EXT_PSK_KEY_EXCHANGE_MODES;
+    early |= h.exts[i].type == GTLS_EXT_EARLY_DATA;
+    ticket |= h.exts[i].type == GTLS_EXT_SESSION_TICKET;
+  }
+  EXPECT_FALSE(psk);
+  EXPECT_FALSE(modes);
+  EXPECT_FALSE(early);
+  EXPECT_TRUE(ticket);
+  t.server->accept_hello(t.c.take());
+  EXPECT_EQ(t.server->client_ticket, t.o.ticket);
+}
+
+TEST(Resume12, ATls12SessionIsOfferedOnlyWhereTls12AndItsSuiteAre) {
+  Issued is;
+  issue(&is, "ed", true);
+  {
+    Run12 t("ed");
+    t.c.cfg.versions = GTLS_VERSION_TLS13;
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_ERR_INVALID) << "a 1.3-only context";
+  }
+  {
+    static const GTLS_Tls12Suite only[] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384};
+    Run12 t("ed");
+    t.c.cfg.tls12_suites = only;
+    t.c.cfg.tls12_suite_count = 1;
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_ERR_INVALID) << "its suite no longer enabled";
+  }
+  {
+    Run12 t("ed");
+    t.c.now += GTLS_TICKET_LIFETIME_MAX;
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_ERR_INVALID) << "past its lifetime";
+  }
+  {
+    Run12 t("ed");
+    t.c.host = "other.example.test";
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_ERR_INVALID) << "another name";
+  }
+  {
+    Run12 t("ed");
+    t.c.cfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_OK) << "the control: a dual context";
+  }
+}
+
+/* --------------------------------------------- what an accepting server owes */
+
+namespace {
+
+struct Bad {
+  const char * name;
+  std::function<void(Run12 &)> setup;
+  GTLS_Result result;
+  unsigned alert;
+};
+
+std::ostream & operator<<(std::ostream & os, const Bad & b) { return os << b.name; }
+
+const Bad kBad[] = {
+    {"AnotherSuite", [](Run12 & t) { t.o.suite = 0xC02C; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"NoExtendedMasterSecret", [](Run12 & t) { t.o.ems = 0; },
+        GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE},
+    {"AnAlpnProtocolTheSessionHadNone", [](Run12 & t) {
+          t.c.alpn = {"h2"};
+          t.o.alpn = Bytes{'h', '2'};
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"ServerNameAcknowledged", [](Run12 & t) { t.o.ack_sni = true; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"SessionTicketAcknowledgedAndNoTicket", [](Run12 & t) { t.o.ack_ticket = true; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"ATicketNotAcknowledged", [](Run12 & t) { t.o.send_ticket = true; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"ATicketAfterTheChangeCipherSpec", [](Run12 & t) {
+          t.o.ack_ticket = true;
+          t.o.ticket_after_ccs = true;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"AMalformedTicket", [](Run12 & t) {
+          t.o.ack_ticket = true;
+          t.o.send_ticket = true;
+          t.o.mut_nst = [](Bytes & m) { m.pop_back(); m[3]--; };
+        }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
+    {"ATicketOverTheLimit", [](Run12 & t) {
+          t.c.limits.max_ticket_bytes = 64;
+          t.o.ack_ticket = true;
+          t.o.send_ticket = true;
+          t.o.ticket = Bytes(65, 1);
+        }, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR},
+    {"ACertificateInsteadOfTheChangeCipherSpec", [](Run12 & t) {
+          t.o.mut_sh = [](Bytes & m) {
+            Bytes cert = SimServer::wrap(GTLS_HS_CERTIFICATE, Bytes{0, 0, 0});
+            m.insert(m.end(), cert.begin(), cert.end());
+          };
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"AChangeCipherSpecAheadOfTheServerHello", [](Run12 & t) {
+          t.o.before_first_record = plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1});
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"TwoChangeCipherSpecs", [](Run12 & t) { t.o.second_ccs = true; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"FinishedFlipped", [](Run12 & t) { t.o.bad_finished = true; },
+        GTLS_ERR_FINISHED, GTLS_ALERT_DECRYPT_ERROR},
+    {"FinishedOverAnotherMasterSecret", [](Run12 & t) { t.o.resume_master[0] ^= 1; },
+        GTLS_ERR_MISMATCH, GTLS_ALERT_BAD_RECORD_MAC},
+};
+
+}  // namespace
+
+class AbbreviatedFailures : public ::testing::TestWithParam<Bad> {};
+
+TEST_P(AbbreviatedFailures, FailWithTheirOwnResultAndAlert) {
+  const Bad & k = GetParam();
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  t.o.resume_master = is.master;
+  k.setup(t);
+  GTLS_Result r = t.begin();
+  ASSERT_EQ(r, GTLS_OK);
+  r = t.c.resume(*t.server);
+  EXPECT_EQ(r, k.result) << gtls_result_string(r);
+  EXPECT_EQ(gtls_conn_failure(t.c.conn), k.result);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), k.alert);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(t.c.conn));
+  EXPECT_EQ(gtls_conn_session_count(t.c.conn), 0u);
+  /* The alert went out in the clear: the client's ChangeCipherSpec never did. */
+  std::vector<Record12> recs = split_records(t.c.take());
+  ASSERT_EQ(recs.size(), 1u);
+  EXPECT_EQ(recs[0].type, GTLS_CT_ALERT);
+  EXPECT_EQ(recs[0].body, (Bytes{2, static_cast<unsigned char>(k.alert)}));
+}
+
+INSTANTIATE_TEST_SUITE_P(Matrix, AbbreviatedFailures, ::testing::ValuesIn(kBad),
+    [](const ::testing::TestParamInfo<Bad> & i) { return std::string(i.param.name); });
+
+TEST(AbbreviatedFailures, AnAlpnProtocolOtherThanTheSessionsIsRefused) {
+  Issued is;
+  issue(&is, "ed", true, [](Run12 & t) {
+    t.c.alpn = {"h2", "h3", "http/1.1"};
+    t.o.alpn = Bytes{'h', '2'};
+  });
+  /* Another protocol of the same length, one of another length, and none. */
+  for (const Bytes & other : {Bytes{'h', '3'}, Bytes{'h', 't', 't', 'p', '/', '1', '.', '1'}, Bytes()}) {
+    Run12 t("ed");
+    t.c.alpn = {"h2", "h3", "http/1.1"};
+    t.o.alpn = other;
+    t.offer = is.session;
+    EXPECT_EQ(t.resume(is.master), GTLS_ERR_PROTOCOL) << other.size();
+    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_ILLEGAL_PARAMETER) << other.size();
+  }
+  Run12 t("ed");  /* the control: the same protocol */
+  t.c.alpn = {"h2", "h3", "http/1.1"};
+  t.o.alpn = Bytes{'h', '2'};
+  t.offer = is.session;
+  EXPECT_EQ(t.resume(is.master), GTLS_OK);
+}
+
+TEST(AbbreviatedFailures, OurOwnIdBackWithNoSessionOnOfferIsStillRefused) {
+  Run12 t("ed");
+  t.c.cfg.middlebox_compat = 1;
+  t.o.resume_master = Bytes(48, 9);
+  ASSERT_EQ(t.begin(), GTLS_OK);
+  EXPECT_EQ(t.c.resume(*t.server), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_ILLEGAL_PARAMETER);
+}
+
+/* ------------------------------------- tickets in a full handshake, misplaced */
+
+TEST(FullHandshakeTickets, ATicketInTheFirstFlightIsUnexpected) {
+  Run12 t("ed");
+  t.o.ack_ticket = true;
+  t.o.ticket_after_shd = true;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(FullHandshakeTickets, AnAcknowledgementWithoutATicketIsUnexpectedAtTheChangeCipherSpec) {
+  Run12 t("ed");
+  t.o.ack_ticket = true;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(FullHandshakeTickets, ATicketWithoutAnAcknowledgementIsUnexpected) {
+  Run12 t("ed");
+  t.o.send_ticket = true;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(FullHandshakeTickets, ATicketAfterTheChangeCipherSpecIsUnexpected) {
+  Run12 t("ed");
+  t.o.ack_ticket = true;
+  t.o.ticket_after_ccs = true;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(FullHandshakeTickets, TheFinishedCoversTheTicket) {
+  /* The server's Finished is over the transcript with the NewSessionTicket
+   * in it: one the client left out would not verify. */
+  Run12 t("ed");
+  t.o.ack_ticket = true;
+  t.o.send_ticket = true;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  Run12 u("ed");
+  u.o.ack_ticket = true;
+  u.o.send_ticket = true;
+  u.o.mut_nst = [](Bytes & m) { m[4] ^= 1; };  /* a hint the server's transcript does not have */
+  ASSERT_EQ(u.begin(), GTLS_OK);
+  ASSERT_EQ(gtls_conn_start(u.c.conn), GTLS_OK);
+  u.server->accept_hello(u.c.take());
+  ASSERT_EQ(u.c.feed(u.server->flight1), GTLS_OK);
+  Bytes back = u.server->accept_flight(u.c.take());
+  std::vector<Record12> recs = split_records(back);
+  ASSERT_GE(recs.size(), 1u);
+  recs[0].body[4] ^= 1;  /* the client reads one hint, the server hashed another */
+  Bytes wire;
+  for (const Record12 & r : recs) {
+    Bytes one = plain_record(r.type, r.version, r.body);
+    wire.insert(wire.end(), one.begin(), one.end());
+  }
+  EXPECT_EQ(u.c.feed(wire), GTLS_ERR_FINISHED);
+  EXPECT_EQ(gtls_conn_alert(u.c.conn), GTLS_ALERT_DECRYPT_ERROR);
+}
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
