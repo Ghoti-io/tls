@@ -1378,8 +1378,9 @@ inline Bytes read_all12(GTLS_Conn * conn) {
  * a record of theirs, but never reads anything else).
  * Input: the options byte (bits 3-4 both set), then a byte saying where
  * (bits 1-2 the flight, bit 0 after it rather than before), then the bytes.
- * Options: bit 0 a server with two suites (one ChaCha20) and no ticket, bit 1
- * one that wants only P-256, bit 2 small limits, bit 5 the bytes go to the
+ * Options: bit 0 a server with two suites (one ChaCha20) and a ticket cap no
+ * ticket fits (its NewSessionTicket carries an empty ticket), bit 1 one that
+ * wants only P-256, bit 2 small limits, bit 5 the bytes go to the
  * server (else the client), bit 6 every stream fed a byte at a time, bit 7
  * each end acts (write, refused key update, close) at the end.
  */
