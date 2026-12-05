@@ -315,6 +315,98 @@ TEST(Failures12, ASessionTicketAcknowledgementToAHelloWithoutTheExtensionIsUnsup
   }
 }
 
+/* A hello brought whole (the raw-start seam: a hello someone else built)
+ * whose supported_groups, signature_algorithms or ALPN body does not parse,
+ * or that leaves supported_groups out: the client reads what it offered from
+ * the hello it sent, so a choice drawn from a list it cannot read is a choice
+ * it did not offer, and the server's answer is refused. This client never
+ * builds such a hello; a hello from elsewhere is read the same way. */
+namespace {
+
+Bytes raw_hello12(Run12 & t) {
+  const GTLS_Context * ctx = t.c.conn->context;
+  GTLS_HelloParams p;
+  std::memset(&p, 0, sizeof p);
+  for (int i = 0; i < 32; i++) p.random[i] = static_cast<unsigned char>(i + 1);
+  p.versions = ctx->versions;
+  p.tls12_suites = ctx->tls12_suites;
+  p.tls12_suite_count = ctx->tls12_suite_count;
+  p.host = t.c.host.data();
+  p.host_len = t.c.host.size();
+  static const unsigned char kAlpn[] = {2, 'h', '2'};
+  p.alpn = kAlpn;
+  p.alpn_len = sizeof kAlpn;
+  p.groups = ctx->groups;
+  p.group_count = ctx->group_count;
+  p.sig_algs = ctx->sig_algs;
+  p.sig_alg_count = ctx->sig_alg_count;
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1 << 16);
+  EXPECT_EQ(gtls_msg_build_client_hello(&p, &b), GTLS_OK);
+  Bytes hello(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  return hello;
+}
+
+/** Where extension @p type's body starts in @p hello (a handshake message). */
+size_t ext_body_at(const Bytes & hello, unsigned type) {
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  GTLS_ClientHello h;
+  EXPECT_EQ(gtls_msg_parse_client_hello(hello.data() + 4, hello.size() - 4, &lim, &h), GTLS_OK);
+  const GTLS_Ext * e = gtls_msg_find_ext(h.exts, h.ext_count, type);
+  EXPECT_NE(e, nullptr);
+  return e == nullptr ? 0 : static_cast<size_t>(e->data - hello.data());
+}
+
+}  // namespace
+
+TEST(Failures12, ARawHelloWhoseListsDoNotParseOffersNothingFromThem) {
+  struct Case {
+    const char * name;
+    unsigned type;
+    bool rename;  /* the extension's type changed: left out */
+    bool alpn;    /* the server chooses a protocol */
+  };
+  const Case cases[] = {
+    {"the control", 0, false, true},
+    {"supported_groups whose list overruns its body", GTLS_EXT_SUPPORTED_GROUPS, false, false},
+    {"no supported_groups", GTLS_EXT_SUPPORTED_GROUPS, true, false},
+    {"signature_algorithms whose list overruns its body", GTLS_EXT_SIGNATURE_ALGORITHMS, false, false},
+    {"ALPN whose list overruns its body", GTLS_EXT_ALPN, false, true},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.name);
+    Run12 t("p256");
+    t.c.alpn = {"h2"};
+    if (k.alpn) t.o.alpn = Bytes{'h', '2'};
+    ASSERT_EQ(t.c.build(), GTLS_OK);
+    Bytes hello = raw_hello12(t);
+    if (k.type != 0) {
+      size_t at = ext_body_at(hello, k.type);
+      ASSERT_NE(at, 0u);
+      if (k.rename) {
+        hello[at - 4] = 0xfa;  /* a GREASE type, which nothing reads */
+        hello[at - 3] = 0xfa;
+      } else {
+        hello[at + 1] = static_cast<unsigned char>(hello[at + 1] + 1u);  /* the list one byte longer */
+      }
+    }
+    const unsigned char key[32] = {7};
+    ASSERT_EQ(gtls_conn_start_raw(t.c.conn, hello.data(), hello.size(), key), GTLS_OK)
+        << "the seam parses the hello, not each extension's body";
+    t.server.reset(new Sim12Server(t.o));
+    t.server->accept_hello(t.c.take());
+    GTLS_Result r = t.c.feed(t.server->flight1);
+    if (k.type == 0) {
+      EXPECT_EQ(r, GTLS_OK) << "the same hello, whole, is answered";
+    } else {
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL) << result_name(r);
+      EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_ILLEGAL_PARAMETER);
+    }
+  }
+}
+
 TEST(Failures12, TheTls12SentinelIsNoDowngradeForATls12OnlyClient) {
   Run12 t("ed");
   t.o.sentinel = 2;
