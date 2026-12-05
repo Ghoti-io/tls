@@ -725,7 +725,7 @@ struct Sim12Options {
   bool second_ccs = false;
   bool bad_finished = false;
   int finished_len = 12;
-  bool flight_after_shd = false;    /* a HelloRequest in the ServerHelloDone's record */
+  bool flight_after_shd = false;    /* a HelloRequest in the record that ends the plaintext flight: the ServerHelloDone's, or resuming the ServerHello's (and NewSessionTicket's) */
   Bytes before_first_record;        /* whole records put ahead of the first flight */
   Bytes after_first_record;         /* whole records put after the first flight's first record */
   std::function<void(Bytes &)> mut_sh, mut_cert, mut_ske, mut_fin;
@@ -1080,6 +1080,9 @@ class Sim12Server {
     if (o.send_ticket) {
       msgs.push_back(nst_msg);
       absorb(nst_msg);
+    }
+    if (o.flight_after_shd) {
+      msgs.push_back(SimServer::wrap(GTLS_HS_HELLO_REQUEST, Bytes()));
     }
     install_keys();
     Bytes fin = server_finished();

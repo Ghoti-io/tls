@@ -457,6 +457,15 @@ const Bad kBad[] = {
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
     {"TwoChangeCipherSpecs", [](Run12 & t) { t.o.second_ccs = true; },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    /* What follows the plaintext of an abbreviated flight comes after the ChangeCipherSpec, so a
+     * record that holds more is refused, even a HelloRequest, which a client otherwise answers. */
+    {"MoreAfterTheServerHelloInItsRecord", [](Run12 & t) { t.o.flight_after_shd = true; },
+        GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
+    {"MoreAfterTheTicketInItsRecord", [](Run12 & t) {
+          t.o.ack_ticket = true;
+          t.o.send_ticket = true;
+          t.o.flight_after_shd = true;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
     {"FinishedFlipped", [](Run12 & t) { t.o.bad_finished = true; },
         GTLS_ERR_FINISHED, GTLS_ALERT_DECRYPT_ERROR},
     {"FinishedOverAnotherMasterSecret", [](Run12 & t) { t.o.resume_master[0] ^= 1; },
