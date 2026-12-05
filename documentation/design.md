@@ -152,6 +152,21 @@ state of both versions in both roles, and `test_state` (1.3),
 `StateTable12`, `Server12State`, `Resume12` and `ServerResume12` (1.2) offer
 every message type in every state.
 
+One TLS 1.2 path is in no fuzzer's reach past its first step: a server that
+signs its ServerKeyExchange with RSA-PSS. The fuzzers are deterministic, so
+that a seed replays to where it was recorded, and their random hook
+(`gtls_conn_set_hooks`) supplies the randoms and the key shares but not a
+PSS salt, which `certificate` draws from the kernel inside the signature; it
+has no signing call that takes one. A conversation with such a server
+therefore cannot be recorded and replayed: the client's Finished covers the
+signature, which comes out different every run. So the RSA seeds of the
+two-endpoint fuzzers have the client offer PKCS#1 v1.5 alone, and the server
+recordings are PKCS#1 v1.5 ones. A mutated hello that asks for PSS reaches
+the server's signing, but nothing the client says after it can match. The
+client's side is seeded: its handling of a PSS ServerKeyExchange comes from a
+recording against a scripted server that signs with PSS, held by where it
+ends rather than byte for byte.
+
 ## Epochs
 
 `feed` and `pending_output` are tagged with the epoch the bytes belong to.
