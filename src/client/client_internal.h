@@ -351,7 +351,7 @@ struct GTLS_Conn {
   unsigned char sid12[32];          /* the session id the server gave, which a session-ID session resumes with */
   size_t sid12_len;
   GTLS_Session * pending12;         /* client: the session a NewSessionTicket made, kept once the server's Finished verifies */
-  int ticket12_acked;               /* client: the ServerHello acknowledged session_ticket, so NewSessionTicket comes next */
+  int ticket12_acked;               /* the ServerHello acknowledged session_ticket: a client waits for NewSessionTicket, a server sends one */
   unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
   size_t kx12_pub_len;
   unsigned renegotiations;          /* HelloRequests received, during the handshake and after it */

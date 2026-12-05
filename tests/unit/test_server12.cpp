@@ -929,11 +929,12 @@ TEST(Server12Loopback, TheAccessorsReportTheTls12Choice) {
   exchange_and_close(p, 1000, 0);
 }
 
-TEST(Server12Loopback, TicketKeysSendNoTicketOnTls12) {
+TEST(Server12Loopback, TicketKeysWithATicketCountOfZeroSendNoTicketOnTls12) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   Pair p(*cred);
   p.ccfg.versions = GTLS_VERSION_TLS12;
   p.scfg.versions = kBoth;
+  p.scfg.ticket_count = 0;
   GTLS_TicketKey key;
   std::memset(&key, 0, sizeof key);
   std::memset(key.name, 0x11, sizeof key.name);
@@ -953,6 +954,7 @@ TEST(Server12Loopback, TicketKeysSendNoTicketOnTls12) {
   EXPECT_EQ(recs[1].body.size(), 8u + 16u + 16u) << "explicit nonce or none, the Finished, the tag";
   p.run();
   EXPECT_TRUE(p.connected());
+  EXPECT_EQ(gtls_conn_session_count(p.c.conn), 0u);
 }
 
 /* ------------------------------------------------------- the client's flight */

@@ -295,6 +295,7 @@ struct StreamSrv {
   std::vector<std::vector<size_t>> chain_lens;
   std::vector<GTLS_Identity> ids;
   GTLS_Limits limits;
+  std::vector<GTLS_TicketKey> keys;   /* the ticket keyring */
   GTLS_Context * ctx = nullptr;
   GTLS_Conn * conn = nullptr;
   int64_t now = kNow;
@@ -342,6 +343,10 @@ struct StreamSrv {
     }
     cfg.identities = ids.data();
     cfg.identity_count = ids.size();
+    if (!keys.empty()) {
+      cfg.ticket_keys = keys.data();
+      cfg.ticket_key_count = keys.size();
+    }
     GTLS_Result r = gtls_context_new(nullptr, &cfg, &ctx);
     if (r != GTLS_OK) return r;
     r = gtls_conn_new_server(ctx, &conn);

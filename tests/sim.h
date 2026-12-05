@@ -1421,6 +1421,62 @@ class Sim12Client {
     return out;
   }
 
+  /**
+   * Resuming under @p session_master: read the server's abbreviated flight
+   * (a plaintext ServerHello, its ChangeCipherSpec, its sealed Finished),
+   * check its Finished, and answer with this client's ChangeCipherSpec and
+   * Finished, by the options. resumed_ok says whether the flight was that.
+   */
+  bool resumed_ok = false;
+  Bytes resume(const Bytes & wire, const Bytes & session_master) {
+    std::vector<Record12> recs = split_records(wire);
+    resumed_ok = recs.size() == 3u && recs[0].type == GTLS_CT_HANDSHAKE &&
+        recs[1].type == GTLS_CT_CHANGE_CIPHER_SPEC && recs[1].body == Bytes{1} &&
+        recs[2].type == GTLS_CT_HANDSHAKE && !recs[0].body.empty() &&
+        recs[0].body[0] == GTLS_HS_SERVER_HELLO;
+    EXPECT_TRUE(resumed_ok) << "ServerHello, ChangeCipherSpec, Finished";
+    if (!resumed_ok) return Bytes();
+    sh_msg = recs[0].body;
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_ServerHello sh;
+    EXPECT_EQ(gtls_msg_parse_server_hello(sh_msg.data() + 4, sh_msg.size() - 4, &lim, &sh), GTLS_OK);
+    server_random.assign(sh.random, sh.random + 32);
+    suite = sh.suite;
+    EXPECT_TRUE(gtls_tls12_suite_params(suite, &hash, nullptr, nullptr, nullptr));
+    EXPECT_EQ(gtls_transcript_select(&tr, hash), GTLS_OK);
+    absorb(hello_msg);
+    absorb(sh_msg);
+    master = session_master;
+    GTLS_Tls12Keys keys;
+    EXPECT_EQ(gtls_tls12_traffic_keys(suite, master.data(), client_random.data(),
+                  server_random.data(), &keys), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&wr, suite, &keys, 1, 0), GTLS_OK);
+    EXPECT_EQ(gtls_record12_keys_install(&rd, suite, &keys, 0, 0), GTLS_OK);
+    gsec_wipe(&keys, sizeof keys);
+    std::vector<Record12> pt;
+    EXPECT_TRUE(open(plain_record(recs[2].type, recs[2].version, recs[2].body), &pt));
+    Bytes want(12);
+    Bytes t = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
+    server_finished_ok = pt.size() == 1u && pt[0].body == SimServer::wrap(GTLS_HS_FINISHED, want);
+    EXPECT_TRUE(server_finished_ok) << "the server's Finished";
+    if (!pt.empty()) absorb(pt[0].body);
+    Bytes out;
+    for (int i = 0; i < o.ccs_count; i++) {
+      append_rec(out, plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1}));
+    }
+    Bytes vd(12);
+    Bytes t2 = th();
+    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t2.data(), vd.data()), GTLS_OK);
+    if (o.flip_finished) vd[5] ^= 1;
+    vd.resize(static_cast<size_t>(o.finished_len), 0x42);
+    Bytes fin = SimServer::wrap(GTLS_HS_FINISHED, vd);
+    absorb(fin);
+    append_rec(out, seal(GTLS_CT_HANDSHAKE, fin));
+    return out;
+  }
+
   /** Check the server's ChangeCipherSpec and Finished; true when both are right. */
   bool finish(const Bytes & wire) {
     std::vector<Record12> recs = split_records(wire);
