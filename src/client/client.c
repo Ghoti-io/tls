@@ -340,8 +340,9 @@ static int offered_ext(const GTLS_Conn * c, unsigned type) {
 /**
  * Did the client send every extension a TLS 1.3 ServerHello or
  * HelloRetryRequest carries that the version does not take there: the 1.2
- * ones, a pre_shared_key in a HelloRetryRequest, a cookie in a ServerHello.
- * (A pre_shared_key in a ServerHello is the PSK check's to judge.)
+ * ones, a pre_shared_key in a HelloRetryRequest, a cookie in a ServerHello,
+ * and every one the parser does not name. (A pre_shared_key in a
+ * ServerHello is the PSK check's to judge.)
  */
 static int sh13_exts_offered(const GTLS_Conn * c, const GTLS_ServerHello * sh) {
   static const struct {
@@ -369,6 +370,14 @@ static int sh13_exts_offered(const GTLS_Conn * c, const GTLS_ServerHello * sh) {
   if (!sh->is_hrr && (sh->flags & GTLS_SH_FLAG_COOKIE) != 0 &&
       !offered_ext(c, GTLS_EXT_COOKIE)) {
     return 0;
+  }
+  /* The ones the parser does not name: supported_groups, signature_algorithms,
+   * psk_key_exchange_modes, early_data and the rest a client may send, or
+   * one nobody knows. */
+  for (i = 0; i < sh->unknown_count; i++) {
+    if (!offered_ext(c, sh->unknown_exts[i])) {
+      return 0;
+    }
   }
   return 1;
 }
@@ -1156,10 +1165,10 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
    * unsupported_extension, and one it sent that is not specified for this
    * message is illegal_parameter. A pre_shared_key nobody offered in a
    * ServerHello is judged below, by section 4.2.11. */
-  if ((sh.flags & GTLS_SH_FLAG_UNKNOWN) != 0 || !sh13_exts_offered(c, &sh)) {
+  if (!sh13_exts_offered(c, &sh)) {
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
-  if ((sh.flags & GTLS_SH_FLAGS_TLS12) != 0 ||
+  if ((sh.flags & (GTLS_SH_FLAG_UNKNOWN | GTLS_SH_FLAGS_TLS12)) != 0 ||
       (sh.is_hrr && (sh.flags & GTLS_SH_FLAG_PSK) != 0) ||
       (!sh.is_hrr && (sh.flags & GTLS_SH_FLAG_COOKIE) != 0)) {
     return gtls_conn_illegal(c);

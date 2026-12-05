@@ -521,12 +521,16 @@ TEST(ServerHello, ADowngradeSentinelIsRecognisedAtTheEndOfTheRandom) {
 TEST(ServerHello, FlagsPskAndUnknownExtensionsInsteadOfIgnoringThem) {
   GTLS_Limits l = limits();
   Bytes body = server_hello_body({versions13(), ext(GTLS_EXT_PRE_SHARED_KEY, Bytes{0, 0}),
-      ext(0x1234, Bytes{1})});
+      ext(0x1234, Bytes{1}), ext(GTLS_EXT_SUPPORTED_GROUPS, Bytes{0, 2, 0, 0x1d})});
   GTLS_ServerHello s;
   ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &s), GTLS_OK);
   EXPECT_NE(s.flags & GTLS_SH_FLAG_PSK, 0u);
   EXPECT_NE(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
-  EXPECT_EQ(s.unknown_ext, 0x1234u);
+  /* Every one the parser does not name, in order: the client asks of each
+   * whether it was offered. */
+  ASSERT_EQ(s.unknown_count, 2u);
+  EXPECT_EQ(s.unknown_exts[0], 0x1234u);
+  EXPECT_EQ(s.unknown_exts[1], unsigned{GTLS_EXT_SUPPORTED_GROUPS});
   /* A 1.2-only extension is flagged, not unknown: under 1.3 the client
    * refuses the flag as it refuses an unknown extension. */
   body = server_hello_body({versions13(), ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes())});
@@ -534,7 +538,7 @@ TEST(ServerHello, FlagsPskAndUnknownExtensionsInsteadOfIgnoringThem) {
   EXPECT_NE(s.flags & GTLS_SH_FLAG_EMS, 0u);
   EXPECT_NE(s.flags & GTLS_SH_FLAGS_TLS12, 0u);
   EXPECT_EQ(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
-  EXPECT_EQ(s.unknown_ext, 0u);
+  EXPECT_EQ(s.unknown_count, 0u);
 }
 
 TEST(ServerHello, NoExtensionBlockIsAnOlderServerNotAParseError) {

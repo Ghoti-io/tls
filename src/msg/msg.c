@@ -838,9 +838,7 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
         s.flags |= GTLS_SH_FLAG_SESSION_TICKET;
         break;
       default:
-        if ((s.flags & GTLS_SH_FLAG_UNKNOWN) == 0) {
-          s.unknown_ext = exts[i].type;
-        }
+        s.unknown_exts[s.unknown_count++] = exts[i].type; /* count <= GTLS_EXT_MAX */
         s.flags |= GTLS_SH_FLAG_UNKNOWN;
         result = GTLS_OK;
         break;

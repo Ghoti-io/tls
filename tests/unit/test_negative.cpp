@@ -524,6 +524,19 @@ static std::vector<Case> hello_cases() {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
             put_ext(GTLS_EXT_SERVER_NAME, {})});
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  // Offered, and not named by the parser: still not for a ServerHello.
+  c.push_back({"OfferedSupportedGroupsInAServerHello", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_SUPPORTED_GROUPS, Bytes{0, 2, 0, 0x1d})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  c.push_back({"OfferedSignatureAlgorithmsInAServerHello", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_SIGNATURE_ALGORITHMS, Bytes{0, 2, 8, 7})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  c.push_back({"OfferedPskModesInAServerHello", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_PSK_KEY_EXCHANGE_MODES, Bytes{1, 1})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   c.push_back({"AnUnofferedTls12ExtensionInATls13ServerHello", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
             put_ext(GTLS_EXT_EXTENDED_MASTER_SECRET, {})});
@@ -628,6 +641,12 @@ static std::vector<Case> retry_cases() {
           m = hand_hello({}, 0x1301, {key_share_ext(0x17, bad), versions13()});
         };
       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  // RFC 8446 section 4.2: an offered extension (supported_groups) that is
+  // not specified for a HelloRetryRequest is illegal_parameter.
+  c.push_back({"AnHrrWithOfferedSupportedGroups", hrr_with([sid]() {
+        return hand_hello(sid, 0x1301, {group_only_ext(0x17), versions13(),
+            put_ext(GTLS_EXT_SUPPORTED_GROUPS, Bytes{0, 2, 0, 0x17})}, hrr_random());
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   return c;
 }
 
