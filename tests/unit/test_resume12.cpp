@@ -421,10 +421,6 @@ const Bad kBad[] = {
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"NoExtendedMasterSecret", [](Run12 & t) { t.o.ems = 0; },
         GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE},
-    {"AnAlpnProtocolTheSessionHadNone", [](Run12 & t) {
-          t.c.alpn = {"h2"};
-          t.o.alpn = Bytes{'h', '2'};
-        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"ServerNameAcknowledged", [](Run12 & t) { t.o.ack_sni = true; },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"SessionTicketAcknowledgedAndNoTicket", [](Run12 & t) { t.o.ack_ticket = true; },
@@ -502,26 +498,53 @@ TEST_P(AbbreviatedFailures, FailWithTheirOwnResultAndAlert) {
 INSTANTIATE_TEST_SUITE_P(Matrix, AbbreviatedFailures, ::testing::ValuesIn(kBad),
     [](const ::testing::TestParamInfo<Bad> & i) { return std::string(i.param.name); });
 
-TEST(AbbreviatedFailures, AnAlpnProtocolOtherThanTheSessionsIsRefused) {
-  Issued is;
-  issue(&is, "ed", true, [](Run12 & t) {
-    t.c.alpn = {"h2", "h3", "http/1.1"};
-    t.o.alpn = Bytes{'h', '2'};
-  });
-  /* Another protocol of the same length, one of another length, and none. */
-  for (const Bytes & other : {Bytes{'h', '3'}, Bytes{'h', 't', 't', 'p', '/', '1', '.', '1'}, Bytes()}) {
+TEST(Resume12, AnAlpnProtocolOtherThanTheSessionsResumesAndIsTheOneReported) {
+  /* RFC 7301 section 3.1: on resumption the previous protocol is irrelevant. A resumption whose
+   * ServerHello selects another protocol the client offered, or none, completes and reports it,
+   * and a ticket in that handshake keeps it. */
+  struct Case {
+    std::vector<std::string> session, offered;
+    Bytes selected;
+  };
+  const Bytes h2{'h', '2'}, h3{'h', '3'}, http1{'h', 't', 't', 'p', '/', '1', '.', '1'};
+  const Case cases[] = {
+      {{"h2"}, {"h2", "h3", "http/1.1"}, h3},      /* another, of the same length */
+      {{"h2"}, {"h2", "h3", "http/1.1"}, http1},   /* another, of another length */
+      {{"h2"}, {"h2", "h3", "http/1.1"}, Bytes()}, /* none */
+      {{"h2"}, {"http/1.1"}, http1},               /* the session's no longer offered */
+      {{"h2"}, {"http/1.1"}, Bytes()},
+      {{}, {"h2"}, h2},                            /* a session that had none */
+      {{"h2"}, {"h2"}, h2},                        /* the control: the same */
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(std::string(k.selected.begin(), k.selected.end()) + " of " + std::to_string(k.offered.size()));
+    Issued is;
+    issue(&is, "ed", true, [&](Run12 & t) {
+      t.c.alpn.clear();
+      for (const std::string & a : k.session) t.c.alpn.push_back(a.c_str());
+      t.o.alpn = k.session.empty() ? Bytes() : h2;
+    });
+    ASSERT_NE(is.session, nullptr);
     Run12 t("ed");
-    t.c.alpn = {"h2", "h3", "http/1.1"};
-    t.o.alpn = other;
+    for (const std::string & a : k.offered) t.c.alpn.push_back(a.c_str());
+    t.o.alpn = k.selected;
+    t.o.ack_ticket = true;
+    t.o.send_ticket = true;
     t.offer = is.session;
-    EXPECT_EQ(t.resume(is.master), GTLS_ERR_PROTOCOL) << other.size();
-    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_ILLEGAL_PARAMETER) << other.size();
+    ASSERT_EQ(t.resume(is.master), GTLS_OK);
+    EXPECT_EQ(gtls_conn_resumed(t.c.conn), 1);
+    const unsigned char * alpn = nullptr;
+    size_t alpn_len = 9;
+    ASSERT_EQ(gtls_conn_alpn(t.c.conn, &alpn, &alpn_len), GTLS_OK);
+    EXPECT_EQ(Bytes(alpn, alpn + alpn_len), k.selected);
+    ASSERT_EQ(gtls_conn_session_count(t.c.conn), 1u) << "the ticket in the abbreviated handshake";
+    GTLS_Session * s = nullptr;
+    ASSERT_EQ(gtls_conn_session(t.c.conn, 0, &s), GTLS_OK);
+    GTLS_SessionInfo info;
+    ASSERT_EQ(gtls_session_info(s, &info), GTLS_OK);
+    EXPECT_EQ(Bytes(info.alpn, info.alpn + info.alpn_len), k.selected) << "the new session keeps the new protocol";
+    gtls_session_free(s);
   }
-  Run12 t("ed");  /* the control: the same protocol */
-  t.c.alpn = {"h2", "h3", "http/1.1"};
-  t.o.alpn = Bytes{'h', '2'};
-  t.offer = is.session;
-  EXPECT_EQ(t.resume(is.master), GTLS_OK);
 }
 
 TEST(AbbreviatedFailures, OurOwnIdBackWithNoSessionOnOfferIsStillRefused) {

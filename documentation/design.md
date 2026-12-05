@@ -554,7 +554,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (TLS 1.2, either role) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
 | (client, TLS 1.2) more HelloRequests than `max_renegotiations`, during the handshake and after it together | `GTLS_ERR_LIMIT` | `unexpected_message` |
-| (client, TLS 1.2, resuming) a ServerHello that echoes the session id of the 1.2 session on offer with another suite, an ALPN protocol other than the session's (or one when it had none, or none when it had one), or a `server_name` acknowledgement; the client's own session id echoed with no 1.2 session on offer | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (client, TLS 1.2, resuming) a ServerHello that echoes the session id of the 1.2 session on offer with another suite or a `server_name` acknowledgement (another ALPN protocol, or none, is not an error: RFC 7301 section 3.1); the client's own session id echoed with no 1.2 session on offer | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (client, TLS 1.2) a `session_ticket` in the ServerHello with a body, or a NewSessionTicket that does not parse | `GTLS_ERR_CORRUPT` | `decode_error` |
 | (client, TLS 1.2) a NewSessionTicket ticket over `max_ticket_bytes` | `GTLS_ERR_LIMIT` | `decode_error` |
 | (client, TLS 1.2) a NewSessionTicket when `session_ticket` was not acknowledged, or after the server's ChangeCipherSpec; anything but a NewSessionTicket where one was promised; in an abbreviated handshake, anything but the server's ChangeCipherSpec and then its Finished after the ServerHello (and NewSessionTicket), or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
@@ -1056,8 +1056,10 @@ fresh random 32-byte session id, so that the echo of that id is the
 acceptance (RFC 5077 section 3.4). A session-id session sends the id the
 server issued. A hello that also offers 1.3 carries the 1.2 offer and no PSK,
 and a HelloRetryRequest drops it. A ServerHello that echoes the id resumes, and
-must name the session's suite and ALPN protocol and must not acknowledge
-`server_name`. Any other ServerHello is a full handshake, which is the
+must name the session's suite and must not acknowledge `server_name`. Its ALPN
+protocol is any the hello offered, or none: on resumption the previous one is
+irrelevant (RFC 7301 section 3.1), and the connection reports the one selected
+now, as does a ticket that comes in that handshake. Any other ServerHello is a full handshake, which is the
 fallback. The client's ChangeCipherSpec and Finished go only after the
 server's Finished has verified.
 
@@ -1079,8 +1081,11 @@ in a 1.2 ClientHello resumes when all of these hold:
   `ticket_lifetime`;
 - its suite is one the client offers and the server enables;
 - it was issued for the same server name (or none for none);
-- the ALPN protocol the new hello selects, chosen first, is the ticket's
-  (or none for none).
+- the ALPN protocol the new hello selects (judged without an alert, so a hello
+  that does not resume meets the full handshake's refusals in their order) is
+  the ticket's, or none for none. This is the server's policy, stricter than
+  what RFC 7301 section 3.1 asks of a client, which accepts any protocol it
+  offered on a resumption.
 Anything else is a full handshake, never an alert. The abbreviated ServerHello
 echoes the client's session id and acknowledges neither `server_name` (RFC
 6066 section 3) nor `session_ticket`: no ticket is renewed, since a renewed

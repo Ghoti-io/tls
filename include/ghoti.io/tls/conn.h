@@ -357,8 +357,10 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * the session id the server issued. A ServerHello that echoes that session id
  * resumes it (RFC 5246 section 7.3): no Certificate, no key exchange, the
  * server's ChangeCipherSpec and Finished first, under the session's master
- * secret; one with a suite, an ALPN protocol or a server_name acknowledgement
- * the session does not allow is `illegal_parameter`. Any other ServerHello is
+ * secret; one with another suite than the session's, or a server_name
+ * acknowledgement, is `illegal_parameter`. Its ALPN protocol need not be the
+ * session's (RFC 7301 section 3.1): it is one the hello offered, and it is the
+ * one ::gtls_conn_alpn reports. Any other ServerHello is
  * the full handshake. A HelloRetryRequest drops a TLS 1.2 session, since the
  * second ClientHello is a TLS 1.3 one.
  *

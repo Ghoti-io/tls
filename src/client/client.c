@@ -896,9 +896,11 @@ static GTLS_Result accept_resumption12(GTLS_Conn * c, const GTLS_ServerHello * s
   uint32_t suite = sh->suite;
   GTLS_Result result;
 
-  if (suite != o->suite || c->alpn_selected_len != o->alpn_len ||
-      (o->alpn_len != 0 && gsec_equal(c->alpn_selected, o->alpn, o->alpn_len) != GSEC_OK) ||
-      (sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0) {
+  /* The ALPN protocol is not compared with the session's: on resumption the
+   * previous one is irrelevant (RFC 7301 section 3.1). It is one this client
+   * offered (the ServerHello's parse checked that), and the connection reports
+   * it as for a full handshake. */
+  if (suite != o->suite || (sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0) {
     return gtls_conn_illegal(c);
   }
   memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);
