@@ -81,8 +81,10 @@
  * **TLS 1.2** (RFC 5077, RFC 5246 section 7.3). A TLS 1.2 session holds the
  * master secret of the connection it came from (always an extended one, RFC
  * 7627), its suite, server name and ALPN protocol, and either the ticket the
- * server sent or, from a server that sent none, the session id it issued; it
- * is offered under TLS 1.2 alone. A server of this library issues one ticket
+ * server sent or, from a server that sent none, the session id it issued.
+ * Only TLS 1.2 can resume it: a hello that also offers TLS 1.3 carries it
+ * beside 1.3, with no PSK, and a server that chooses 1.3 does not resume it.
+ * A server of this library issues one ticket
  * in each full TLS 1.2 handshake whose client asks for one, sealing that
  * state under the same keyring, and keeps no session ids (its session id is
  * empty). It takes the ticket back while it opens as a TLS 1.2 state (a TLS
@@ -94,9 +96,10 @@
  * a full one. A resumed TLS 1.2 handshake makes no new key exchange: **its
  * forward secrecy is the ticket key's**, since whoever holds the key that
  * sealed a ticket can open it and read every connection resumed from it. So
- * rotate the keys (weekly, as RFC 5077 section 5.5 suggests, or sooner) and
- * destroy a key once the tickets it sealed have run out: the window of the
- * oldest key in the list is the bound on how old a resumable session is.
+ * rotate the keys regularly, as RFC 9325 section 3.4 requires (its example is
+ * once a week), and destroy a key once the tickets it sealed have run out:
+ * the window of the oldest key in the list is the bound on how old a
+ * resumable session is.
  */
 
 #ifndef GHOTI_IO_GTLS_SESSION_H
@@ -169,7 +172,7 @@ typedef struct GTLS_Session GTLS_Session;
 
 /** @brief What a caller may ask of a session without opening it. */
 typedef struct GTLS_SessionInfo {
-  uint16_t version;               ///< The protocol version it resumes: 0x0304 or 0x0303. It is offered under that version only.
+  uint16_t version;               ///< The protocol version it resumes: 0x0304 or 0x0303. Only that version resumes it, though a client that offers both versions carries a 0x0303 session in its hello beside 1.3.
   uint16_t suite;                 ///< The suite of the session it came from, as its IANA code point: one of ::GTLS_Suite for 0x0304, of ::GTLS_Tls12Suite for 0x0303.
   const unsigned char * host;     ///< The host name it is for, into the session.
   size_t host_len;                ///< Its length.

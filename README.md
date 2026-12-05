@@ -141,7 +141,8 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
   exported for QUIC's own labels (RFC 9001 section 5).
 - **Tickets and resumption** (`session.h`): a server's context takes a keyring
   of `GTLS_TicketKey` (`ticket_keys`) and sends `ticket_count` tickets after
-  each TLS 1.3 handshake, and one in each TLS 1.2 handshake whose client asks;
+  each TLS 1.3 handshake, and one in each full TLS 1.2 handshake whose client
+  asks (none in an abbreviated one);
   a client's connection holds a `GTLS_Session` for each
   (`gtls_conn_session_count`, `gtls_conn_session`), which `gtls_session_serialize`
   writes and `gtls_session_parse` reads, and offers one with

@@ -66,8 +66,8 @@
  *   --time SECONDS   the time to check certificates at, default now
  *   --tickets N      send N session tickets after each handshake, under a key
  *                    this program draws at random (a caller's job); under
- *                    TLS 1.2, one ticket in the handshake whatever N is above
- *                    0, to a client that asks for one              (server)
+ *                    TLS 1.2, one ticket in each full handshake whatever N
+ *                    is above 0, to a client that asks for one   (server)
  *   --ticket-lifetime S  how long a ticket is good for, in seconds   (server)
  *   --connections N  serve N connections one after another, from one context,
  *                    so that a ticket from the first can be used by the next

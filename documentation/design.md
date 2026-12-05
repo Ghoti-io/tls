@@ -1097,11 +1097,13 @@ the one the server name selects, as for a 1.3 resumption, and is what
 ECDHE, so its forward secrecy is the ticket key's. Whoever holds a key that
 sealed a ticket can open the ticket, take the master secret, and read the
 connection it came from and every connection resumed from it. RFC 9325 section
-3.4 asks for exactly this bound. The ticket's lifetime and `ticket_lifetime`
-bound the age of a session a server resumes, and the keyring's windows bound
-how long a ticket opens at all. So rotate the keys, weekly as RFC 5077 section
-5.5 suggests or sooner, and destroy a key once the tickets it sealed have run
-out: the window of the oldest key the server holds is the bound on how old a
+3.4 is written for exactly this: ticket keys changed regularly (its example is
+once a week) and old ones destroyed at the end of their validity, ticket
+validity limited, and no resumption of a session older than two key-rotation
+periods. The ticket's lifetime and `ticket_lifetime` bound the age of a session
+a server resumes, and the keyring's windows bound how long a ticket opens at
+all. So rotate the keys regularly, weekly or sooner, and destroy a key once the
+tickets it sealed have run out: the window of the oldest key the server holds is the bound on how old a
 resumable session can be. A session-id session is the server's own affair;
 this server issues none.
 
@@ -1389,6 +1391,29 @@ transcript the Finished covers; six plants in all (a server that never accepts,
 never asks the callback, does not tie the ALPN protocol, does not wait for the
 message; a client that leaves it out of the transcript or keeps `early_data` in
 the retry's second hello).
+
+**TLS 1.2 resumption is in the population, in both roles** (25 cases). The
+client, against `s_server -tls1_2`, resumes under each of the six 1.2 suites,
+by session id from a server that sends no ticket (`-no_ticket`), with ALPN,
+and from a hello that also offers 1.3; and it does not resume against a server
+that is another process, by ticket and by session id. The server, against
+`s_client -tls1_2 -sess_out`/`-sess_in`, resumes under each of the six suites,
+with ALPN, and with both versions enabled; and it gives a full handshake, with
+a new ticket, to a ticket sealed under a key it rotated out, under another key
+name, past its lifetime by the clock, for another ALPN protocol than the
+session's, or for another server name, and it sends no ticket when it has no
+ticket keys. The evidence is OpenSSL's own (`Reused, TLSv1.2` or `New,
+TLSv1.2`; the server's session cache hits; the lengths of the `session_ticket`
+extensions in the second ClientHello and ServerHello of the `-msg` trace, which
+must show the ticket itself offered, a resumption with no ticket acknowledged,
+and none at all in a hello from a client told `-no_ticket`) beside what each
+end reports. Six interop plants are for it: a client that resumes without
+the session's master secret, a client that takes a session id echoed by a new
+server as a resumption, a server that resumes without the session's master secret,
+one that ignores a ticket's age, one that ignores its ALPN protocol, and one
+that sends a ticket to a client that did not ask; `resume-sni` and
+`resume-key-name` break the 1.2 cases beside the 1.3 ones. The rotated-key case
+has no plant of its own, as in 1.3: the key name and the AEAD refuse it alike.
 
 A refusal is judged on **this side's own result**, not on a string: the case
 says which alert the library sent (or was sent), and a different alert, or the
