@@ -253,10 +253,35 @@ TEST(ClientHello, RejectsParametersThatCannotBeEncoded) {
 TEST(ClientHello, EveryTruncationOfTheBodyIsRefused) {
   Bytes body = body_of(build(params()));
   GTLS_Limits l = limits();
+  GTLS_ClientHello whole;
+  ASSERT_EQ(gtls_msg_parse_client_hello(body.data(), body.size(), &l, &whole), GTLS_OK);
   for (size_t n = 0; n < body.size(); n++) {
     GTLS_ClientHello h;
-    EXPECT_NE(gtls_msg_parse_client_hello(body.data(), n, &l, &h), GTLS_OK) << n;
+    GTLS_Result r = gtls_msg_parse_client_hello(body.data(), n, &l, &h);
+    if (n == whole.prefix_len) {
+      EXPECT_EQ(r, GTLS_OK) << "the one cut that is a hello without the extensions field";
+    } else {
+      EXPECT_NE(r, GTLS_OK) << n;
+    }
   }
+}
+
+TEST(ClientHello, NoExtensionsFieldIsAnOlderClientNotAParseError) {
+  /* RFC 5246 section 7.4.1.2: a server accepts a ClientHello with or without
+   * the extensions field. Without it there are none. */
+  Bytes body = body_of(build(params()));
+  GTLS_Limits l = limits();
+  GTLS_ClientHello whole;
+  ASSERT_EQ(gtls_msg_parse_client_hello(body.data(), body.size(), &l, &whole), GTLS_OK);
+  body.resize(whole.prefix_len);
+  GTLS_ClientHello h;
+  ASSERT_EQ(gtls_msg_parse_client_hello(body.data(), body.size(), &l, &h), GTLS_OK);
+  EXPECT_EQ(h.ext_count, 0u);
+  EXPECT_EQ(h.prefix_len, body.size());
+  EXPECT_EQ(h.suites_len, whole.suites_len);
+  /* One byte where the field's length would be is still a truncation. */
+  body.push_back(0);
+  EXPECT_EQ(gtls_msg_parse_client_hello(body.data(), body.size(), &l, &h), GTLS_ERR_CORRUPT);
 }
 
 TEST(ClientHello, ATrailingByteIsRefused) {

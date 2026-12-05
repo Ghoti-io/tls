@@ -69,6 +69,7 @@ struct HelloSpec {
   size_t psk_first_binder_len = 0;   /* nonzero: the first binder's length, the others keeping psk_binder_len */
   std::vector<Bytes> extra;      /* whole extensions, appended */
   std::vector<Bytes> before;     /* whole extensions, put first */
+  bool no_extensions_field = false;   /* end the hello after its compression methods */
 
   /** The body of a pre_shared_key: the identities, then the binders (RFC 8446 section 4.2.11). */
   Bytes psk_body() const {
@@ -157,8 +158,10 @@ struct HelloSpec {
     body.insert(body.end(), s.begin(), s.end());
     body.push_back(compression.size());
     body.insert(body.end(), compression.begin(), compression.end());
-    Bytes block = SimServer::ext_block(exts);
-    body.insert(body.end(), block.begin(), block.end());
+    if (!no_extensions_field) {
+      Bytes block = SimServer::ext_block(exts);
+      body.insert(body.end(), block.begin(), block.end());
+    }
     return SimServer::wrap(GTLS_HS_CLIENT_HELLO, body);
   }
 };

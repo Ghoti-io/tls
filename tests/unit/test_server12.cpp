@@ -292,9 +292,14 @@ TEST(Server12Version, WhatCannotSettleIsProtocolVersion) {
     unsigned legacy;
     bool has_versions;
     std::vector<unsigned> versions;
+    bool no_extensions_field = false;
   };
   const Case cases[] = {
       {"legacy 1.1, no supported_versions", GTLS_VERSION_TLS12, 0x0302, false, {}},
+      {"a 1.2 hello without the extensions field to a 1.3-only server", GTLS_VERSION_TLS13, 0x0303, false, {},
+          true},
+      {"legacy 1.1 without the extensions field", GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13, 0x0302, false, {},
+          true},
       {"legacy 1.1 to a dual server", GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13, 0x0302, false, {}},
       {"supported_versions {1.1}", GTLS_VERSION_TLS12, 0x0303, true, {0x0302}},
       {"supported_versions {1.3} to a 1.2 server", GTLS_VERSION_TLS12, 0x0303, true, {0x0304}},
@@ -309,6 +314,7 @@ TEST(Server12Version, WhatCannotSettleIsProtocolVersion) {
     h.legacy_version = k.legacy;
     h.has_versions = k.has_versions;
     h.versions = k.versions;
+    h.no_extensions_field = k.no_extensions_field;
     EXPECT_NE(s.hello(h.build12()), GTLS_OK);
     EXPECT_EQ(s.alert(), GTLS_ALERT_PROTOCOL_VERSION);
     EXPECT_EQ(s.state(), GTLS_STATE_FAILED);
@@ -418,6 +424,10 @@ TEST(Server12Hello, WhatA12HelloMustCarry) {
           GTLS_ALERT_HANDSHAKE_FAILURE},
       {"no supported_groups", [](Hello12 & h) { h.has_groups = false; }, GTLS_ERR_UNSUPPORTED,
           GTLS_ALERT_HANDSHAKE_FAILURE},
+      /* RFC 5246 section 7.4.1.2: the field is optional, so a hello without
+       * it parses and is refused for what it lacks, not as a truncation. */
+      {"no extensions field at all", [](Hello12 & h) { h.no_extensions_field = true; },
+          GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE},
       {"no group in common", [](Hello12 & h) { h.groups = {0x0019}; }, GTLS_ERR_NO_COMMON,
           GTLS_ALERT_HANDSHAKE_FAILURE},
       {"no suite in common", [](Hello12 & h) { h.suites = {0x009C, 0x1301}; },

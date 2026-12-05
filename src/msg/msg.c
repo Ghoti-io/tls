@@ -606,12 +606,18 @@ GTLS_Result gtls_msg_parse_client_hello(const void * body, size_t len,
     return result;
   }
   h.prefix_len = r.pos;
-  result = gtls_msg_extensions(&r, limits->max_extensions, h.exts, &h.ext_count);
-  if (result == GTLS_OK) {
-    result = gtls_reader_end(&r);
-  }
-  if (result != GTLS_OK) {
-    return result;
+  /* The extensions may be absent below TLS 1.3: "A server MUST accept
+   * ClientHello messages both with and without the extensions field" (RFC
+   * 5246 section 7.4.1.2). Such a hello has none, so it is judged as one
+   * without each extension it needs, not as a truncated one. */
+  if (gtls_reader_left(&r) != 0) {
+    result = gtls_msg_extensions(&r, limits->max_extensions, h.exts, &h.ext_count);
+    if (result == GTLS_OK) {
+      result = gtls_reader_end(&r);
+    }
+    if (result != GTLS_OK) {
+      return result;
+    }
   }
   *out = h;
   return GTLS_OK;
