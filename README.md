@@ -258,6 +258,15 @@ Every TLS 1.2 check the design names has a planted defect that a named test
 is seen to catch, and `documentation/design.md` tables them, with the known
 TLS 1.2 attacks and how each is refused.
 
+**Built (2026-12-05, later):** TLS 1.2 under the heavy gates, once, over the
+final code: ASan and UBSan, Valgrind, an allocation-failure sweep over every
+allocation of a 1.2 conversation in both roles (and of each random draw), a
+check that each 1.2 secret is wiped where it goes out of use, the
+constant-time gate, every fuzzer, the 32-bit and big-endian targets (which
+reproduce the recorded 1.2 handshakes byte for byte and run a 1.2 loopback),
+and Windows under wine. Every line of `src/` that the tests never execute is
+classified in `documentation/design.md`, under Coverage.
+
 **Not built, in the order they are planned:** the `http`
 adapter; mutual authentication and revocation in the handshake; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
