@@ -755,6 +755,12 @@ asks whether that object is zero after the call.
 - Each function that uses a member wipes it in **one** place, which every path out
   of it reaches (a wrapper around the handler where it has several exits). A second
   wipe of the same bytes would hide the first from a test, so there is not one.
+- **What reaches freed memory** is looked at too: the tests copy each block a
+  connection frees and search the copies for the record keys of both ends and the
+  master secret, over a TLS 1.3 conversation (`WipeStream`), a TLS 1.2 full and
+  resumed one, and a TLS 1.2 server that fails holding its master secret and keys
+  (`WipeTls12`); a control plants a secret in a freed block and requires the scan
+  to find it.
 
 What is still on the stack, and is not claimed to be seen: values that are not secrets
 (hello parameters and key shares, the hash of nothing, the all-zero IKM, the

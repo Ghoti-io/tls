@@ -668,6 +668,150 @@ TEST(WipeEarly, AConnectionThatFailsInTheEarlyPhaseKeepsNothing) {
   EXPECT_EQ(alloc.live, 0);
 }
 
+/* TLS 1.2: the master secret and both directions' keys, of a full and of a
+ * resumed conversation in both roles, and of a server that fails once it holds
+ * them. Every block the library frees during the run is copied as it is
+ * freed and scanned at the end, so a block that held a secret and was freed
+ * (or grown away from) in the middle of the run is seen as well as the
+ * connection itself. The premaster secret, the session hash, the key block
+ * and the PRF's temporaries never outlive the call that makes them; the
+ * per-call scratch checks and Handshake12/Server12 tests see those. */
+
+namespace {
+
+struct FreedBlocks {
+  std::vector<Bytes> blocks;
+  void install(TestAlloc & a) {
+    a.on_free = [this](const unsigned char * p, size_t n) { blocks.emplace_back(p, p + n); };
+  }
+  int count_holding(const std::vector<Bytes> & secrets) const {
+    int found = 0;
+    for (const Bytes & b : blocks) {
+      for (const Bytes & s : secrets) {
+        if (contains(b.data(), b.size(), s)) {
+          found++;
+        }
+      }
+    }
+    return found;
+  }
+};
+
+/** Both directions' write keys and IVs of a TLS 1.2 connection, as installed. */
+void keys12_of(const GTLS_Conn * c, std::vector<Bytes> & out) {
+  for (const GTLS_RecordKeys * k : {&c->sec.rd, &c->sec.wr}) {
+    size_t key_len = 0, iv_len = 0;
+    ASSERT_TRUE(gtls_tls12_suite_params(static_cast<uint32_t>(c->suite12), nullptr, nullptr, &key_len, &iv_len));
+    ASSERT_TRUE(k->active);
+    out.push_back(Bytes(k->key, k->key + key_len));
+  }
+}
+
+void tls12(Pair & p) {
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.keys = {wipe_key()};
+}
+
+}  // namespace
+
+TEST(WipeTls12, NoSecretOfAFullOrAResumedConversationReachesAFreedBlock) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  GTLS_Session * session = nullptr;
+  for (int resumed : {0, 1}) {
+    SCOPED_TRACE(resumed);
+    TestAlloc alloc;
+    FreedBlocks freed;
+    std::vector<Bytes> secrets;
+    {
+      Pair p(*cred);
+      tls12(p);
+      p.allocator = &alloc.a;
+      p.offer = resumed ? session : nullptr;
+      freed.install(alloc);
+      ASSERT_EQ(p.build(), GTLS_OK);
+      p.run();
+      ASSERT_TRUE(p.connected());
+      ASSERT_EQ(gtls_conn_resumed(p.c.conn), resumed);
+      ASSERT_EQ(gtls_conn_version(p.c.conn), 0x0303);
+      ASSERT_NO_FATAL_FAILURE(keys12_of(p.c.conn, secrets));
+      ASSERT_NO_FATAL_FAILURE(keys12_of(p.s.conn, secrets));
+      p.send_all(p.c, p.s, pattern(3000, 1));
+      p.send_all(p.s, p.c, pattern(3000, 2));
+      /* The master secret: the session the client keeps holds a copy (on a
+       * resumption, the offered session's, which is the same secret). */
+      if (!resumed) {
+        GTLS_Session * fresh = nullptr;
+        ASSERT_EQ(gtls_conn_session(p.c.conn, 0, &fresh), GTLS_OK);
+        /* Kept outside the watched allocator, for the second round. */
+        session = gtls_session_copy(nullptr, fresh);
+        gtls_session_free(fresh);
+        ASSERT_NE(session, nullptr);
+      }
+      secrets.push_back(Bytes(session->master12, session->master12 + sizeof session->master12));
+      EXPECT_TRUE(contains(reinterpret_cast<const unsigned char *>(p.s.conn), sizeof(GTLS_Conn), secrets[2]))
+          << "so the scan looks for something that was there";
+      ASSERT_EQ(gtls_conn_close(p.c.conn), GTLS_OK);
+      p.run();
+    }
+    EXPECT_EQ(freed.count_holding(secrets), 0) << "a secret was in a block when it was freed";
+    EXPECT_EQ(alloc.live, 0);
+  }
+  gtls_session_free(session);
+}
+
+TEST(WipeTls12, AServerThatFailsHoldingTheMasterSecretAndTheKeysLeavesNothing) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  TestAlloc alloc;
+  FreedBlocks freed;
+  std::vector<Bytes> secrets;
+  {
+    Pair p(*cred);
+    tls12(p);
+    p.allocator = &alloc.a;
+    freed.install(alloc);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.carry(p.c, p.s, 0);
+    p.carry(p.s, p.c, 0);
+    /* The client's flight: ClientKeyExchange, ChangeCipherSpec, Finished. */
+    Bytes flight = stream_out(p.c.conn);
+    ASSERT_EQ(gtls_conn_stream_consume(p.c.conn, flight.size()), GTLS_OK);
+    std::vector<Record12> recs = split_records(flight);
+    ASSERT_EQ(recs.size(), 3u);
+    Bytes head, last;
+    for (size_t i = 0; i < 2; i++) {
+      Bytes r = plain_record(recs[i].type, recs[i].version, recs[i].body);
+      head.insert(head.end(), r.begin(), r.end());
+    }
+    size_t used = 0;
+    ASSERT_EQ(gtls_conn_stream_feed(p.s.conn, head.data(), head.size(), p.now, &used), GTLS_OK);
+    EXPECT_SCRATCH_WIPED(p.s.conn);
+    ASSERT_FALSE(all_zero(p.s.conn->sec.master12, sizeof p.s.conn->sec.master12)) << "held until the Finished";
+    secrets.push_back(Bytes(p.s.conn->sec.master12, p.s.conn->sec.master12 + sizeof p.s.conn->sec.master12));
+    ASSERT_NO_FATAL_FAILURE(keys12_of(p.s.conn, secrets));
+    Bytes fin = plain_record(recs[2].type, recs[2].version, recs[2].body);
+    fin.back() ^= 1;
+    EXPECT_EQ(gtls_conn_stream_feed(p.s.conn, fin.data(), fin.size(), p.now, &used), GTLS_ERR_MISMATCH);
+    EXPECT_TRUE(gtls_conn_is_failed(p.s.conn));
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(p.s.conn));
+  }
+  EXPECT_EQ(freed.count_holding(secrets), 0);
+  EXPECT_EQ(alloc.live, 0);
+}
+
+/* The scan's own control: a freed block that holds a secret is counted. */
+TEST(WipeTls12, TheFreedBlockScanSeesASecretLeftInABlock) {
+  TestAlloc alloc;
+  FreedBlocks freed;
+  freed.install(alloc);
+  unsigned char * p = static_cast<unsigned char *>(alloc.a.malloc_fn(alloc.a.ctx, 64));
+  std::memset(p, 0, 64);
+  std::memset(p + 8, 0x4d, 48);
+  alloc.a.free_fn(alloc.a.ctx, p);
+  EXPECT_EQ(freed.count_holding({Bytes(48, 0x4d)}), 1);
+  EXPECT_EQ(freed.count_holding({Bytes(49, 0x4d)}), 0);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
