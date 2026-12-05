@@ -829,6 +829,11 @@ buf-grow-wipe	src/msg/msg.c	memcpy(grown, b->data, b->len);\n      (void)gsec_wi
 conn-leaf-wipe	src/client/client.c	(void)gsec_wipe(c->leaf, c->leaf_len);	(void)c->leaf_len;	testWipe	WipePlaintext.*
 session-free-wipe-tls12	src/session/session.c	  (void)gsec_wipe(s, sizeof *s);\n  gcu_allocator_free(allocator, ticket);	  gcu_allocator_free(allocator, ticket);	testWipe	WipeTls12.NoSecretOfAFullOrAResumedConversationReachesAFreedBlock
 conn-free-wipe-tls12	src/client/client.c	  (void)gsec_wipe(c, sizeof *c);\n  gcu_allocator_free(allocator, c);	  (void)0; /* planted */\n  gcu_allocator_free(allocator, c);	testWipe	WipeTls12.*
+wire-growth-oom-result	src/record/record.c	      out->err = GTLS_OK; /* the buffer is as it was */\n      return result;	      out->err = GTLS_OK; /* the buffer is as it was */\n      return result == GTLS_ERR_OOM ? GTLS_ERR_INTERNAL : result;	testWire	WireGrowth.*
+random12-server-draw-ignored	src/server/server.c	    result = gtls_conn_draw(c, random, GTLS_TLS12_RANDOM_LEN);	    (void)gtls_conn_draw(c, random, GTLS_TLS12_RANDOM_LEN);	testAlloc12	Flows/Random12Sweep.*
+random13-server-draw-ignored	src/server/server.c	  result = gtls_conn_draw(c, sp.random, 32);	  (void)gtls_conn_draw(c, sp.random, 32);	testAlloc12	Random13Sweep.*
+sid-session-oom-silent	src/client/client.c	    result = s == NULL ? gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR)	    result = s == NULL ? GTLS_OK	testAlloc12	Alloc12SessionId.*
+wire-growth-plain-oom-result	src/msg/msg.c	      b->err = GTLS_ERR_OOM;\n      return b->err;\n    }\n    if (b->data != NULL) {	      b->err = GTLS_ERR_INTERNAL;\n      return b->err;\n    }\n    if (b->data != NULL) {	testWire	WireGrowth.*
 PLANTS
 }
 
