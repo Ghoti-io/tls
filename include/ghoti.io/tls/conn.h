@@ -53,8 +53,9 @@
  * ::gtls_conn_consume_output and ::gtls_conn_secret answer
  * ::GTLS_ERR_INVALID for it, and it uses record.h (see context.h).
  *
- * **A TLS 1.2 connection** (a client whose server chose 1.2, which
- * ::gtls_conn_version reports as 0x0303) differs from a TLS 1.3 one in what
+ * **A TLS 1.2 connection** (a client whose server chose 1.2, or a server
+ * that chose it, which ::gtls_conn_version reports as 0x0303) differs from
+ * a TLS 1.3 one in what
  * follows the handshake. There is no KeyUpdate (::gtls_conn_key_update is
  * ::GTLS_ERR_INVALID), so a write key cannot be replaced: when the next
  * record would reach ::GTLS_Limits::max_records_per_key, ::gtls_conn_write
@@ -63,12 +64,14 @@
  * HelloRequest from the server is answered with a warning
  * `no_renegotiation` and the connection carries on, up to
  * ::GTLS_Limits::max_renegotiations, which also counts the ones ignored
- * during the handshake; nothing renegotiates. TLS 1.2 gives
+ * during the handshake; a server answers a ClientHello after the handshake
+ * the same way, under the same cap. Nothing renegotiates, and a server sends
+ * no session ticket on a TLS 1.2 connection. TLS 1.2 gives
  * alert levels a meaning: a warning whose type may be a warning
  * (`user_canceled`, `unrecognized_name`, the certificate complaints) is
  * ignored, up to ::GTLS_Limits::max_warning_alerts. An always-fatal type
- * sent as a warning, a warning `no_renegotiation` (this client never asks),
- * and every fatal alert end the connection.
+ * sent as a warning, a warning `no_renegotiation` (this library never asks,
+ * in either role), and every fatal alert end the connection.
  */
 
 #ifndef GHOTI_IO_GTLS_CONN_H

@@ -276,9 +276,12 @@ typedef struct GTLS_Limits {
    * in every state (RFC 5246 section 7.4.1.1), and answers one after it
    * with a warning-level `no_renegotiation` and carries on (RFC 5746
    * section 4.2). Every HelloRequest, during the handshake and after it,
-   * counts against this cap. Past the cap the connection fails with
-   * ::GTLS_ERR_LIMIT and `unexpected_message`. Default 4.
-   * ::GTLS_LIMIT_ZERO: the first HelloRequest is ::GTLS_ERR_LIMIT.
+   * counts against this cap. A server answers a ClientHello after the
+   * handshake the same way, discarding it unread, and counts each one.
+   * Past the cap the connection fails with ::GTLS_ERR_LIMIT and
+   * `unexpected_message`. Default 4. ::GTLS_LIMIT_ZERO: the first
+   * HelloRequest, or at a server the first ClientHello after the handshake,
+   * is ::GTLS_ERR_LIMIT.
    */
   uint32_t max_renegotiations;
 } GTLS_Limits;

@@ -364,6 +364,9 @@ TEST(IdentityChoice, TheFirstOfTwoExactMatchesStays) {
   HelloSpec h;
   h.has_sni = true;
   h.sni = "dup.test";
+  /* The rsa chain is signed with PKCS#1 SHA-256: listed, both chains are ones
+   * the client can check, so neither is preferred and only the order decides. */
+  h.sigs.push_back(0x0401);
   ASSERT_EQ(t.srv.hello(h.build()), GTLS_OK);
   EXPECT_EQ(t.index(), 0u) << "a later identity does not override an earlier match";
 }

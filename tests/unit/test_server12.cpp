@@ -563,6 +563,43 @@ TEST(Server12Choice, SignatureAlgorithmsCertPrefersAChainTheClientCanCheck) {
   }
 }
 
+TEST(Server12Choice, AChainIsMappedAsTheVersionReadsIt) {
+  /* The second identity's leaf is signed by a P-256 root under SHA-384, and
+   * the root is in the chain, so its curve is known. Under 1.2 that is 0x0503,
+   * which names the hash alone; under 1.3 it is no scheme at all. So a client
+   * that lists 0x0503 alone can check the second chain under 1.2 and neither
+   * under 1.3, where the choice falls back to the first. */
+  std::unique_ptr<Cred> ed = ed_cred("example.test");
+  std::unique_ptr<Cred> mixed = ecdsa_root_cred(false, true);
+  mixed->chain.push_back(mixed->root);
+  {
+    StreamSrv s(std::vector<Cred *>{ed.get(), mixed.get()});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.has_sni = true;
+    h.sni = "example.test";
+    h.sigs_cert = {0x0503};
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    size_t index = 9;
+    EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
+    EXPECT_EQ(index, 1u) << "TLS 1.2";
+  }
+  {
+    Srv s(std::vector<Cred *>{ed.get(), mixed.get()});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    HelloSpec h;
+    h.has_sni = true;
+    h.sni = "example.test";
+    Bytes l;
+    put16(l, 0x0503);
+    h.extra.push_back(ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, lp16(l)));
+    ASSERT_EQ(s.hello(h.build()), GTLS_OK);
+    size_t index = 9;
+    EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
+    EXPECT_EQ(index, 0u) << "TLS 1.3";
+  }
+}
+
 TEST(Server12Choice, WithOneIdentitySignatureAlgorithmsCertDecidesNothing) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   StreamSrv s(*cred);
@@ -571,6 +608,37 @@ TEST(Server12Choice, WithOneIdentitySignatureAlgorithmsCertDecidesNothing) {
   h.sigs_cert = {0x0807};
   ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
   check_flight(s, *cred, h.random);
+
+  /* Nor is it read: a list in the wrong shape is left alone, as it always was. */
+  StreamSrv t(*cred);
+  ASSERT_EQ(t.build(), GTLS_OK);
+  Hello12 odd;
+  odd.extra.push_back(ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, Bytes{0, 3, 8, 7, 8}));
+  ASSERT_EQ(t.hello(odd.build12()), GTLS_OK);
+  check_flight(t, *cred, odd.random);
+}
+
+TEST(Server12Choice, AP384KeyNeedsP384AmongTheClientsGroups) {
+  /* RFC 8422 section 5.1.3: the ECDSA key's curve must be one the client
+   * offered, whichever group the key exchange is on. */
+  std::unique_ptr<Cred> cred = file_cred("p384");
+  {
+    StreamSrv s(*cred);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.groups = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1};
+    EXPECT_EQ(s.hello(h.build12()), GTLS_ERR_NO_COMMON);
+    EXPECT_EQ(s.alert(), GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  {
+    StreamSrv s(*cred);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.groups = {GTLS_GROUP_X25519, GTLS_GROUP_SECP384R1};
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    check_flight(s, *cred, h.random);
+    EXPECT_EQ(static_cast<unsigned>(gtls_conn_group(s.conn)), static_cast<unsigned>(GTLS_GROUP_X25519));
+  }
 }
 
 TEST(Server12Flight, NothingButAClientKeyExchangeMayFollowTheFlight) {
@@ -873,6 +941,14 @@ TEST(Server12ClientFlight, AChangeCipherSpecOutOfPlaceIsUnexpected) {
     EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
   }
   {
+    /* A well-formed message in the clear where the ChangeCipherSpec belongs. */
+    Answered a;
+    ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+    Bytes fin = SimServer::wrap(GTLS_HS_FINISHED, Bytes(12, 0x5a));
+    EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, fin)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  {
     /* Half a ClientKeyExchange, then the ChangeCipherSpec: no message crosses it. */
     Answered a;
     const Bytes & body = a.client[0].body;
@@ -911,8 +987,9 @@ TEST(Server12ClientFlight, APointOfTheWrongShapeIsIllegal) {
   for (const Case & k : cases) {
     SCOPED_TRACE(k.what);
     Answered a("p256", k.group);
-    Bytes body{static_cast<unsigned char>(k.point.size())};
-    body.insert(body.end(), k.point.begin(), k.point.end());
+    Bytes body(1u + k.point.size());
+    body[0] = static_cast<unsigned char>(k.point.size());
+    std::copy(k.point.begin(), k.point.end(), body.begin() + 1);
     Bytes m = SimServer::wrap(GTLS_HS_CLIENT_KEY_EXCHANGE, body);
     EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_HANDSHAKE, 0x0303, m)), GTLS_OK);
     EXPECT_EQ(gtls_conn_alert(a.p.s.conn), GTLS_ALERT_ILLEGAL_PARAMETER);

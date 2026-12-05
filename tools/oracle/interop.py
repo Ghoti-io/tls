@@ -38,7 +38,9 @@ still refuses a 1.2 server (refuse-tls12-only).
 
 TLS 1.2 is in the population for this library's server too, against
 `s_client -tls1_2`: each suite, each group, each signature scheme on its key
-kind, a server with both versions meeting a 1.2-only client, ALPN, and the
+kind, a server with both versions meeting a 1.2-only client and a 1.2-only
+server meeting a client with both (no sentinel, which that client would
+refuse), ALPN, and the
 identity the client's name picks; and the refusals: a client without
 extended master secret (-no_ems), a client with TLS 1.1 at most, a client
 offering SHA-1 signatures alone, no common suite, a name that does not match,
@@ -89,8 +91,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 210   # cases a full run must have run
-PASS_FLOOR = 184         # and how many of them must have interoperated
+POPULATION_FLOOR = 212   # cases a full run must have run
+PASS_FLOOR = 186         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -175,6 +177,8 @@ class Case:
         self.retried = retried
         self.key_update = key_update
         self.compat = compat
+        # True: OpenSSL with TLS 1.2 alone (-tls1_2). "both", for this library's
+        # server: s_client with 1.2 and 1.3, neither flag.
         self.tls12 = tls12
         self.server_name = server_name or KINDS[kind]
         self.expect = expect          # "ok" or "refuse"
@@ -484,6 +488,10 @@ def population12_server():
         s12("scheme-%s" % s, kind=kind, scheme=s, theirs_sigalgs=ossl)
     # Under 1.2 the ECDSA code is the hash alone, so a P-384 key signs with ecdsa_secp256r1_sha256.
     s12("scheme-p256-on-p384-key", kind="p384", scheme="p256", theirs_sigalgs="ECDSA+SHA256")
+    # A 1.2-only server and a client with both versions: no sentinel, since this server cannot do 1.3,
+    # and a client that offered 1.3 would refuse one (RFC 8446 section 4.1.3).
+    s12("only-to-a-dual-client", tls12="both")
+    s12("only-to-a-dual-client-rsa", kind="rsa", tls12="both")
     s12("alpn-h2", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"], expect_alpn="h2")
     s12("alpn-server-order", alpn_ours=["h2", "http/1.1"], alpn_theirs=["http/1.1", "h2"], expect_alpn="h2")
     s12("alpn-silent-client", alpn_theirs=["h2"], expect_alpn="")
@@ -1039,7 +1047,9 @@ def run_case(case, echo, pems, tmp):
             return Outcome(False, "our server did not start listening: " + (out + err).replace("\n", " "))
         cli = ["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
                "-servername", case.server_name, "-verify_return_error", "-no_ign_eof"]
-        if case.tls12:
+        if case.tls12 == "both":
+            pass
+        elif case.tls12:
             cli += ["-tls1_2"]
         elif not any(a in ("-tls1", "-tls1_1") for a in case.theirs_extra):
             cli += ["-tls1_3"]
@@ -1523,6 +1533,29 @@ PLANTS = {
     "tls12-no-renegotiation": ("src/client/stream.c",
                                "result = gtls_stream_send_alert(c, GTLS_ALERT_WARNING, GTLS_ALERT_NO_RENEGOTIATION);",
                                "result = GTLS_OK;", ["client/tls12-refuse-renegotiation"]),
+    # TLS 1.2, this library's server: its Finished made with the client's label, its ServerKeyExchange
+    # signed over the randoms in the wrong order, a ClientHello without extended master secret taken,
+    # a ClientHello after the handshake left unanswered, and the downgrade sentinel written by a
+    # server that cannot do 1.3.
+    "tls12-server-finished": ("src/server/server.c",
+                              "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,",
+                              "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,",
+                              ["server/tls12-default-ed", "server/tls12-default-rsa", "server/tls12-suite-rsa-chacha"]),
+    "tls12-server-ske-signed-randoms": ("src/server/server.c",
+                                        "memcpy(content, c->client_random, GTLS_TLS12_RANDOM_LEN);\n"
+                                        "  memcpy(content + GTLS_TLS12_RANDOM_LEN, c->server_random,",
+                                        "memcpy(content, c->server_random, GTLS_TLS12_RANDOM_LEN);\n"
+                                        "  memcpy(content + GTLS_TLS12_RANDOM_LEN, c->client_random,",
+                                        ["server/tls12-default-p256", "server/tls12-default-rsa",
+                                         "server/tls12-scheme-pkcs256"]),
+    "tls12-server-ems-required": ("src/server/server.c", "  if (!o->t12.ems) {", "  if (0) {",
+                                  ["server/tls12-refuse-no-ems"]),
+    "tls12-server-no-renegotiation": ("src/server/server.c", "  return gtls_stream_refuse_renegotiation(c);",
+                                      "  return GTLS_OK;", ["server/tls12-refuse-renegotiation"]),
+    "tls12-server-sentinel-only-dual": ("src/server/server.c",
+                                        "  if ((x->versions & GTLS_VERSION_TLS13) != 0) {\n    memcpy(sp.random",
+                                        "  if (1) {\n    memcpy(sp.random",
+                                        ["server/tls12-only-to-a-dual-client", "server/tls12-only-to-a-dual-client-rsa"]),
 }
 
 

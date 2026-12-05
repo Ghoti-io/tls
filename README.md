@@ -7,10 +7,11 @@ in a Unix second when a certificate has to be checked. It has two interfaces
 over one connection type: **the record layer over a byte stream** (what TLS
 over TCP needs: HTTP/2, `wss`), and **handshake messages by epoch with the
 traffic secrets** (what QUIC needs). It is built on `certificate` (chains,
-names, signatures) and `security` (the primitives). **A client may also speak
-TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
-9325's profile), over the byte-stream interface. Client authentication and
-TLS 1.2 for a server are later pieces; see [Status](#status). **Session
+names, signatures) and `security` (the primitives). **Either role may also
+speak TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
+9325's profile), over the byte-stream interface, beside TLS 1.3 or alone.
+Client authentication and TLS 1.2 resumption are later pieces; see
+[Status](#status). **Session
 tickets and resumption are built, in both roles, and stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and
 keeps nothing, a client keeps each ticket as a `GTLS_Session` the caller can
@@ -114,9 +115,10 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
   names, suites, groups, signature schemes and `GTLS_Limits`. Immutable once
   made, shared by any number of connections, and **it outlives them**, as do
   the trust store, the allocator and the private keys it was given. The chains
-  are copied. A client context may enable TLS 1.2 (`versions`, `tls12_suites`,
-  `sig_algs_cert`); TLS 1.2 on a server, a pre-shared key and a client certificate are refused
-  with `GTLS_ERR_UNSUPPORTED` rather than ignored.
+  are copied. A context of either role may enable TLS 1.2 (`versions`,
+  `tls12_suites`; and a client's `sig_algs_cert`); `sig_algs_cert` on a server,
+  a pre-shared key and a client certificate are refused with
+  `GTLS_ERR_UNSUPPORTED` rather than ignored.
 - **`GTLS_Conn`** (`gtls_conn_new`, `gtls_conn_new_server`, `_start`, `_free`):
   one connection, driven through one interface.
 - **The stream interface** (`record.h`): `gtls_conn_stream_feed`,
@@ -166,7 +168,7 @@ fail. `make test` runs no container. `make fuzz` runs the eight fuzzers
 What it checks is in [`documentation/design.md`](documentation/design.md), with
 the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI),
 RFC 7301 (ALPN), RFC 7685 (padding), RFC 8448 for the known answers, and for
-the TLS 1.2 client RFC 5246, RFC 7627 (extended master secret), RFC 5746
+TLS 1.2 in both roles RFC 5246, RFC 7627 (extended master secret), RFC 5746
 (`renegotiation_info`), RFC 8422 (ECDHE and ECDSA), RFC 9325 and RFC 9155.
 
 ## Status
@@ -222,9 +224,21 @@ answered with `no_renegotiation`), the downgrade sentinels, and
 refusal and its alert, and against OpenSSL's `s_server -tls1_2` for every
 suite, group and scheme, ALPN, the name, and the refusals.
 
+**Built (2026-12-04, later still):** the TLS 1.2 server, beside TLS 1.3 or
+alone: the version settled from `supported_versions` or the legacy version,
+with the downgrade sentinel from a server that could have done 1.3; the
+identity, suite and signature scheme chosen together (by name, then by what
+the key can serve, preferring a chain the client listed the signatures of);
+the extended master secret and the renegotiation signal (extension or SCSV)
+required; and a ClientHello after the handshake answered with
+`no_renegotiation`. Checked in loopback against this library's client, against
+a scripted TLS 1.2 client with a test for every refusal and its alert, and
+against OpenSSL's `s_client -tls1_2` for every suite, group and scheme, ALPN,
+the name, and the refusals.
+
 **Not built, in the order they are planned:** the `http`
-adapter; mutual authentication and revocation in the handshake; TLS 1.2 for
-a server, and TLS 1.2 resumption; QUIC hardening and DTLS.
+adapter; mutual authentication and revocation in the handshake; TLS 1.2
+resumption; QUIC hardening and DTLS.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

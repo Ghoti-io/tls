@@ -46,7 +46,9 @@
  * 1.2, and then says in its random that it could have done 1.3 (RFC 8446
  * section 4.1.3). A server chooses its identity, its TLS 1.2 suite and its
  * signature scheme together, so that the suite names the kind of key the
- * identity has. TLS 1.2 is ECDHE with
+ * identity has, and on a TLS 1.2 connection it keeps nothing to resume: the
+ * session id it sends is empty and ::GTLS_ContextConfig::ticket_count
+ * applies to its TLS 1.3 connections only. TLS 1.2 is ECDHE with
  * an AEAD (::GTLS_ContextConfig::tls12_suites), extended master secret
  * required (RFC 7627), secure renegotiation signalled and renegotiation never
  * done (RFC 5746), under RFC 9325's profile; MD5 and SHA-1 signatures are

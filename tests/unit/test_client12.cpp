@@ -11,12 +11,6 @@
 
 #include "loop.h"
 
-#include <ghoti.io/security/ecdsa_p256.h>
-#include <ghoti.io/security/ecdsa_p384.h>
-#include <ghoti.io/security/hmac.h>
-#include <ghoti.io/security/sha256.h>
-#include <ghoti.io/security/sha384.h>
-
 using namespace gtlstest;
 
 namespace {
@@ -73,96 +67,6 @@ void exchange_and_close(Run12 & t) {
   EXPECT_EQ(recs[0].body, (Bytes{1, 0}));
 }
 
-/** A DER INTEGER for a big-endian unsigned value. */
-Bytes der_uint(const unsigned char * v, size_t n) {
-  while (n > 1 && v[0] == 0) {
-    v++;
-    n--;
-  }
-  Bytes body;
-  if ((v[0] & 0x80) != 0) {
-    body.push_back(0);
-  }
-  body.insert(body.end(), v, v + n);
-  return tlv(0x02, body);
-}
-
-/**
- * A certificate signed with ECDSA under SHA-256 or SHA-384 by the P-256 key
- * (or, with @p p384, the P-384 key) whose scalar is @p signer_tag repeated. A
- * CA's own key is the key of @p key_tag on that curve; a leaf's is the
- * Ed25519 key of @p key_tag, naming example.test, for serverAuth.
- */
-Bytes ecdsa_signed_cert(const std::string & subject, const std::string & issuer, bool ca,
-    unsigned char key_tag, unsigned char signer_tag, bool p384, bool sha384) {
-  const Bytes ec_key_oid = oid(Bytes{0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01});
-  const Bytes curve_oid = p384 ? oid(Bytes{0x2b, 0x81, 0x04, 0x00, 0x22})
-                               : oid(Bytes{0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07});
-  const Bytes sig_alg = seq({oid(Bytes{0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03,
-      static_cast<unsigned char>(sha384 ? 0x03 : 0x02)})});
-  const size_t scalar_len = p384 ? GSEC_ECDSA_P384_LEN : GSEC_ECDSA_P256_LEN;
-  Bytes spki;
-  if (ca) {
-    Bytes pub(p384 ? GSEC_ECDSA_P384_PUBLIC_LEN : GSEC_ECDSA_P256_PUBLIC_LEN);
-    Bytes scalar(scalar_len, key_tag);
-    EXPECT_EQ(p384 ? gsec_ecdsa_p384_public(scalar.data(), pub.data())
-                   : gsec_ecdsa_p256_public(scalar.data(), pub.data()), GSEC_OK);
-    Bytes bits{0x00, 0x04};
-    bits.insert(bits.end(), pub.begin(), pub.end());
-    spki = seq({seq({ec_key_oid, curve_oid}), tlv(0x03, bits)});
-  } else {
-    Bytes bits{0x00};
-    Bytes pub = ed_public(key_tag);
-    bits.insert(bits.end(), pub.begin(), pub.end());
-    spki = seq({seq({oid(Bytes{0x2b, 0x65, 0x70})}), tlv(0x03, bits)});
-  }
-  std::vector<Bytes> exts;
-  exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x13}), Bytes{0x01, 0x01, 0xff},
-      tlv(0x04, ca ? seq({Bytes{0x01, 0x01, 0xff}}) : seq({}))}));
-  if (!ca) {
-    const std::string dns = "example.test";
-    exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x11}),
-        tlv(0x04, seq({tlv(0x82, Bytes(dns.begin(), dns.end()))}))}));
-    exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x25}),
-        tlv(0x04, seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01})}))}));
-  }
-  Bytes tbs = seq({Bytes{0xa0, 0x03, 0x02, 0x01, 0x02}, tlv(0x02, Bytes{0x01, key_tag}), sig_alg,
-      cn_name(issuer), seq({der_time(kNow - 30 * kDay), der_time(kNow + 30 * kDay)}),
-      cn_name(subject), spki, seq({seq(exts)}, 0xa3)});
-  Bytes digest(sha384 ? 48 : 32);
-  if (sha384) {
-    GSEC_Sha384 h;
-    EXPECT_EQ(gsec_sha384_init(&h), GSEC_OK);
-    EXPECT_EQ(gsec_sha384_update(&h, tbs.data(), tbs.size()), GSEC_OK);
-    EXPECT_EQ(gsec_sha384_final(&h, digest.data()), GSEC_OK);
-  } else {
-    GSEC_Sha256 h;
-    EXPECT_EQ(gsec_sha256_init(&h), GSEC_OK);
-    EXPECT_EQ(gsec_sha256_update(&h, tbs.data(), tbs.size()), GSEC_OK);
-    EXPECT_EQ(gsec_sha256_final(&h, digest.data()), GSEC_OK);
-  }
-  unsigned char rs[GSEC_ECDSA_P384_SIG_LEN];
-  Bytes signer(scalar_len, signer_tag);
-  const uint32_t hash = sha384 ? GSEC_HMAC_SHA384 : GSEC_HMAC_SHA256;
-  EXPECT_EQ(p384 ? gsec_ecdsa_p384_sign_digest(signer.data(), hash, digest.data(), digest.size(), rs)
-                 : gsec_ecdsa_p256_sign_digest(signer.data(), hash, digest.data(), digest.size(), rs),
-      GSEC_OK);
-  Bytes bits{0x00};
-  Bytes sig = seq({der_uint(rs, scalar_len), der_uint(rs + scalar_len, scalar_len)});
-  bits.insert(bits.end(), sig.begin(), sig.end());
-  return seq({tbs, sig_alg, tlv(0x03, bits)});
-}
-
-/** An Ed25519 leaf for example.test signed by a P-256 or P-384 root with SHA-256 or SHA-384. */
-std::unique_ptr<Cred> ecdsa_root_cred(bool p384, bool sha384) {
-  std::unique_ptr<Cred> c(new Cred);
-  c->root = ecdsa_signed_cert("ecdsa root", "ecdsa root", true, 9, 9, p384, sha384);
-  c->chain = {ecdsa_signed_cert("leaf", "ecdsa root", false, 3, 9, p384, sha384)};
-  c->pkcs8 = ed_pkcs8(3);
-  c->name = "example.test";
-  c->load_key();
-  return c;
-}
 
 }  // namespace
 

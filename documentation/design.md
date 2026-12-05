@@ -4,12 +4,13 @@
 and (the same day, a second step) the record layer over a stream and the
 server role; and, on 2026-12-04, the TLS 1.2 key schedule and record
 protection, then the TLS 1.2 client (see
-[The TLS 1.2 client](#the-tls-12-client)). What is not built yet is listed
+[The TLS 1.2 client](#the-tls-12-client)), then the TLS 1.2 server (see
+[The TLS 1.2 server](#the-tls-12-server)). What is not built yet is listed
 under [Not here](#not-here).
 
 ## What it is
 
-The TLS 1.3 handshake of RFC 8446, and for a client TLS 1.2 (RFC 5246) under
+The TLS 1.3 handshake of RFC 8446, and TLS 1.2 (RFC 5246) in both roles under
 RFC 9325's profile, as a library that is given bytes and returns bytes. It
 does not read a socket, write a socket, start a timer, or read the
 clock. The caller passes a Unix second to `gtls_conn_feed` for the one thing
@@ -41,10 +42,10 @@ accepts.
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
-| RFC 5246 | TLS 1.2: the client's full handshake (ECDHE, server authentication), the PRF (section 5), the key block and its split (6.3), `Finished` (7.4.9), the AEAD record (6.2.3.3), ChangeCipherSpec, alert levels | a client only; the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); no resumption, no client certificate (a CertificateRequest is refused), no renegotiation (a HelloRequest is answered with `no_renegotiation`); the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
-| RFC 7627 | the extended master secret, the only TLS 1.2 master secret derived; a server that does not echo the extension is refused | |
-| RFC 5746 | `renegotiation_info`, sent empty and required back empty | nothing renegotiates, so no non-empty value is ever valid |
-| RFC 8422 | ECDHE key exchange over X25519, P-256 and P-384, named curves only, uncompressed points; ECDSA and Ed25519 under the ECDHE_ECDSA suites | |
+| RFC 5246 | TLS 1.2: the full handshake in both roles (ECDHE, server authentication), the PRF (section 5), the key block and its split (6.3), `Finished` (7.4.9), the AEAD record (6.2.3.3), ChangeCipherSpec, alert levels | the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); no resumption (a server sends an empty session id and no ticket), no client certificate (a server sends no CertificateRequest, and a client refuses one), no renegotiation (a HelloRequest, or a ClientHello after the handshake, is answered with `no_renegotiation`); the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
+| RFC 7627 | the extended master secret, the only TLS 1.2 master secret derived; a server that does not echo the extension, and a client that does not offer it, is refused | |
+| RFC 5746 | `renegotiation_info`, sent empty and required back empty; a server takes the extension or `TLS_EMPTY_RENEGOTIATION_INFO_SCSV` and answers with the extension | nothing renegotiates, so no non-empty value is ever valid |
+| RFC 8422 | ECDHE key exchange over X25519, P-256 and P-384, named curves only, uncompressed points; ECDSA and Ed25519 under the ECDHE_ECDSA suites; a server's ECDSA key on a curve the client offered | a server requires `supported_groups` (every suite here is ECDHE) |
 | RFC 9325 | the profile: AEAD suites with ECDHE only, extended master secret required, the GCM explicit nonce from the sequence number, the key-usage limit | |
 | RFC 9155 | no MD5 or SHA-1 signature is offered or accepted under TLS 1.2 | |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM and ChaCha20-Poly1305 TLS 1.2 suites' key and IV lengths, and their record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
@@ -86,6 +87,8 @@ NEW -> S_WAIT_CH -> S_WAIT_FIN -> CONNECTED
            |         ^     ^
            |         |     +---EndOfEarlyData---- S_WAIT_EOED (early data accepted)
            +--HelloRetryRequest--> S_WAIT_CH2 --second ClientHello
+           |
+           +--TLS 1.2 ClientHello--> S_WAIT_CKE -> S_WAIT_CCS12 -> S_WAIT_FIN12 -> CONNECTED
 ```
 
 The server builds its whole flight (ServerHello, EncryptedExtensions,
@@ -145,9 +148,10 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   present and no overlap is `no_application_protocol`; a client that offered
   none, or a server with none, gets none.
 
-It sends no CertificateRequest. It refuses, with the
-alert that names the cause: a hello with no `supported_versions` or none that
-offers 1.3 (`protocol_version`); a cookie it never issued; a
+That is the TLS 1.3 choice; a server with TLS 1.2 enabled that settles on 1.2
+makes [its own](#the-tls-12-server). It sends no CertificateRequest. It refuses, with the
+alert that names the cause: a hello that settles on no version the server
+enables (`protocol_version`); a cookie it never issued; a
 missing `supported_groups`, `signature_algorithms` or `key_share`
 (`missing_extension`); nothing in common (`handshake_failure`).
 
@@ -494,7 +498,7 @@ header as additional data, and the outer type says application data
 | certificate does not name the host | `GTLS_ERR_CERT_HOST` | `bad_certificate` |
 | CertificateVerify does not verify (wrong transcript, wrong key) | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
 | Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
-| (server) no `supported_versions`, or none naming 1.3 | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
+| (server) no version in common: `supported_versions` naming none the server enables; without it, a legacy version below TLS 1.2, or any hello at a server without 1.2 | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
 | (server) `pre_shared_key` not last, or a binder count that differs | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server) `pre_shared_key` or `early_data` that does not parse | `GTLS_ERR_CORRUPT` | `decode_error` |
 | (server) a binder that does not verify, or is the wrong length for the PSK | `GTLS_ERR_MISMATCH` | `decrypt_error` |
@@ -513,6 +517,14 @@ header as additional data, and the outer type says application data
 | (server) a second ClientHello that changes more than allowed, or asks for a group not offered | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server) a second ClientHello that still needs a retry | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
+| (server, TLS 1.2) no `extended_master_secret`, neither renegotiation signal, no `supported_groups`, or no `signature_algorithms` | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |
+| (server, TLS 1.2) a `renegotiation_info` that is not empty | `GTLS_ERR_PROTOCOL` | `handshake_failure` |
+| (server, TLS 1.2) compression without the null method, `ec_point_formats` without uncompressed, a second ClientHello (after a HelloRetryRequest) that settles on 1.2, a ClientKeyExchange point of the wrong length or form or one the curve refuses | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (server, TLS 1.2) an `extended_master_secret` with a body, a ClientKeyExchange that does not parse, a Finished of another length than 12 | `GTLS_ERR_CORRUPT` | `decode_error` |
+| (server, TLS 1.2) no group in common, or no suite that some candidate identity can serve with a scheme the client listed (never MD5, SHA-1 or SHA-224) and, for an ECDSA key, on a curve the client listed | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
+| (server, TLS 1.2) anything but a ClientKeyExchange after the flight (a Certificate included), a message where the ChangeCipherSpec is due, a ChangeCipherSpec anywhere else, a second one, or one whose body is not the single byte 1; anything after ClientKeyExchange in its record; a post-handshake message that is not a ClientHello | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (server, TLS 1.2) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
+| (server, TLS 1.2) more ClientHellos after the handshake than `max_renegotiations` | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | (client, TLS 1.2) a ServerHello below TLS 1.2 | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
 | (client, TLS 1.2) the TLS 1.1 sentinel in the server's random, or the TLS 1.2 one from a client that offered 1.3 | `GTLS_ERR_DOWNGRADE` | `illegal_parameter` |
 | (client, TLS 1.2) a legacy version above 1.2, the HelloRetryRequest random without `supported_versions`, `supported_versions` naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
@@ -528,7 +540,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a CertificateRequest | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |
 | (client, TLS 1.2) a ChangeCipherSpec anywhere but after the client's Finished has gone, a second one, one under keys, one whose body is not the single byte 1; anything after ServerHelloDone in its record; a post-handshake message that is not a HelloRequest | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, TLS 1.2) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
-| (client, TLS 1.2) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
+| (TLS 1.2, either role) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
 | (client, TLS 1.2) more HelloRequests than `max_renegotiations`, during the handshake and after it together | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
@@ -537,7 +549,7 @@ header as additional data, and the outer type says application data
 | more KeyUpdates than `max_key_updates` with no application data of non-zero length between them | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | more than `max_empty_records` empty application-data records in a row | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | more ignored warnings than `max_warning_alerts` in a connection (`user_canceled`; under TLS 1.2 also `unrecognized_name` and the certificate warnings) | `GTLS_ERR_LIMIT` | `unexpected_message` |
-| (client, TLS 1.2) a warning-level alert of an always-fatal type, of a type neither RFC 5246 nor RFC 6066 names, or `no_renegotiation` | `GTLS_ERR_ALERT` | none |
+| (TLS 1.2, either role) a warning-level alert of an always-fatal type, of a type neither RFC 5246 nor RFC 6066 names, or `no_renegotiation` | `GTLS_ERR_ALERT` | none |
 | the peer sent a fatal alert | `GTLS_ERR_ALERT` | none |
 | the stream ended without close_notify | `GTLS_ERR_TRUNCATED` | none |
 
@@ -550,7 +562,8 @@ received is `GTLS_ERR_LIMIT`, `unexpected_message`), `max_empty_records` (the
 first empty application-data record is `GTLS_ERR_LIMIT`, `unexpected_message`),
 `max_warning_alerts` (the first ignored warning is `GTLS_ERR_LIMIT`,
 `unexpected_message`), `max_renegotiations` (the first HelloRequest on a
-TLS 1.2 connection, during the handshake or after it, is `GTLS_ERR_LIMIT`,
+TLS 1.2 connection, during the handshake or after it, or at a server the
+first ClientHello after the handshake, is `GTLS_ERR_LIMIT`,
 `unexpected_message`),
 `max_ticket_bytes` (a client
 keeps no ticket and a server tries no identity; a server with ticket keys is refused
@@ -768,7 +781,7 @@ the path cannot be reached).
 ## The TLS 1.2 client
 
 A client context enables TLS 1.2 with `GTLS_ContextConfig::versions`, beside
-TLS 1.3 or alone; the server role is 1.3 only. A connection of such a context
+TLS 1.3 or alone; a server's is [below](#the-tls-12-server). A connection of such a context
 is the stream interface's only: TLS 1.2 has no epochs to hand out, and QUIC is
 1.3 only (RFC 9001 section 4.2), so the message interface answers
 `GTLS_ERR_INVALID`. `GCERT_SIG_ECDSA_SHA512` (0x0603) is accepted in
@@ -880,6 +893,107 @@ would refuse anyway, with the same alert; what they add is the order. They
 come before the signature is verified, so a malformed point under a bad
 signature is `illegal_parameter`, not `decrypt_error`, and that is what
 their plants are seen to fail on.
+
+## The TLS 1.2 server
+
+A server context enables TLS 1.2 with `GTLS_ContextConfig::versions`, beside
+TLS 1.3 or alone, under the same rules as a client's (the stream interface
+only; `GCERT_SIG_ECDSA_SHA512` only with 1.2 alone). Its `tls12_suites` are
+the ones it accepts, in its own order, which wins. With 1.2 alone, some suite
+must pair with a listed scheme and with the key of one of its identities, or
+no client could complete. `sig_algs_cert` stays refused on a server: it
+would describe the certificates a client sends, and no client certificate is
+asked for.
+
+**The version.** `supported_versions` governs when it is there: 1.3 if the
+client offers it and the server enables it, else 1.2 on the same terms. A
+hello without it is a 1.2 hello if its legacy version is 1.2 or above. No
+version in common is `protocol_version`; a second ClientHello, after a
+HelloRetryRequest (which means 1.3), that would settle on 1.2 is
+`illegal_parameter`. A server that enables both therefore answers 1.3 to
+every client that offers it, and 1.2 to one that offers only 1.2, with the
+downgrade sentinel of RFC 8446 section 4.1.3 in the last eight bytes of its
+random; a 1.2-only server writes none. `gtls_conn_version` reports 0x0303
+from the moment the ServerHello is built. Compression: a server without 1.2
+requires exactly the null method, as it always did; one with 1.2 requires
+null among the client's methods (RFC 5246 section 7.4.1.2) and, once the
+version is 1.3, exactly null again.
+
+**What the hello must carry.** `extended_master_secret` (RFC 7627 section
+5.3 lets a server abort a full handshake without it); the renegotiation
+signal, either the empty `renegotiation_info` or
+`TLS_EMPTY_RENEGOTIATION_INFO_SCSV` (RFC 5746 section 3.6; with both, the
+extension governs, and it must be empty); `supported_groups`, since every
+suite here is ECDHE and RFC 8422 section 5.1 forbids an ECC suite the server
+cannot hold to the client's curves; and `signature_algorithms` (RFC 9155
+section 2). Missing, each is `GTLS_ERR_UNSUPPORTED` with
+`handshake_failure`. `ec_point_formats`, when sent, must include
+uncompressed. What 1.3 alone defines (`key_share`, `pre_shared_key`,
+`psk_key_exchange_modes`, `early_data`, `cookie`, `post_handshake_auth`) is
+ignored, as a 1.2 server ignores any extension it does not know: refusing
+them would refuse the dual clients 1.2 exists to serve. Nothing is early
+data, no ticket is looked at, and the session id sent back is empty, since
+nothing is kept to resume. `TLS_FALLBACK_SCSV` is ignored as an unknown suite: RFC 8996 section 1.1
+retires it in favor of the downgrade sentinel, which this server writes.
+
+**The joint choice.** The group is the first of the server's that the client
+offered. The identity, the suite and the scheme are chosen together, because
+a 1.2 suite names the kind of key that signs. The candidates are the
+identities whose names match the client's `server_name` exactly, then those
+a wildcard serves, then the default, as under 1.3; a set none of which can
+serve gives way to the next. Within a set the server's suites are walked in
+its order, and the first that some candidate (in configured order) can serve
+is taken: the key must be of the suite's kind, an ECDSA key's curve must be
+among the client's groups (RFC 8422 section 5.1.3), and the scheme is the
+first of the server's own list that the client offered and the key can make
+as 1.2 reads it, which is never MD5, SHA-1 or SHA-224. Under 1.2 an ECDSA
+code names the hash alone, so a P-384 key signs with 0x0403 when that comes
+first. With more than one identity, one whose chain the client listed the
+signatures of (`signature_algorithms_cert`, else `signature_algorithms`) is
+preferred, and failing that, any; with one identity the list decides nothing
+and is not read. ALPN and the `server_name` acknowledgement are as under 1.3.
+
+**The flight and the states.** ServerHello, Certificate, ServerKeyExchange
+(a fresh point on the group, signed over both randoms and the parameters,
+RFC 8422 section 5.4) and ServerHelloDone go out together in the clear; then
+`S_WAIT_CKE`. The ClientKeyExchange must carry a point of exactly the group's
+length and form (`illegal_parameter`); the premaster secret, the extended
+master secret over the session hash (the transcript through
+ClientKeyExchange) and both directions' keys follow, and the premaster
+secret is wiped. Then `S_WAIT_CCS12`, where only the client's
+ChangeCipherSpec may come (a message there, or anything after the
+ClientKeyExchange in its record, is `unexpected_message`), and which alone
+switches the read keys; then `S_WAIT_FIN12` for the client's Finished under
+them. A Finished that verifies is answered with the server's ChangeCipherSpec
+and its Finished under its own keys, the master secret is wiped, since
+nothing resumes, and the connection is connected. `test_state` counts the
+three states with the rest, and the fuzz-seed denominators leave them out
+until TLS 1.2 seeds exist.
+
+**After the handshake** it is the client's rules, seen from the other side:
+every record says 1.2, alert levels count from the ServerHello on, and the
+key-usage close ends the connection where 1.3 would update. A ClientHello
+asks to renegotiate, which this server never does: it is answered with a
+warning `no_renegotiation` (RFC 5746 section 4.2) and discarded unread, so
+that a malformed one costs its sender no more than a well-formed one, up to
+`max_renegotiations`, past which it is `GTLS_ERR_LIMIT` with
+`unexpected_message`. Any other handshake message is `unexpected_message`.
+No NewSessionTicket is ever sent on a 1.2 connection, whatever the ticket
+keys; TLS 1.2 resumption is not built.
+
+**The scripted client.** `tests/sim.h` has a TLS 1.2 client built from this
+library's own key schedule and record functions, as the scripted server is,
+that answers a server's flight from a ClientHello the test builds, with a
+knob per defect. `test_server12` runs every suite, group, scheme and key kind
+in loopback with this library's client, the choice and the hello's rules,
+and the client's flight record by record; `test_server12sim` runs every row
+of the server's table against the scripted client, each with the alert seen
+on the wire, the sentinel included as a real downgrade.
+
+The point checks of the ClientKeyExchange refuse what the key agreement
+would refuse anyway, with the same alert, and unlike the client's they come
+before nothing that could tell the two apart, so no plant of theirs can be
+seen to fail; the tests pin the refusal of every malformed shape either way.
 
 ## Known answers and the seams
 
@@ -1000,7 +1114,22 @@ from a write and from a close), the 1.2 seal, `signature_algorithms_cert`
 curve and hash disagree), and the context's rules (the message interface, a
 server, QUIC, ECDSA with SHA-512 and only in a 1.2-only context, the
 handshake-scheme rule, a session offer, 1.2 suites without 1.2, and the
-suite-scheme pairing).
+suite-scheme pairing); and for the TLS 1.2 server, the version rules (the
+legacy version, `supported_versions` over it, no 1.2 after a retry), each
+requirement of the hello (extended master secret, the renegotiation signal
+and its empty value, point formats, compression), both halves of the
+sentinel (written by a dual server, not by a 1.2-only one), each part of the
+joint choice (the suite and group offered, the key's fit to the suite, both
+ECDSA curves, the scheme offered and fitting, the preferred chain and the
+version its signatures are read under, the list left unread with one identity, the name's acknowledgement), the
+ServerKeyExchange's randoms, the ClientKeyExchange's key agreement, the
+session hash, the read half of the key block and the write key's limit, both
+Finished labels, the client's Finished check and the transcript the server's
+covers, the wipes of the premaster and master secrets, the message each
+waiting state takes (and none where the ChangeCipherSpec is due), the
+ChangeCipherSpec's state and the end of the ClientKeyExchange's record, the
+alert levels at a server, the renegotiation refusal and its cap, any other
+post-handshake message, and no ticket on a 1.2 connection.
 A planted copy that does not compile has caught nothing, and `controls.sh` says
 so rather than counting it. The one check on a ticket with no plant is the AEAD
 tag: `security` wipes the plaintext of a ciphertext whose tag fails, so the
@@ -1066,6 +1195,29 @@ the ServerKeyExchange signature checked over the wrong random, a ServerHello
 without extended master secret taken, a HelloRequest left unanswered, and
 the 1.2 sentinel taken as a downgrade by a client that offered 1.2 alone.
 
+**TLS 1.2 is in the population for this library's server too**, against
+`s_client -tls1_2`: each suite, each group, each signature scheme on its key
+kind (ECDSA with SHA-256 from a P-384 key among them), a server with both
+versions meeting a client with 1.2 alone (the sentinel in its random, which
+that client takes as what it is), a 1.2-only server meeting an `s_client`
+with both versions (no sentinel, which that client would refuse), ALPN, and
+the identity the client's name picks among several, seen by the chain
+OpenSSL verifies the name against. `s_client` names a 1.2 ECDSA scheme by a
+curve (`ecdsa_secp256r1_sha256` for 0x0403 whatever the key) and prints no
+`Ciphersuite:` line for 1.2, so those cases read the scheme from its 1.2 name
+and the suite from `Cipher is`. The refusals: a client without extended
+master secret (this server's `handshake_failure`), a client with TLS 1.1 at
+most (`protocol_version`), a client offering SHA-1 signatures alone and one
+with no suite in common (`handshake_failure`), a name that does not match
+(OpenSSL's `bad_certificate`), no ALPN overlap (`no_application_protocol`),
+and a client that renegotiates (OpenSSL reports the warning
+`no_renegotiation` and ends the connection with `handshake_failure`). Five
+more interop plants are for the 1.2 server: its Finished under the client's
+label, its ServerKeyExchange signed over the randoms in the wrong order, a
+ClientHello without extended master secret taken, a ClientHello after the
+handshake left unanswered, and the sentinel written by a server that cannot
+do 1.3.
+
 **Resumption is in the population, in both roles.** This library's server
 issues tickets under a key the example program draws, and a first `s_client`
 saves its session (`-sess_out`) for a second connection to offer (`-sess_in`).
@@ -1097,7 +1249,7 @@ to start than the delay could have its input closed before its handshake was don
 and the case would fail for a reason that was not in the library.
 
 **Early data is in the population, in both roles** (25 cases; the population is
-167, of which 148 interoperate and 19 are refused for their declared reasons).
+212, of which 186 interoperate and 26 are refused for their declared reasons).
 The second connection of a resumption sends bytes ahead of the server's answer:
 accepted for every suite and group, with ALPN and in compatibility mode; refused
 by a HelloRetryRequest, by a replay (the third connection offers the first's
@@ -1148,7 +1300,7 @@ covers here. The tag comparison is `security`'s, with its own gate there.
 ## Not here
 
 Client authentication and `CertificateRequest` (the server never sends one,
-and a TLS 1.2 client refuses one); TLS 1.2 for a server, TLS 1.2 resumption,
+and a TLS 1.2 client refuses one); TLS 1.2 resumption
 and TLS 1.2 on the message interface; the TLS 1.2 master secret without RFC
 7627's extension, RSA key exchange and CBC suites, which will not be built;
 renegotiation, which will not be built either;
