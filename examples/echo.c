@@ -102,12 +102,15 @@
  *                    connection is closed by shutting down its sending side
  *                    and reading what the peer still sends, for at most two
  *                    seconds, so that bytes left unread do not reset the
- *                    connection and take the alert with them
+ *                    connection and take the alert with them. A failed
+ *                    accept that may pass (a signal, a connection the peer
+ *                    gave up on, a lack of descriptors or memory) is tried
+ *                    again. Refused with --connections
  *   --http           answer each request that ends with an empty line with
  *                    one record holding a short HTTP response, instead of
  *                    echoing: what a test suite written against web servers
  *                    expects, and one answer however the request was cut
- *                    into records (server)
+ *                    into records (server; refused on a client)
  *   --early-text T   the bytes a client sends as early data on a resumed
  *                    connection; if the server refuses them it sends them
  *                    again as ordinary data (client)
@@ -141,6 +144,7 @@ int main(void) {
 #else
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -218,6 +222,7 @@ typedef struct Options {
   unsigned tickets;
   unsigned ticket_lifetime;
   unsigned connections;
+  int connections_given;
   int rekey;
   int rename_key;
   int64_t advance;
@@ -448,6 +453,7 @@ static int parse_options(int argc, char ** argv, Options * o) {
       o->ticket_lifetime = (unsigned)atoi(v);
     } else if (word_is(a, "--connections")) {
       o->connections = (unsigned)atoi(v);
+      o->connections_given = 1;
     } else if (word_is(a, "--gate")) {
       o->gate = v;
     } else if (word_is(a, "--resumes")) {
@@ -524,6 +530,11 @@ static int parse_options(int argc, char ** argv, Options * o) {
   if (o->port <= 0 || o->port > 65535 || (!o->server && (o->host == NULL || o->keep_serving))) {
     return -1;
   }
+  /* Options that mean nothing for the role, or say two things about how
+   * many connections to serve, are refused rather than ignored. */
+  if ((!o->server && o->http) || (o->keep_serving && o->connections_given)) {
+    return -1;
+  }
   if (o->expect == NULL) {
     o->expect = o->message;
   }
@@ -561,17 +572,46 @@ static int listen_on(const Options * o) {
   return fd;
 }
 
+/**
+ * The next connection. A server that keeps serving waits as long as it
+ * takes, and goes on past an error that is about one connection or a
+ * passing shortage rather than the listening socket: a signal (EINTR), a
+ * connection the peer gave up before it was taken (ECONNABORTED), and too
+ * many files or too little memory for the moment (EMFILE, ENFILE, ENOBUFS,
+ * ENOMEM), after a pause, so that a shortage is not a busy loop. Any other
+ * error, and any error at all for a server that does not keep serving, ends
+ * it.
+ */
 static int accept_on(int listener, int forever) {
-  struct pollfd p = {listener, POLLIN, 0};
-  int ready;
+  for (;;) {
+    struct pollfd p = {listener, POLLIN, 0};
+    int ready = poll(&p, 1, 30000);
+    int fd;
 
-  do {
-    ready = poll(&p, 1, 30000);
-  } while (forever && ready == 0);
-  if (ready <= 0) {
+    if (ready == 0 && forever) {
+      continue;
+    }
+    if (ready < 0 && forever && errno == EINTR) {
+      continue;
+    }
+    if (ready <= 0) {
+      return -1;
+    }
+    fd = accept(listener, NULL, NULL);
+    if (fd >= 0 || !forever) {
+      return fd;
+    }
+    if (errno == EINTR || errno == ECONNABORTED) {
+      continue;
+    }
+    if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) {
+      struct timespec ts = {0, 100 * 1000 * 1000};
+
+      nanosleep(&ts, NULL);
+      continue;
+    }
     return -1;
   }
-  return accept(listener, NULL, NULL);
 }
 
 static int connect_to(const Options * o) {
@@ -601,7 +641,6 @@ static int connect_to(const Options * o) {
   return -1;
 }
 
-/** Send everything the connection has queued. A short write is only a short write. */
 /**
  * Close the sending side and read until the peer closes, or for two seconds.
  * A refused peer is often still sending (the rest of an oversized hello) when
@@ -637,6 +676,7 @@ static void linger_close(int fd) {
   }
 }
 
+/** Send everything the connection has queued. A short write is only a short write. */
 static int flush_out(GTLS_Conn * conn, int fd) {
   for (;;) {
     const unsigned char * p = NULL;
@@ -939,14 +979,19 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       continue;
     }
     if (o->server && o->http && echo_len > 0) {
-      /* A request is answered once it is whole; what follows it waits for its own end. A buffer
-       * filled with no end in it is dropped, so that reading goes on. */
+      /* A request is answered once it is whole, at whichever end comes first, an empty line
+       * ended by CRLF or by a bare LF; what follows it waits for its own end. A buffer filled
+       * with no end in it is dropped but for its last three bytes, which may be the start of
+       * an end the next read completes, so that reading goes on. */
       static const char reply[] = "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n";
-      const char * end = find_text((const char *)echo, echo_len, "\r\n\r\n");
-      size_t cut = end != NULL ? (size_t)(end - (const char *)echo) + 4u : 0u;
+      const char * crlf = find_text((const char *)echo, echo_len, "\r\n\r\n");
+      const char * lf = find_text((const char *)echo, echo_len, "\n\n");
+      size_t cut = 0;
 
-      if (end == NULL && (end = find_text((const char *)echo, echo_len, "\n\n")) != NULL) {
-        cut = (size_t)(end - (const char *)echo) + 2u;
+      if (crlf != NULL && (lf == NULL || crlf < lf)) {
+        cut = (size_t)(crlf - (const char *)echo) + 4u;
+      } else if (lf != NULL) {
+        cut = (size_t)(lf - (const char *)echo) + 2u;
       }
       if (cut != 0) {
         size_t w = 0;
@@ -960,7 +1005,8 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
         continue;
       }
       if (echo_len == sizeof echo) {
-        echo_len = 0;
+        memmove(echo, echo + echo_len - 3u, 3u);
+        echo_len = 3u;
       }
     } else if (o->server && echo_len > 0) {
       size_t w = 0;
@@ -986,6 +1032,16 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       closed = 1;
       (void)flush_out(conn, fd);
       break;
+    }
+    /* Data the connection already holds is taken before waiting on the socket, which may never
+     * be woken for it: a server whose buffer filled left the rest of a record unread. */
+    if (o->server && echo_len < sizeof echo) {
+      size_t k = 0;
+
+      if (gtls_conn_read(conn, echo + echo_len, sizeof echo - echo_len, &k) == GTLS_OK && k != 0) {
+        echo_len += k;
+        continue;
+      }
     }
     p.fd = fd;
     p.events = POLLIN;
