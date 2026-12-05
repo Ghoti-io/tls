@@ -564,7 +564,11 @@ fail	WrongMessageType-TLS13-ServerCertificate-TLS	before the server's Finished t
 fail	WrongMessageType-TLS13-ServerCertificateVerify-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
 fail	WrongMessageType-TLS13-ServerFinished-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
 
+unimplemented	(context)	the configuration the flags ask for is one gtls_context_new refuses
+unimplemented	*	too many flags
 unimplemented	-accepted-peer-cert-types	raw public keys (RFC 7250) are not built
+unimplemented	-advertise-alpn	a NUL inside an ALPN protocol name
+unimplemented	-advertise-alpn	an empty ALPN protocol or a truncated list, which the context refuses
 unimplemented	-advertise-empty-npn	NPN is not built (ALPN is)
 unimplemented	-advertise-npn	NPN is not built (ALPN is)
 unimplemented	-allow-hint-mismatch	the split handshake and its hints are BoringSSL's own
@@ -573,11 +577,19 @@ unimplemented	-alps-use-new-codepoint	ALPS (application_settings) is not built
 unimplemented	-application-settings	ALPS (application_settings) is not built
 unimplemented	-available-client-cert-types	raw public keys (RFC 7250) are not built
 unimplemented	-available-trust-anchors	trust anchor identifiers are not built
+unimplemented	-cbc-record-splitting	CBC suites are not built
 unimplemented	-cert-file	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
 unimplemented	-cert-properties	trust anchor identifiers are not built
+unimplemented	-cipher	TLS 1.2 suites for a context without TLS 1.2
+unimplemented	-cipher	a repeated suite, which the context refuses
+unimplemented	-cipher	a suite this library does not have, or BoringSSL's rule language
+unimplemented	-cipher	no suite this library has
+unimplemented	-cipher	suites of equal preference: the context's suite list is a strict order
 unimplemented	-cnsa-202407	BoringSSL's compliance policies are its own
 unimplemented	-cnsa1-202603	BoringSSL's compliance policies are its own
 unimplemented	-cnsa2-202603	BoringSSL's compliance policies are its own
+unimplemented	-curves	a group this library does not have
+unimplemented	-curves	a repeated group, which the context refuses
 unimplemented	-curves-flags	an option of BoringSSL's own shim
 unimplemented	-defer-alps	ALPS (application_settings) is not built
 unimplemented	-dtls	DTLS is not built
@@ -593,6 +605,7 @@ unimplemented	-expect-certificate-types	client authentication is not built: a cl
 unimplemented	-expect-channel-id	Channel ID is not built
 unimplemented	-expect-cipher-aes	the API reports no such value
 unimplemented	-expect-client-ca-list	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-expect-early-data-reason	a reason for refusing early data that the API does not report
 unimplemented	-expect-msg-callback	the API has no such callback
 unimplemented	-expect-no-session	the API reports no such value
 unimplemented	-expect-no-session-id	a server resumes by ticket alone and issues no session ids
@@ -616,6 +629,7 @@ unimplemented	-fips-202205	BoringSSL's compliance policies are its own
 unimplemented	-fips-202609	BoringSSL's compliance policies are its own
 unimplemented	-forbid-renegotiation-after-handshake	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
 unimplemented	-handshake-twice	an option of BoringSSL's own shim
+unimplemented	-host-name	a host name gtls_conn_new refuses (an IP address or a malformed name)
 unimplemented	-initial-timeout-duration-ms	DTLS is not built
 unimplemented	-install-cert-compression-algs	certificate compression (RFC 8879) is not built
 unimplemented	-install-ddos-callback	the API has no such callback
@@ -625,12 +639,17 @@ unimplemented	-key-shares	the client sends one key share, for its first group; w
 unimplemented	-max-cert-list	the certificate size cap is a GTLS_Limits field, not a per-test value
 unimplemented	-max-send-fragment	the API has no record size setting
 unimplemented	-max-version	TLS below 1.2 is not built
+unimplemented	-max-version	a version this library does not have (DTLS, or one it does not know)
+unimplemented	-min-version	a minimum version above the maximum leaves no version
+unimplemented	-min-version	a version this library does not have (DTLS, or one it does not know)
 unimplemented	-mtu	DTLS is not built
 unimplemented	-must-match-issuer	trust anchor identifiers are not built
 unimplemented	-new-delegated-credential	delegated credentials are not built
 unimplemented	-new-psk-credential	external PSKs are not built (the PSK fields are reserved)
 unimplemented	-new-rpk-credential	raw public keys (RFC 7250) are not built
 unimplemented	-new-spake2plusv1-credential	PAKE credentials are not built
+unimplemented	-new-x509-credential	a credential without both a chain and a key
+unimplemented	-new-x509-credential	more credentials than the shim holds
 unimplemented	-no-key-shares	the client always sends a key share
 unimplemented	-no-legacy-server-connect	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
 unimplemented	-no-op-extra-handshake	an option of BoringSSL's own shim
@@ -655,6 +674,7 @@ unimplemented	-on-resume-read-with-unfinished-write	an option of BoringSSL's own
 unimplemented	-on-resume-retain-only-sha256-client-cert	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
 unimplemented	-on-resume-shim-initial-write	an option of BoringSSL's own shim
 unimplemented	-on-resume-verify-fail	the API has no such callback
+unimplemented	-on-retry-*	a retry-scoped flag that changes the configuration: the retry is the same connection
 unimplemented	-on-retry-expect-no-session	the API reports no such value
 unimplemented	-peek-then-read	the API has no peek
 unimplemented	-permute-extensions	the ClientHello's extension order is fixed
@@ -673,6 +693,7 @@ unimplemented	-renegotiate-once	renegotiation is never done (RFC 5746 signalled,
 unimplemented	-request-server-padding	the server padding extension is not built
 unimplemented	-requested-trust-anchors	trust anchor identifiers are not built
 unimplemented	-require-any-client-certificate	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-resume-count	more resumptions than the shim makes
 unimplemented	-resumption-across-names-enabled	the API reports no such value
 unimplemented	-reverify-on-resume	the API has no such callback
 unimplemented	-select-empty-next-proto	NPN is not built (ALPN is)
@@ -683,6 +704,9 @@ unimplemented	-server-supported-groups-hint	the client sends one key share, for 
 unimplemented	-server-supports-padding	the server padding extension is not built
 unimplemented	-session-id-context	a server resumes by ticket alone and issues no session ids
 unimplemented	-signed-cert-timestamps	signed certificate timestamps are not built
+unimplemented	-signing-prefs	a repeated signature scheme, which the context refuses
+unimplemented	-signing-prefs	a signature scheme this library does not have
+unimplemented	-signing-prefs	signing preferences of one credential among several: the context has one list for all
 unimplemented	-srtp-profiles	DTLS-SRTP is not built
 unimplemented	-ticket-key	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-tls-unique	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
@@ -696,7 +720,10 @@ unimplemented	-use-old-client-cert-callback	client authentication is not built: 
 unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-use-ticket-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-verify-fail	the API has no such callback
+unimplemented	-verify-peer	a client always verifies the server, so -verify-peer cannot be scoped to some connections
 unimplemented	-verify-peer	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-verify-prefs	a repeated signature scheme, which the context refuses
+unimplemented	-verify-prefs	a signature scheme this library does not have
 unimplemented	-verify-prefs	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
 unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
 unimplemented	-write-different-record-sizes	the API has no record size setting

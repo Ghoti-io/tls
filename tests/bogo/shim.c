@@ -34,6 +34,10 @@
  *   - The runner passes `-port`, `-shim-id` and `-ipv6`. For each connection
  *     the shim dials the loopback (IPv6 with -ipv6), sends the shim id as a
  *     64-bit little-endian integer, and runs the test over that connection.
+ *   - Run with `-transcript-dir`, the runner also passes `-write-settings
+ *     DIR/PROTOCOL/SIDE/TEST-`, a prefix for files of its own. The shim
+ *     writes nothing there; it takes the test's name from it, so that the
+ *     reason it gives for a test it cannot run names the test.
  *   - Success is exit status 0 with nothing on stderr. Failure is another
  *     status with the reason on stderr, where the runner looks for the error
  *     a test expects through the ErrorMap of tests/bogo/config.json. A
@@ -53,7 +57,9 @@
  *   - Early data the server refused is taken back (gtls_conn_early_resend)
  *     and checked to be exactly what was written, and is not sent again: in
  *     the runner's model a refused early write is abandoned, and the runner
- *     writes first.
+ *     writes first. `-expect-early-data-reason` is checked exactly for the
+ *     reasons the API establishes (early_reason); a test that expects one it
+ *     cannot establish is unimplemented.
  *   - `-resume-count N` asks for N more connections, each offering the
  *     session the one before it was sent (a client) or resuming under the
  *     ticket key the first used (a server). A flag written `-on-initial-X`,
@@ -112,19 +118,24 @@ static void say(const char * fmt, ...) {
   va_end(ap);
 }
 
+/** The runner's name for this test, from `-write-settings`; "" without it. */
+static char g_test_name[256];
+
 /**
  * Say why the test cannot run, and append the same to the file
- * $GTLS_BOGO_LOG names when it is set: the runner keeps no shim output for an
- * unimplemented test, so that file is how the gate learns which reasons it
- * met, and that every one of them is in tests/bogo/reasons.txt.
+ * $GTLS_BOGO_LOG names when it is set, as `test<TAB>flag<TAB>why`: the runner
+ * keeps no shim output for an unimplemented test, so that file is how the
+ * gate learns which reason each test met, and that every one of them is in
+ * tests/bogo/reasons.txt. Every exit with EXIT_UNIMPLEMENTED comes through
+ * here, once.
  */
 static int unimplemented(const char * flag, const char * why) {
   const char * log = getenv("GTLS_BOGO_LOG");
 
   say("unimplemented: %s: %s\n", flag, why);
   if (log != NULL && log[0] != '\0') {
-    char line[512];
-    int n = snprintf(line, sizeof line, "%s\t%s\n", flag, why);
+    char line[1024];
+    int n = snprintf(line, sizeof line, "%s\t%s\t%s\n", g_test_name, flag, why);
     int fd = open(log, O_WRONLY | O_APPEND | O_CREAT, 0644);
 
     /* One write of one short line to an O_APPEND file: the runner's workers
@@ -318,6 +329,9 @@ static int parse_int(const char * v, long lo, long hi, long * out) {
 /* A value a flag carries that the API cannot express makes the test
  * unimplemented, as an unknown flag does: the shim cannot configure it. */
 #define BAD_VALUE (-2)
+/* Why the last BAD_VALUE was returned: the reason the shim gives as it exits 89. */
+static const char * g_bad_why;
+#define BAD(why) (g_bad_why = (why), BAD_VALUE)
 
 static Cred * current_cred(Conf * c) {
   return c->cred_count != 0 ? &c->creds[c->cred_count - 1] : &c->legacy;
@@ -367,7 +381,7 @@ static int f_version(Conf * c, const char * name, const char * value) {
     return -1;
   }
   if (v < 0x0301 || v > 0x0304) {
-    return BAD_VALUE;   /* a DTLS version, or none this library knows */
+    return BAD("a version this library does not have (DTLS, or one it does not know)");
   }
   if (word_is(name, "-min-version")) {
     c->min_version = (int)v;
@@ -389,11 +403,11 @@ static int f_curves(Conf * c, const char * name, const char * value) {
     return -1;
   }
   if (!known_group(v) || c->group_count >= MAX_LIST) {
-    return BAD_VALUE;
+    return BAD("a group this library does not have");
   }
   for (size_t i = 0; i < c->group_count; i++) {
     if (c->groups[i] == (GTLS_Group)v) {
-      return BAD_VALUE;   /* the library refuses a repeated group; the runner never sends one */
+      return BAD("a repeated group, which the context refuses");
     }
   }
   c->groups[c->group_count++] = (GTLS_Group)v;
@@ -424,11 +438,11 @@ static int add_scheme(GCERT_SigScheme * list, size_t * count, const char * value
     return -1;
   }
   if (!known_scheme(v) || *count >= MAX_LIST) {
-    return BAD_VALUE;
+    return BAD("a signature scheme this library does not have");
   }
   for (size_t i = 0; i < *count; i++) {
     if (list[i] == (GCERT_SigScheme)v) {
-      return BAD_VALUE;
+      return BAD("a repeated signature scheme, which the context refuses");
     }
   }
   list[(*count)++] = (GCERT_SigScheme)v;
@@ -438,7 +452,7 @@ static int add_scheme(GCERT_SigScheme * list, size_t * count, const char * value
 static int f_signing_prefs(Conf * c, const char * name, const char * value) {
   (void)name;
   if (c->cred_count != 0) {
-    return BAD_VALUE;   /* preferences of one credential among several: not expressible */
+    return BAD("signing preferences of one credential among several: the context has one list for all");
   }
   return add_scheme(c->signing, &c->signing_count, value);
 }
@@ -474,12 +488,15 @@ static int suite12_by_name(const char * s, size_t n, GTLS_Tls12Suite * out) {
 /**
  * `-cipher`: a list of suite names separated by `:`, where a group in
  * brackets with `|` between its names is of equal preference. Only exact
- * names of the six suites this library has are read (a group of equal
- * preference is taken in its written order); BoringSSL's rule language
- * (`ALL`, `!AES`, `AES128`, ...) and every other suite are not expressible.
+ * names of the six suites this library has are read; a bracketed group of
+ * one name is that name, a group of two or more has no equivalent (the
+ * context's list is a strict order), and BoringSSL's rule language (`ALL`,
+ * `!AES`, `AES128`, ...) and every other suite are not expressible.
  */
 static int f_cipher(Conf * c, const char * name, const char * value) {
   const char * p = value;
+  int in_group = 0;
+  size_t group_names = 0;
 
   (void)name;
   c->suite12_count = 0;
@@ -490,21 +507,30 @@ static int f_cipher(Conf * c, const char * name, const char * value) {
       GTLS_Tls12Suite s;
 
       if (suite12_by_name(p, n, &s) != 0 || c->suite12_count >= 6) {
-        return BAD_VALUE;
+        return BAD("a suite this library does not have, or BoringSSL's rule language");
       }
       for (size_t i = 0; i < c->suite12_count; i++) {
         if (c->suites12[i] == s) {
-          return BAD_VALUE;
+          return BAD("a repeated suite, which the context refuses");
         }
+      }
+      if (in_group && ++group_names > 1) {
+        return BAD("suites of equal preference: the context's suite list is a strict order");
       }
       c->suites12[c->suite12_count++] = s;
     }
     p += n;
+    if (*p == '[') {
+      in_group = 1;
+      group_names = 0;
+    } else if (*p == ']') {
+      in_group = 0;
+    }
     if (*p != 0) {
       p++;
     }
   }
-  return c->suite12_count == 0 ? BAD_VALUE : 0;
+  return c->suite12_count == 0 ? BAD("no suite this library has") : 0;
 }
 
 static int f_cert_file(Conf * c, const char * name, const char * value) {
@@ -523,7 +549,7 @@ static int f_new_x509(Conf * c, const char * name, const char * value) {
   (void)name;
   (void)value;
   if (c->cred_count >= MAX_CREDS) {
-    return BAD_VALUE;
+    return BAD("more credentials than the shim holds");
   }
   memset(&c->creds[c->cred_count], 0, sizeof c->creds[0]);
   c->cred_count++;
@@ -553,12 +579,12 @@ static int f_advertise_alpn(Conf * c, const char * name, const char * value) {
     size_t n = (unsigned char)value[at];
 
     if (n == 0 || at + 1 + n > len || c->alpn_count >= MAX_LIST) {
-      return BAD_VALUE;   /* an empty protocol, a short list: the library refuses both */
+      return BAD("an empty ALPN protocol or a truncated list, which the context refuses");
     }
     memcpy(c->alpn_names[c->alpn_count], value + at + 1, n);
     c->alpn_names[c->alpn_count][n] = 0;
     if (strlen(c->alpn_names[c->alpn_count]) != n) {
-      return BAD_VALUE;   /* a NUL inside a name */
+      return BAD("a NUL inside an ALPN protocol name");
     }
     c->alpn_count++;
     at += 1 + n;
@@ -847,7 +873,7 @@ static const FlagDef FLAGS[] = {
     {"-handshake-hints", 0, NULL, WHY_HINTS},
     {"-handshaker-path", 1, NULL, WHY_HINTS},
     {"-allow-hint-mismatch", 0, NULL, WHY_HINTS},
-    {"-write-settings", 1, NULL, WHY_SHIM_ONLY},
+    {"-write-settings", 1, f_nothing, NULL}, /* the test's name: main reads it first */
     {"-write-hint-trace", 1, NULL, WHY_SHIM_ONLY},
     {"-wait-for-debugger", 0, NULL, WHY_SHIM_ONLY},
     {"-fuzzer-mode", 0, NULL, WHY_SHIM_ONLY},
@@ -885,6 +911,7 @@ typedef struct Args {
   int resume_count;
   int server;
   int verify_peer;
+  int verify_peer_scoped;     /* given as -on-initial-, -on-resume- or -on-retry- */
   Item items[MAX_ITEMS];
   size_t item_count;
   char base[MAX_ITEMS][128];
@@ -940,6 +967,7 @@ static int parse_args(int argc, char ** argv, Args * a) {
     }
     if (word_is(base, "-verify-peer")) {
       a->verify_peer = 1;
+      a->verify_peer_scoped |= scope != SCOPE_ALL;
       continue;
     }
     if (def->apply == NULL) {
@@ -987,7 +1015,80 @@ static int parse_args(int argc, char ** argv, Args * a) {
   if (a->verify_peer && a->server) {
     return unimplemented("-verify-peer", WHY_CLIENT_AUTH);
   }
+  if (a->verify_peer_scoped) {
+    /* A client always checks the server's chain, so a -verify-peer scoped to
+     * some connections cannot leave the others unchecked. */
+    return unimplemented("-verify-peer", "a client always verifies the server, so -verify-peer cannot be scoped to some connections");
+  }
   return 0;
+}
+
+/*
+ * The reasons for early data's fate (the runner's names) that the API
+ * establishes exactly, by role: whether this end enabled it, the version,
+ * whether a session was offered, whether the server accepted, retried or
+ * resumed. A client also knows that it offered a session whose ticket
+ * permits no early data. Why a server refused it otherwise (an ALPN
+ * mismatch, the ticket's age, ...) the API does not say.
+ */
+static const char * const kEarlyReasonsClient[] = {
+    "accept", "disabled", "protocol_version", "no_session_offered", "unsupported_for_session",
+    "hello_retry_request", "session_not_resumed", "peer_declined"};
+static const char * const kEarlyReasonsServer[] = {
+    "accept", "disabled", "protocol_version", "hello_retry_request", "session_not_resumed"};
+
+static int early_reason_known(int server, const char * reason) {
+  const char * const * list = server ? kEarlyReasonsServer : kEarlyReasonsClient;
+  size_t n = server ? sizeof kEarlyReasonsServer / sizeof kEarlyReasonsServer[0]
+                    : sizeof kEarlyReasonsClient / sizeof kEarlyReasonsClient[0];
+
+  for (size_t i = 0; i < n; i++) {
+    if (word_is(reason, list[i])) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * The connection's early data reason as the API establishes it, in the
+ * runner's names, or NULL when it cannot tell (a server that refused for a
+ * reason of its own). @p session_offered: a client offered a session.
+ */
+static const char * early_reason(const Conf * c, GTLS_Conn * conn, GTLS_EarlyStatus early, int session_offered) {
+  if (!c->enable_early) {
+    return "disabled";
+  }
+  if (gtls_conn_version(conn) != 0x0304u) {
+    return "protocol_version";
+  }
+  if (early == GTLS_EARLY_ACCEPTED) {
+    return "accept";
+  }
+  if (c->server) {
+    /* A server decides on the session before it decides to retry; a client
+     * sees the HelloRetryRequest before it learns the session's fate. */
+    if (early == GTLS_EARLY_REJECTED && !gtls_conn_resumed(conn)) {
+      return "session_not_resumed";
+    }
+    if (early == GTLS_EARLY_REJECTED && gtls_conn_retried(conn)) {
+      return "hello_retry_request";
+    }
+    return NULL;
+  }
+  if (!session_offered) {
+    return "no_session_offered";
+  }
+  if (early == GTLS_EARLY_NONE) {
+    return "unsupported_for_session"; /* the session's ticket permits none */
+  }
+  if (gtls_conn_retried(conn)) {
+    return "hello_retry_request";
+  }
+  if (!gtls_conn_resumed(conn)) {
+    return "session_not_resumed";
+  }
+  return "peer_declined";
 }
 
 /**
@@ -1005,11 +1106,18 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
             (it->scope == SCOPE_RESUME && n > 0) || (it->scope == SCOPE_RETRY && n > 0 && retry))) {
       continue;
     }
+    if (it->scope == SCOPE_RETRY && strncmp(a->base[i], "-expect-", 8) != 0) {
+      /* The retry after rejected early data is the same connection: only what
+       * is checked of it can differ, never how it is configured. */
+      return unimplemented(it->name, "a retry-scoped flag that changes the configuration: the retry is the same connection");
+    }
     r = it->def->apply(c, a->base[i], it->value);
     if (r == BAD_VALUE) {
-      say("unimplemented: %s %s: a value the API cannot express\n", it->name,
-          it->value != NULL ? it->value : "");
-      return EXIT_UNIMPLEMENTED;
+      if (g_bad_why == NULL) {
+        say("gtls: internal: %s was refused without a reason\n", it->name);
+        return 1;
+      }
+      return unimplemented(it->name, g_bad_why);
     }
     if (r != 0) {
       say("gtls: bad value for %s\n", it->name);
@@ -1018,6 +1126,9 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
   }
   if (c->max_version != 0 && c->max_version < 0x0303) {
     return unimplemented("-max-version", "TLS below 1.2 is not built");
+  }
+  if (c->expect_early_reason != NULL && !early_reason_known(c->server, c->expect_early_reason)) {
+    return unimplemented("-expect-early-data-reason", "a reason for refusing early data that the API does not report");
   }
   if (!c->server && c->no_ticket) {
     return unimplemented("-no-ticket", "a client always asks for a ticket");
@@ -1042,10 +1153,13 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
 static unsigned versions_of(const Conf * c) {
   unsigned v = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
 
-  if (c->max_version == 0x0303) {
+  if (c->max_version != 0 && c->max_version < 0x0304) {
     v &= ~GTLS_VERSION_TLS13;
   }
-  if (c->min_version == 0x0304) {
+  if (c->max_version != 0 && c->max_version < 0x0303) {
+    v &= ~GTLS_VERSION_TLS12;
+  }
+  if (c->min_version > 0x0303) {
     v &= ~GTLS_VERSION_TLS12;
   }
   if (c->no13) {
@@ -1055,6 +1169,28 @@ static unsigned versions_of(const Conf * c) {
     v &= ~GTLS_VERSION_TLS12;
   }
   return v;
+}
+
+/**
+ * What the flags ask for that no context can be made with, found before any
+ * connection: the test is then unimplemented, blaming the flag that asks.
+ * (What gtls_context_new itself refuses is found by making the context, up
+ * front too; see main.)
+ */
+static int validate_conf(const Conf * c) {
+  if (versions_of(c) == 0) {
+    if (c->min_version != 0 && c->max_version != 0 && c->min_version > c->max_version) {
+      return unimplemented("-min-version", "a minimum version above the maximum leaves no version");
+    }
+    return unimplemented(c->no13 ? "-no-tls13" : "-no-tls12", "no version this library has is left enabled");
+  }
+  if (c->suite12_count != 0 && !(versions_of(c) & GTLS_VERSION_TLS12)) {
+    return unimplemented("-cipher", "TLS 1.2 suites for a context without TLS 1.2");
+  }
+  if (!c->server && (c->trust == NULL || *c->trust == 0)) {
+    return unimplemented("-trust-cert", "a client needs an anchor: there is no mode that skips the chain check");
+  }
+  return 0;
 }
 
 /* ------------------------------------------------------------------ material */
@@ -1222,20 +1358,21 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
 
   memset(x, 0, sizeof *x);
   x->legacy_index = -1;
+  {
+    int invalid = validate_conf(c);
+
+    if (invalid != 0) {
+      return invalid;
+    }
+  }
   gtls_context_config_default(&config);
   config.role = c->server ? GTLS_ROLE_SERVER : GTLS_ROLE_CLIENT;
   config.versions = versions_of(c);
-  if (config.versions == 0) {
-    return unimplemented("-no-tls13", "no version this library has is left enabled");
-  }
   if (c->group_count != 0) {
     config.groups = c->groups;
     config.group_count = c->group_count;
   }
   if (c->suite12_count != 0) {
-    if (!(config.versions & GTLS_VERSION_TLS12)) {
-      return unimplemented("-cipher", "TLS 1.2 suites for a context without TLS 1.2");
-    }
     config.tls12_suites = c->suites12;
     config.tls12_suite_count = c->suite12_count;
   }
@@ -1294,9 +1431,6 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
       config.anti_replay = accept_early;
     }
   } else {
-    if (c->trust == NULL || *c->trust == 0) {
-      return unimplemented("-trust-cert", "a client needs an anchor: there is no mode that skips the chain check");
-    }
     if (gcert_trust_new(NULL, NULL, &x->trust) != GCERT_OK ||
         gcert_trust_add_file(x->trust, c->trust, NULL, NULL) != GCERT_OK) {
       say("gtls: could not load the trust anchor %s\n", c->trust);
@@ -1325,9 +1459,8 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
   r = gtls_context_new(NULL, &config, &x->context);
   if (r == GTLS_ERR_INVALID || r == GTLS_ERR_UNSUPPORTED || r == GTLS_ERR_LIMIT) {
     /* A configuration the API refuses: the flags asked for something it cannot do. */
-    say("unimplemented: the configuration the flags ask for is refused by gtls_context_new (%s)\n",
-        gtls_result_string(r));
-    return EXIT_UNIMPLEMENTED;
+    say("gtls: gtls_context_new: %s\n", gtls_result_string(r));
+    return unimplemented("(context)", "the configuration the flags ask for is one gtls_context_new refuses");
   }
   if (r != GTLS_OK) {
     say("gtls: gtls_context_new: %s\n", gtls_result_string(r));
@@ -1588,7 +1721,8 @@ static int peer_cert_matches(const GTLS_Conn * conn, const char * path) {
 }
 
 /** The checks a test asks for once the handshake is done. Returns 0, or 1 having said why. */
-static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int n, int early_offered) {
+static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int n, int early_offered,
+    int session_offered) {
   GTLS_EarlyStatus early = GTLS_EARLY_NONE;
 
   (void)gtls_conn_early_status(conn, &early);
@@ -1657,12 +1791,10 @@ static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int
     return 1;
   }
   if (c->expect_early_reason != NULL) {
-    /* The library reports whether early data was accepted, not why it was not:
-     * "accept" asks for acceptance, every other reason for none. */
-    int accepted = early == GTLS_EARLY_ACCEPTED;
+    const char * got = early_reason(c, conn, early, session_offered);
 
-    if (accepted != word_is(c->expect_early_reason, "accept")) {
-      say("gtls: check failed: early data %s, expected reason %s\n", accepted ? "accepted" : "not accepted",
+    if (got == NULL || !word_is(got, c->expect_early_reason)) {
+      say("gtls: check failed: early data reason %s, expected %s\n", got != NULL ? got : "(not reported)",
           c->expect_early_reason);
       return 1;
     }
@@ -1680,14 +1812,21 @@ static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int
     say("gtls: check failed: the peer's certificate is not %s\n", c->expect_peer_cert_file);
     return 1;
   }
-  /* A server never asks for a client certificate, so -expect-no-peer-cert holds there;
-   * on a client it would ask that the server sent none, which a handshake never allows. */
-  if (c->expect_no_peer_cert && !c->server) {
-    say("gtls: check failed: the server sent a certificate\n");
+  if (c->expect_no_peer_cert) {
+    const unsigned char * der = NULL;
+    size_t len = 0;
+
+    /* Asked of the connection either way: a resumed one has no certificate,
+     * a server that asks for none has none, a full client handshake has one. */
+    if (gtls_conn_peer_certificate(conn, &der, &len) != GTLS_OK || len != 0) {
+      say("gtls: check failed: the peer sent a certificate\n");
+      return 1;
+    }
+  }
+  if (c->expect_ems && !gtls_conn_extended_master_secret(conn)) {
+    say("gtls: check failed: no extended master secret\n");
     return 1;
   }
-  /* -expect-extended-master-secret holds on every connection: TLS 1.2 requires
-   * extended master secret (RFC 7627) and TLS 1.3 always has its equivalent. */
   return 0;
 }
 
@@ -1727,6 +1866,7 @@ static int run_connection(Run * run, int n) {
   int status;
   int early_offered = 0;
   size_t early_written = 0;   /* of SHIM_INITIAL_WRITE, taken as early data */
+  int session_offered = 0;    /* a client: gtls_conn_set_session took the session */
   unsigned char early_got[EARLY_DATA_MAX];
   size_t early_len = 0;
   int64_t now = (int64_t)time(NULL);
@@ -1767,12 +1907,13 @@ static int run_connection(Run * run, int n) {
     GTLS_Result r = gtls_conn_new(x.context, host, strlen(host), &io.conn);
 
     if (r != GTLS_OK) {
-      say("unimplemented: the host name '%s' is refused by gtls_conn_new (%s)\n", host, gtls_result_string(r));
-      status = EXIT_UNIMPLEMENTED;
+      say("gtls: gtls_conn_new refuses the host name '%s' (%s)\n", host, gtls_result_string(r));
+      status = unimplemented("-host-name", "a host name gtls_conn_new refuses (an IP address or a malformed name)");
       goto done;
     }
     if (n > 0 && run->session != NULL) {
       r = gtls_conn_set_session(io.conn, run->session, now);
+      session_offered = r == GTLS_OK;
       if (r != GTLS_OK && !c.expect_session_miss) {
         report("the session could not be offered", io.conn, r);
         goto done;
@@ -1856,7 +1997,8 @@ static int run_connection(Run * run, int n) {
     GTLS_EarlyStatus early = GTLS_EARLY_NONE;
 
     (void)gtls_conn_early_status(io.conn, &early);
-    if (check_connection(early == GTLS_EARLY_REJECTED && n > 0 ? &retry : &c, &x, io.conn, n, early_offered) != 0) {
+    if (check_connection(early == GTLS_EARLY_REJECTED && n > 0 ? &retry : &c, &x, io.conn, n, early_offered,
+            session_offered) != 0) {
       goto done;
     }
   }
@@ -2051,6 +2193,21 @@ int main(int argc, char ** argv) {
       printf("No\n");
       return 0;
     }
+    /* Read ahead of every other flag, so that a refusal of any of them
+     * names the test. */
+    if (word_is(argv[i], "-write-settings") && i + 1 < argc) {
+      const char * slash = strrchr(argv[i + 1], '/');
+      const char * name = slash != NULL ? slash + 1 : argv[i + 1];
+      size_t len = strlen(name);
+
+      if (len > 0 && name[len - 1] == '-') {
+        len--;
+      }
+      if (len < sizeof g_test_name) {
+        memcpy(g_test_name, name, len);
+        g_test_name[len] = '\0';
+      }
+    }
   }
   a = calloc(1, sizeof *a);
   if (a == NULL) {
@@ -2065,8 +2222,23 @@ int main(int argc, char ** argv) {
    * that a test the shim cannot do is unimplemented rather than half-run. */
   for (int n = 0; n <= a->resume_count; n++) {
     Conf c;
+    Ctx x;
 
     if ((status = build_conf(a, n, 0, &c)) != 0 || (status = build_conf(a, n, 1, &c)) != 0) {
+      free(a);
+      return status;
+    }
+    /* The context too, so that one the API refuses for a later connection
+     * is found before the first connection, not after it has run. */
+    status = build_conf(a, n, 0, &c);
+    if (status == 0) {
+      status = validate_conf(&c);
+    }
+    if (status == 0) {
+      status = make_ctx(&c, (int64_t)time(NULL), &x);
+      free_ctx(&x);
+    }
+    if (status != 0) {
       free(a);
       return status;
     }

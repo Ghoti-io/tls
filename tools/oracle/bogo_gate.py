@@ -36,7 +36,9 @@ failure (`fail`, by glob) and every reason the shim gives for a test it
 cannot run (`unimplemented`). A run whose results differ from the pins in any
 way - a test that passed failing, a pinned failure passing, a test added or
 gone - fails, naming each test that moved; so does a passing count below the
-floor, and an unimplemented test for a reason reasons.txt does not list.
+floor, an unimplemented test without exactly one reason logged under its
+name (the runner passes the name to the shim when given -transcript-dir),
+and a reason reasons.txt does not list.
 
   --only P       run only the tests matching P (the runner's -test syntax:
                  globs, separated by `;`); the floor is then not applied, and
@@ -293,9 +295,12 @@ def run_runner(shim, only=None, workers=MAX_WORKERS):
         shim = os.path.abspath(shim)
         prefix = os.environ["PREFIX"]
         mounts = [(BUILD, "rw"), (os.path.dirname(shim), "ro"), (BOGO, "ro"), (os.path.abspath(prefix), "ro")]
+        # -transcript-dir makes the runner pass each test's name to the shim
+        # (as -write-settings), which the shim puts in each reason it logs.
         argv = ["./runner.test", "-shim-path", shim, "-shim-config", CONFIG,
                 "-num-workers", str(max(1, min(workers, MAX_WORKERS))),
-                "-allow-unimplemented", "-pipe", "-json-output", js]
+                "-allow-unimplemented", "-pipe", "-json-output", js,
+                "-transcript-dir", os.path.join(out, "transcripts")]
         if only:
             argv += ["-test", only]
         r = subprocess.run(podman(mounts, BUILD, {"GTLS_BOGO_LOG": log}, argv), capture_output=True, text=True)
@@ -318,17 +323,34 @@ def run_runner(shim, only=None, workers=MAX_WORKERS):
         if os.path.exists(log):
             with open(log) as f:
                 for line in f:
-                    parts = line.rstrip("\n").split("\t", 1)
-                    unimpl.append((parts[0], parts[1] if len(parts) > 1 else ""))
+                    parts = line.rstrip("\n").split("\t", 2)
+                    unimpl.append(tuple(parts) if len(parts) == 3 else ("", line.rstrip("\n"), ""))
         return results, errors, unimpl, None
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
 
-def unimplemented_problems(unimpl, reasons):
-    """Every reason the shim gave must be a reasons.txt line for that flag."""
+def unimplemented_problems(unimpl, reasons, results):
+    """
+    Every test the runner calls unimplemented has exactly one reason from the
+    shim, logged under its name, and no other test has one; and every reason
+    is a reasons.txt line for that flag.
+    """
     problems = []
-    seen = collections.Counter(unimpl)
+    by_test = collections.defaultdict(list)
+    for test, flag, why in unimpl:
+        by_test[test].append((flag, why))
+    if "" in by_test:
+        problems.append("the shim logged %d reasons with no test name (was -transcript-dir dropped?)"
+                        % len(by_test[""]))
+    for t in sorted(t for t, r in results.items() if r == "UNIMPLEMENTED"):
+        n = len(by_test.get(t, []))
+        if n != 1:
+            problems.append("%s is unimplemented with %d reasons logged; it must have exactly one" % (t, n))
+    for t in sorted(t for t in by_test if t and results.get(t) != "UNIMPLEMENTED"):
+        problems.append("the shim logged a reason for %s, which the runner reports as %s"
+                        % (t, results.get(t, "not run")))
+    seen = collections.Counter((flag, why) for _, flag, why in unimpl)
     for (flag, why), n in sorted(seen.items()):
         if why == UNKNOWN_FLAG:
             problems.append("the shim does not know the flag %s (%d tests): implement it or declare it" % (flag, n))
@@ -495,7 +517,7 @@ def discover(results, errors, unimpl, path):
         groups[key].append(t)
     for key, ts in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         print("%5d  %s  e.g. %s" % (len(ts), key, ", ".join(sorted(ts)[:3])))
-    for (flag, why), n in collections.Counter(unimpl).most_common():
+    for (flag, why), n in collections.Counter((f, w) for _, f, w in unimpl).most_common():
         print("%5d  unimplemented  %s: %s" % (n, flag, why))
 
 
@@ -562,7 +584,7 @@ def main():
         return 0
 
     failures = compare(have, errors, results, scope="only" if args.only else None)
-    failures += unimplemented_problems(unimpl, reasons)
+    failures += unimplemented_problems(unimpl, reasons, have)
     counts = collections.Counter(have.values())
     print("runner tests: %d run: %s" % (len(have), ", ".join("%d %s" % (counts[w], w.lower()) for w in RESULT_WORDS)))
     if args.only:
