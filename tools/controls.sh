@@ -54,6 +54,14 @@ start=$(date +%s)
 # binary. "valgrind" is for a check whose removal changes no result but lets the code read
 # past the end of its input (a later check refuses what was read), which only a
 # memory checker sees.
+#
+# Checks with no plant, each because no test can see it removed:
+#   - the TLS 1.2 PRF's wipe of its HMAC state (mac() in schedule12.c):
+#     security's gsec_hmac_final wipes the context on every path the PRF
+#     reaches, so the PRF's own wipe matters only after an update that fails,
+#     which no argument the PRF passes can cause; planted, it survives.
+#   - the AEAD tag check on a ticket: the primitive wipes the plaintext of a
+#     tag that fails, which shadows the check (design.md, tickets).
 plants() {
   if [ -n "${CONTROLS_PLANTS_FILE:-}" ]; then
     # For testing this runner itself: these rows, in the same format, instead.
