@@ -44,7 +44,10 @@ refuse), ALPN, and the
 identity the client's name picks; and the refusals: a client without
 extended master secret (-no_ems), a client with TLS 1.1 at most, a client
 offering SHA-1 signatures alone, no common suite, a name that does not match,
-no ALPN overlap, and a client that renegotiates. A server with TLS 1.3 alone
+no ALPN overlap, and a client that renegotiates. Each that completes also
+reads the server's random from `s_client -msg`, since a client with 1.2 alone
+does not check the sentinel: the sentinel is there exactly when the server
+enables 1.3. A server with TLS 1.3 alone
 still refuses a 1.2 client (server/refuse-tls12-only).
 
 Resumption is in the population in both roles. This library's server issues
@@ -163,7 +166,7 @@ class Case:
                  resumption=None, expect_resumed=True, advance=0, second_alpn=None, second_name=None,
                  rekey=False, new_server=False, rename=False, unplanted=None,
                  early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
-                 expect_sni=None):
+                 expect_sni=None, expect_sentinel=None):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
@@ -236,6 +239,9 @@ class Case:
         self.suite12 = suite12
         self.theirs_input = list(theirs_input)   # (line, what s_server prints before it is typed)
         self.expect_sni = expect_sni
+        # This library's server under 1.2: True when the last eight bytes of its random must be the
+        # TLS 1.2 downgrade sentinel, False when they must not be, read from `s_client -msg`.
+        self.expect_sentinel = expect_sentinel
 
 
 def population():
@@ -474,6 +480,9 @@ def population12_server():
     def s12(name, **kw):
         kw.setdefault("versions", "12")
         kw.setdefault("tls12", True)   # s_client -tls1_2
+        if kw.get("expect", "ok") == "ok":
+            # OpenSSL checks the sentinel only when it offered 1.3, so its random is read instead.
+            kw.setdefault("expect_sentinel", "13" in kw["versions"].split(","))
         cases.append(Case("server", "tls12-" + name, **kw))
     for kind in KINDS:
         s12("default-%s" % kind, kind=kind)
@@ -757,11 +766,36 @@ def group_matches(theirs_text, group):
         (group == "x25519" and re.search(r"^Shared groups: x25519$", theirs_text, re.M) is not None)
 
 
+DOWNGRADE12 = bytes.fromhex("444f574e47524401")   # RFC 8446 section 4.1.3
+
+
+def server_hello_random(text):
+    """The random of the ServerHello `-msg` printed in hex, or None. The record's label is the
+    version OpenSSL has settled on so far, which is 1.3 for a client that offered it."""
+    lines = text.splitlines()
+    for i, l in enumerate(lines):
+        if re.match(r"<<< TLS 1\.[23],? Handshake \[length [0-9a-fA-F]+\],? ServerHello\b", l):
+            data = b""
+            for h in lines[i + 1:]:
+                if not re.match(r"^\s+[0-9a-fA-F]{2}( [0-9a-fA-F]{2})*\s*$", h):
+                    break
+                data += bytes.fromhex(h.strip())
+            return data[6:38] if len(data) >= 38 else None
+    return None
+
+
 def check_negotiated(case, ours, theirs_text, errors):
     """What the two stacks say they negotiated must agree with each other and with the case."""
     if ours is None:
         errors.append("our side printed no result line")
         return
+    if case.expect_sentinel is not None:
+        rnd = server_hello_random(theirs_text)
+        if rnd is None:
+            errors.append("OpenSSL printed no TLS 1.2 ServerHello (-msg)")
+        elif (rnd[24:] == DOWNGRADE12) != case.expect_sentinel:
+            errors.append("the server's random ends %s, wanted %s TLS 1.2 sentinel"
+                          % (rnd[24:].hex(), "the" if case.expect_sentinel else "no"))
     if case.suite:
         want = SUITES[case.suite]
         if ours["suite"] != want[1]:
@@ -1055,6 +1089,8 @@ def run_case(case, echo, pems, tmp):
             cli += ["-tls1_3"]
         if case.suite12:
             cli += ["-cipher", SUITES12[case.suite12][0]]
+        if case.expect_sentinel is not None:
+            cli += ["-msg"]
         cli += case.theirs_extra
         if case.resume:
             cli += ["-sess_in", "/work/sess.pem", "-trace"]
@@ -1535,8 +1571,9 @@ PLANTS = {
                                "result = GTLS_OK;", ["client/tls12-refuse-renegotiation"]),
     # TLS 1.2, this library's server: its Finished made with the client's label, its ServerKeyExchange
     # signed over the randoms in the wrong order, a ClientHello without extended master secret taken,
-    # a ClientHello after the handshake left unanswered, and the downgrade sentinel written by a
-    # server that cannot do 1.3.
+    # a ClientHello after the handshake left unanswered, the downgrade sentinel left out by a server
+    # that could have done 1.3 (seen in s_client's -msg, since a client with 1.2 alone does not check
+    # it), and written by one that cannot.
     "tls12-server-finished": ("src/server/server.c",
                               "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,",
                               "result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,",
@@ -1552,6 +1589,10 @@ PLANTS = {
                                   ["server/tls12-refuse-no-ems"]),
     "tls12-server-no-renegotiation": ("src/server/server.c", "  return gtls_stream_refuse_renegotiation(c);",
                                       "  return GTLS_OK;", ["server/tls12-refuse-renegotiation"]),
+    "tls12-server-sentinel-written": ("src/server/server.c",
+                                      "  if ((x->versions & GTLS_VERSION_TLS13) != 0) {\n    memcpy(sp.random",
+                                      "  if (0) {\n    memcpy(sp.random",
+                                      ["server/tls12-dual-ed", "server/tls12-dual-rsa"]),
     "tls12-server-sentinel-only-dual": ("src/server/server.c",
                                         "  if ((x->versions & GTLS_VERSION_TLS13) != 0) {\n    memcpy(sp.random",
                                         "  if (1) {\n    memcpy(sp.random",

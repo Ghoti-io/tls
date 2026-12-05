@@ -1222,18 +1222,21 @@ the identity the client's name picks among several, seen by the chain
 OpenSSL verifies the name against. `s_client` names a 1.2 ECDSA scheme by a
 curve (`ecdsa_secp256r1_sha256` for 0x0403 whatever the key) and prints no
 `Ciphersuite:` line for 1.2, so those cases read the scheme from its 1.2 name
-and the suite from `Cipher is`. The refusals: a client without extended
+and the suite from `Cipher is`. A client with 1.2 alone does not check the
+sentinel, so every 1.2 server case that completes also reads the server's
+random from `s_client -msg`: its last eight bytes must be the 1.2 sentinel
+exactly when the server enables 1.3. The refusals: a client without extended
 master secret (this server's `handshake_failure`), a client with TLS 1.1 at
 most (`protocol_version`), a client offering SHA-1 signatures alone and one
 with no suite in common (`handshake_failure`), a name that does not match
 (OpenSSL's `bad_certificate`), no ALPN overlap (`no_application_protocol`),
 and a client that renegotiates (OpenSSL reports the warning
-`no_renegotiation` and ends the connection with `handshake_failure`). Five
+`no_renegotiation` and ends the connection with `handshake_failure`). Six
 more interop plants are for the 1.2 server: its Finished under the client's
 label, its ServerKeyExchange signed over the randoms in the wrong order, a
 ClientHello without extended master secret taken, a ClientHello after the
-handshake left unanswered, and the sentinel written by a server that cannot
-do 1.3.
+handshake left unanswered, the sentinel left out by a server that could have
+done 1.3, and written by one that cannot.
 
 **Resumption is in the population, in both roles.** This library's server
 issues tickets under a key the example program draws, and a first `s_client`
