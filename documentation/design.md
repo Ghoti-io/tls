@@ -771,7 +771,8 @@ handshake messages (`gtls_transcript_snapshot` and `gtls_binder_transcript` copy
 and wipe the copy; the transcript is the handshake's bytes, so neither is key material),
 the HKDF label buffer, and whatever `security` and `certificate` keep inside their own
 calls. The public TLS 1.2 functions of `schedule.h` take no work area, so each passes
-one on its own stack to the internal function that does the work, which leaves it zero;
+one on its own stack to the internal function that does the work, which wipes every
+member it writes there before it returns (a call refused for its arguments writes none);
 the tests see that through the internal function. The PRF's HMAC state is wiped by
 `security`'s `gsec_hmac_final`, which every reachable path calls; the PRF's own wipe of
 it is for an update that fails, which no argument it passes can cause, so that wipe has

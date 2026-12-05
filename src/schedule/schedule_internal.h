@@ -269,8 +269,9 @@ int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
  * The temporaries of the TLS 1.2 PRF and of what is built on it, kept by the
  * caller instead of on the stack so a test can look at them when the call
  * returns (the TLS 1.3 functions have ::GTLS_MacScratch for the same reason).
- * Every function that takes one leaves the members it used zero, on every
- * path; the public functions of `schedule.h` pass one of their own.
+ * Every function that takes one wipes each member it wrote before it
+ * returns, on every path; one refused for its arguments writes none. The
+ * public functions of `schedule.h` pass one of their own.
  */
 typedef struct GTLS_Prf12Scratch {
   GSEC_Hmac hmac;                       /* one HMAC's state, keyed with the secret */

@@ -86,7 +86,7 @@ static GTLS_Result mac(uint32_t id, const void * secret, size_t secret_len,
 GTLS_Result gtls_tls12_prf(GTLS_Hash hash, const void * secret,
     size_t secret_len, const char * label, size_t label_len, const void * seed,
     size_t seed_len, void * out, size_t out_len) {
-  GTLS_Prf12Scratch w; /* left zero by the call */
+  GTLS_Prf12Scratch w; /* the call wipes what it writes here; a refusal writes nothing */
 
   return gtls_tls12_prf_in(hash, secret, secret_len, label, label_len, seed,
       seed_len, out, out_len, &w);
@@ -137,7 +137,7 @@ GTLS_Result gtls_tls12_prf_in(GTLS_Hash hash, const void * secret,
 
 GTLS_Result gtls_tls12_master_secret(GTLS_Hash hash, const void * pms,
     size_t pms_len, const void * session_hash, void * out48) {
-  GTLS_Prf12Scratch w; /* left zero by the call */
+  GTLS_Prf12Scratch w; /* the call wipes what it writes here; a refusal writes nothing */
 
   return gtls_tls12_master_secret_in(hash, pms, pms_len, session_hash, out48, &w);
 }
@@ -182,7 +182,7 @@ static GTLS_Result key_block(GTLS_Hash hash, const void * master48,
 GTLS_Result gtls_tls12_key_block(GTLS_Hash hash, const void * master48,
     const void * client_random, const void * server_random, void * out,
     size_t len) {
-  GTLS_Prf12Scratch w; /* left zero by the call */
+  GTLS_Prf12Scratch w; /* the call wipes what it writes here; a refusal writes nothing */
 
   return key_block(hash, master48, client_random, server_random, out, len, &w);
 }
@@ -237,7 +237,7 @@ int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
 GTLS_Result gtls_tls12_traffic_keys(uint32_t suite, const void * master48,
     const void * client_random, const void * server_random,
     GTLS_Tls12Keys * out) {
-  GTLS_Prf12Scratch w; /* left zero by the call */
+  GTLS_Prf12Scratch w; /* the call wipes what it writes here; a refusal writes nothing */
 
   return gtls_tls12_traffic_keys_in(suite, master48, client_random, server_random,
       out, &w);
