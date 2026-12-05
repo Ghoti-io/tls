@@ -1778,7 +1778,10 @@ failed (an unexpected success, a crash, a timeout, a failure where success
 was expected, the wrong error) and the shim's own error line, which names
 the library's result and the alerts sent and received, and the shim's exit
 status. The runner's own read error is left out where the shim has spoken,
-because which it meets first, a reset or the alert, depends on timing.
+because which it meets first, a reset or the alert, depends on timing, and
+so is the step the shim was at when the library failed (the handshake, a
+shutdown, a read), which depends on how far it had got when the peer's
+alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,

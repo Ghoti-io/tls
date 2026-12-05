@@ -158,8 +158,8 @@ def signature(err):
     A failure, reduced to what must stay the same from run to run: how the
     test failed (an unexpected success, a crash, the wrong error, a failure
     where success was expected) and the shim's own line, which names the
-    library's result and the alerts sent and received, and its exit status.
-    The runner's side of the story (its own read error) is left out where
+    library's result and the alerts sent and received (without the step it
+    was at, which is timing), and its exit status. The runner's side of the story (its own read error) is left out where
     the shim has spoken, because which error the runner meets first, a
     reset or the alert, depends on timing; where the shim said nothing, it
     is all there is.
@@ -178,7 +178,12 @@ def signature(err):
     kind = "failure" if first.startswith("unexpected failure") else "wrong error"
     line = shim_error(err)
     if line is not None:
-        return "%s: %s; %s" % (kind, normalize(line), child)
+        # Where the library failed, the result and the alerts are the failure;
+        # the step the shim was at when it saw it (the handshake, a shutdown,
+        # a read) depends on how far it had got when the peer's alert arrived,
+        # which is timing, so it is left out.
+        line = re.sub(r"^gtls: .*? (result=\S+ sent=\S+ received=\S+)$", r"gtls: \1", normalize(line))
+        return "%s: %s; %s" % (kind, line, child)
     local = re.search(r'\tlocal: "([^"]*)"\n\tchild', err)
     local = local.group(1) if local else ""
     if "timeout" in local:
