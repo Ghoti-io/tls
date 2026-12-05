@@ -163,6 +163,15 @@ static std::vector<Case> certificate_cases() {
         l.eku_client = true;
         o.chain = {make_cert(l), w.pki.inter};
       }, GTLS_ERR_CERT_PURPOSE, GTLS_ALERT_BAD_CERTIFICATE});
+  // RFC 8446 section 4.4.2.2: a keyUsage that is present must allow signing.
+  c.push_back({"KeyUsageWithoutDigitalSignature", [](World & w, SimOptions & o) {
+        CertSpec l;
+        l.dns = "example.test";
+        l.has_eku = true;
+        l.eku_server = true;
+        l.key_usage = {0x05, 0x20}; /* keyEncipherment alone */
+        o.chain = {make_cert(l), w.pki.inter};
+      }, GTLS_ERR_CERT_PURPOSE, GTLS_ALERT_BAD_CERTIFICATE});
   c.push_back({"IntermediateIsNotACa", [](World & w, SimOptions & o) {
         CertSpec i;
         i.subject = "inter";

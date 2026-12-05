@@ -144,6 +144,13 @@ GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
   if (gcert_x509_purpose(&leaf, GCERT_X509_EKU_SERVER_AUTH) != GCERT_OK) {
     return GTLS_ERR_CERT_PURPOSE;
   }
+  /* RFC 8446 section 4.4.2.2 (and RFC 5280 section 4.2.1.3 for TLS 1.2):
+   * the server signs with this key, so a keyUsage that is present must have
+   * digitalSignature: named bit 0, which GCERT_X509 keeps as the first
+   * content byte's top bit. */
+  if (leaf.key_usage_set && (leaf.key_usage & 0x80u) == 0) {
+    return GTLS_ERR_CERT_PURPOSE;
+  }
   result = build_path(conn, certificate, unix_time, chain);
   if (result != GTLS_OK) {
     return result;

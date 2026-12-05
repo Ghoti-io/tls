@@ -110,6 +110,7 @@ struct CertSpec {
   bool has_eku = false;
   bool eku_server = false;
   bool eku_client = false;
+  Bytes key_usage;  /* a keyUsage extension's BIT STRING contents; empty for none */
   unsigned serial = 1;
   bool corrupt_signature = false;
 };
@@ -142,6 +143,10 @@ inline Bytes make_cert(const CertSpec & s) {
       ekus.push_back(oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02}));
     }
     exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x25}), tlv(0x04, seq(ekus))}));
+  }
+  if (!s.key_usage.empty()) {
+    exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x0f}), Bytes{0x01, 0x01, 0xff},
+        tlv(0x04, tlv(0x03, s.key_usage))}));
   }
   Bytes pub = ed_public(s.key_tag);
   Bytes spki_bits{0x00};
