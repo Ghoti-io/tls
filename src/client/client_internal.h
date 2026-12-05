@@ -71,6 +71,15 @@ typedef struct GTLS_ServerIdentity {
   unsigned char * names;          /* the names, back to back, lower-cased */
   size_t * name_len;              /* name_count entries */
   size_t name_count;
+  /* The scheme each signature on the chain below its anchor maps to, as TLS
+   * 1.2 and TLS 1.3 read it (gtls_cert_signature_scheme), worked out once
+   * when the context is made so that no ClientHello pays for parsing the
+   * chains. schemes_known is 0 when a certificate did not parse: then no
+   * list admits the chain. */
+  uint16_t schemes12[GTLS_CERT_MAX];
+  uint16_t schemes13[GTLS_CERT_MAX];
+  size_t scheme_count;
+  int schemes_known;
 } GTLS_ServerIdentity;
 
 struct GTLS_Context {

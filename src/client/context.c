@@ -171,6 +171,60 @@ static void free_identity(const GTLS_Allocator * allocator, GTLS_ServerIdentity 
   memset(id, 0, sizeof *id);
 }
 
+/** Equal bytes. What it compares is public (certificate names), so it may branch. */
+static int bytes_equal_public(const unsigned char * a, const unsigned char * b, size_t n) {
+  size_t i;
+
+  for (i = 0; i < n; i++) {
+    if (a[i] != b[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * The schemes the signatures on @p id's chain map to, under both versions'
+ * readings (see GTLS_ServerIdentity). A certificate past the leaf that issued
+ * itself is an anchor, whose signature nobody checks. The last link's issuer
+ * is the anchor the chain ends at, which the server does not have, so its
+ * key is unknown.
+ */
+static void map_chain(GTLS_ServerIdentity * id) {
+  size_t off = 0;
+  size_t n = 0;
+  size_t i;
+
+  id->scheme_count = 0;
+  id->schemes_known = 0;
+  for (i = 0; i < id->chain_count; i++) {
+    GCERT_X509 cert;
+    GCERT_X509 issuer;
+    uint32_t issuer_key = 0;
+    size_t len = id->chain_len[i];
+
+    if (gcert_x509_parse(id->chain + off, len, &cert) != GCERT_OK) {
+      return;
+    }
+    off += len;
+    if (i > 0 && cert.issuer_len == cert.subject_len &&
+        bytes_equal_public(cert.issuer, cert.subject, cert.issuer_len)) {
+      continue;
+    }
+    if (i + 1u < id->chain_count) {
+      if (gcert_x509_parse(id->chain + off, id->chain_len[i + 1u], &issuer) != GCERT_OK) {
+        return;
+      }
+      issuer_key = issuer.key;
+    }
+    id->schemes12[n] = (uint16_t)gtls_cert_signature_scheme(&cert, issuer_key, 1);
+    id->schemes13[n] = (uint16_t)gtls_cert_signature_scheme(&cert, issuer_key, 0);
+    n++;
+  }
+  id->scheme_count = n;
+  id->schemes_known = 1;
+}
+
 /** Copy one identity into the context, checking what can be checked now. */
 static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * in,
     GTLS_ServerIdentity * out) {
@@ -257,6 +311,7 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     free_identity(allocator, out);
     return GTLS_ERR_INVALID;
   }
+  map_chain(out);
   return GTLS_OK;
 }
 

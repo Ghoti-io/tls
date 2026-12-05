@@ -112,18 +112,6 @@ static int names_equal(const unsigned char * a, const unsigned char * b, size_t 
   return 1;
 }
 
-/** Equal bytes. What it compares is public (certificate names), so it may branch. */
-static int memcmp_public(const unsigned char * a, const unsigned char * b, size_t n) {
-  size_t i;
-
-  for (i = 0; i < n; i++) {
-    if (a[i] != b[i]) {
-      return 0;
-    }
-  }
-  return 1;
-}
-
 /**
  * Does the identity's name @p pat serve @p host. A leading "*." stands for
  * exactly one label, as in a certificate (RFC 9525 section 6.3).
@@ -552,41 +540,21 @@ static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_Serv
  * Does every signature on the identity's chain below the anchor map to a
  * scheme the client listed for certificates: in signature_algorithms_cert,
  * or in signature_algorithms when it sent none (RFC 8446 sections 4.2.3 and
- * 4.4.2.2, RFC 5246 section 7.4.2 as RFC 8446 updates it). A certificate at
- * the top of the chain that issued itself is an anchor, whose signature
- * nobody checks. The last link's issuer is the anchor the chain ends at,
- * which the server does not have: under 1.3 its curve is taken from the
- * hash. A certificate that does not parse maps to nothing.
+ * 4.4.2.2, RFC 5246 section 7.4.2 as RFC 8446 updates it), as the version
+ * reads it. The schemes were worked out when the context was made
+ * (GTLS_ServerIdentity); a chain that did not parse is listed by nothing.
  */
-static int chain_listed(const GTLS_Conn * c, const Offer * o, const GTLS_ServerIdentity * id,
-    int tls12) {
+static int chain_listed(const Offer * o, const GTLS_ServerIdentity * id, int tls12) {
   const uint16_t * list = o->has_sigs_cert ? o->sigs_cert : o->sigs;
   size_t count = o->has_sigs_cert ? o->sig_cert_count : o->sig_count;
-  size_t off = 0;
+  const uint16_t * schemes = tls12 ? id->schemes12 : id->schemes13;
   size_t i;
 
-  (void)c;
-  for (i = 0; i < id->chain_count; i++) {
-    GCERT_X509 cert;
-    GCERT_X509 issuer;
-    uint32_t issuer_key = 0;
-    size_t len = id->chain_len[i];
-
-    if (gcert_x509_parse(id->chain + off, len, &cert) != GCERT_OK) {
-      return 0;
-    }
-    off += len;
-    if (i > 0 && cert.issuer_len == cert.subject_len &&
-        memcmp_public(cert.issuer, cert.subject, cert.issuer_len)) {
-      continue; /* a self-issued top: the anchor itself */
-    }
-    if (i + 1u < id->chain_count) {
-      if (gcert_x509_parse(id->chain + off, id->chain_len[i + 1u], &issuer) != GCERT_OK) {
-        return 0;
-      }
-      issuer_key = issuer.key;
-    }
-    if (!has_u16(list, count, gtls_cert_signature_scheme(&cert, issuer_key, tls12))) {
+  if (!id->schemes_known) {
+    return 0;
+  }
+  for (i = 0; i < id->scheme_count; i++) {
+    if (!has_u16(list, count, schemes[i])) {
       return 0;
     }
   }
@@ -800,7 +768,7 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
           unsigned s;
 
           if (name_rank(&x->identities[i], o->host.p, o->host.len) != rank ||
-              (pass == 0 && !chain_listed(c, o, &x->identities[i], 0))) {
+              (pass == 0 && !chain_listed(o, &x->identities[i], 0))) {
             continue;
           }
           s = scheme_for(c, o, &x->identities[i]);
@@ -888,7 +856,7 @@ static int choose12_among(GTLS_Conn * c, const Offer * o, int rank) {
 
         if ((rank == 0 ? i != x->default_identity
                        : name_rank(id, o->host.p, o->host.len) != rank) ||
-            (pass == 0 && !chain_listed(c, o, id, 1))) {
+            (pass == 0 && !chain_listed(o, id, 1))) {
           continue;
         }
         s = scheme_for12(c, o, id, suite);
