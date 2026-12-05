@@ -1182,13 +1182,10 @@ static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
       result = GTLS_OK;
       break;
     case GCERT_ERR_IO:
-      result = GTLS_ERR_IO;
-      break;
-    case GCERT_ERR_OOM:
-      result = GTLS_ERR_OOM;
+      result = GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
       break;
     default:
-      result = GTLS_ERR_INTERNAL;
+      result = GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
       break;
   }
   return result;
