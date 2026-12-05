@@ -502,8 +502,10 @@ struct Run12 {
  * @p cap. Both ways a connection's output grows (a record appended in the
  * clear, and a record sealed into it) ask for twice the capacity when what
  * is added fits in that, so the allocation of exactly 2 * @p cap is the one.
- * A test that uses it checks afterwards that the output was not changed,
- * which is what tells this growth from another allocation of that size.
+ * A test that uses it checks the consequences afterwards (failed_for_memory);
+ * that the refused allocation was the growth and not another of the same
+ * size is what the coverage run shows, where the growth's failure arm is
+ * executed by these tests.
  */
 inline void fail_output_growth(TestAlloc & alloc, size_t cap) {
   alloc.fail_size = 2u * cap;

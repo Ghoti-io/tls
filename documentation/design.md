@@ -2002,9 +2002,11 @@ What brought the reachable lines in:
   `testEarly`): the test brings the output to exactly its capacity ahead of
   the record, by the data it writes, by how much of the output it consumes,
   or by the length of an ALPN name that sizes the ClientHello, and fails the
-  one allocation of twice the capacity. It then checks that the output holds
-  what it held, plus at most the alert the failure sent, which tells that
-  growth from any other allocation of the same size;
+  one allocation of twice the capacity. It then checks the consequences: the
+  end failed for want of memory, and the output holds what it held plus at
+  most the alert the failure sent. That the refused allocation was the growth
+  is shown by this coverage run, in which each growth's failure arm is
+  executed only by these tests;
 - the failure of each random draw, in turn, in both roles, full and resumed,
   under both versions and after a HelloRetryRequest (`Random12Sweep`,
   `Random13Sweep`), and of each allocation of a client that keeps a session

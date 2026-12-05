@@ -8,9 +8,13 @@
  * happen to cross the capacity. These tests put the output at exactly its
  * capacity ahead of a chosen record, by the data they write, by how much of
  * the output they consume, or by the length of an ALPN name that sizes the
- * ClientHello, and fail the growth that record needs. Each checks that the
- * output was left as it was, which tells that growth from any other
- * allocation of the same size.
+ * ClientHello, and fail the one allocation of the size that growth asks for.
+ * Each checks the consequences: the end failed for want of memory, and the
+ * output holds what it held plus at most the failure's own alert, so the
+ * record is not in it half-written. That an allocation of the size was
+ * refused (fail_size_hits) does not by itself say which code asked for it;
+ * the coverage run does, where each growth's failure arm is executed only
+ * by these tests.
  *
  * Copyright 2026 by Corey Pennycuff
  */
