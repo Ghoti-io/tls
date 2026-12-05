@@ -257,6 +257,16 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
     size_t n = q->len < GTLS_RECORD_PLAIN_MAX ? q->len : GTLS_RECORD_PLAIN_MAX;
     unsigned version = c->role == GTLS_ROLE_CLIENT && !c->hello_flushed ? 0x0301u : 0x0303u;
 
+    /* A client in compatibility mode sends its dummy record immediately
+     * before its second flight (appendix D.4), which after a
+     * HelloRetryRequest is the second ClientHello. */
+    if (c->role == GTLS_ROLE_CLIENT && c->state == GTLS_STATE_WAIT_SH2 &&
+        c->context->middlebox_compat) {
+      result = put_ccs(c);
+      if (result != GTLS_OK) {
+        return result;
+      }
+    }
     result = put_plain(c, GTLS_CT_HANDSHAKE, version, q->data, n);
     if (result != GTLS_OK) {
       return result;

@@ -962,6 +962,26 @@ TEST(StreamRetry, ACompatibilityClientAndServerExchangeTheDummyRecordOnce) {
     EXPECT_EQ(recs[0][0], GTLS_CT_HANDSHAKE);
     EXPECT_EQ(recs[1], (Bytes{20, 3, 3, 0, 1, 1})) << (retry ? "after the HelloRetryRequest" : "after the ServerHello");
     ASSERT_EQ(give(p.c.conn, first), GTLS_OK);
+    /* The client's dummy record goes immediately before its second flight
+     * (appendix D.4): after a retry that is the second ClientHello, and
+     * nothing protected may come before it; without one, its Finished. */
+    Bytes second = take(p.c.conn);
+    std::vector<Bytes> mine = records_of(second);
+    ASSERT_GE(mine.size(), 2u);
+    EXPECT_EQ(mine[0], (Bytes{20, 3, 3, 0, 1, 1})) << (retry ? "before the second ClientHello" : "before the Finished");
+    EXPECT_EQ(mine[1][0], retry ? GTLS_CT_HANDSHAKE : GTLS_CT_APPLICATION_DATA);
+    ASSERT_EQ(give(p.s.conn, second), GTLS_OK);
+    if (retry) {
+      ASSERT_EQ(give(p.c.conn, take(p.s.conn)), GTLS_OK);
+      std::vector<Bytes> fin = records_of(take(p.c.conn));
+      ASSERT_FALSE(fin.empty());
+      EXPECT_EQ(fin[0][0], GTLS_CT_APPLICATION_DATA) << "only once: none before the Finished";
+      ASSERT_EQ(give(p.s.conn, [&] {
+        Bytes all;
+        for (const Bytes & r : fin) all.insert(all.end(), r.begin(), r.end());
+        return all;
+      }()), GTLS_OK);
+    }
     p.run();
     ASSERT_TRUE(p.connected()) << (retry ? "retry" : "plain");
   }
