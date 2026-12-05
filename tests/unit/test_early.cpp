@@ -2556,7 +2556,10 @@ std::unique_ptr<Pair> early_pair(EEnv & e, const GTLS_Session * session, TestAll
     }
   }
   q->offer = session;
-  EXPECT_EQ(q->build(), GTLS_OK);
+  if (q->build() != GTLS_OK) {
+    ADD_FAILURE() << "the pair does not build";
+    return nullptr;
+  }
   return q;
 }
 
@@ -2583,6 +2586,7 @@ TEST(EarlyOutput, ACompatibilityRecordAfterAnEarlyClientHelloThatCannotGrowTheOu
       left -= n;
     }
     std::unique_ptr<Pair> q = early_pair(e, h.s, alloc, &candidate, true);
+    ASSERT_NE(q, nullptr);
     Bytes out = stream_out(q->c.conn);
     ASSERT_GE(out.size(), 6u);
     const size_t first = out.size() - 6u;   /* the ClientHello's record, before the dummy */
@@ -2593,6 +2597,7 @@ TEST(EarlyOutput, ACompatibilityRecordAfterAnEarlyClientHelloThatCannotGrowTheOu
   }
   ASSERT_NE(hello_len, 0u) << "no ALPN name brings the ClientHello to a capacity";
   std::unique_ptr<Pair> p = early_pair(e, h.s, alloc, &names, true);
+  ASSERT_NE(p, nullptr);
   GTLS_Conn * c = p->c.conn;
   ASSERT_EQ(c->wire.len, 0u) << "nothing flushed yet";
   fail_output_growth(alloc, hello_len);
@@ -2612,6 +2617,7 @@ TEST(EarlyOutput, AnEndOfEarlyDataThatCannotGrowTheOutputFailsTheClient) {
   ASSERT_NO_FATAL_FAILURE(prime(e, h));
   TestAlloc alloc;
   std::unique_ptr<Pair> p = early_pair(e, h.s, alloc);
+  ASSERT_NE(p, nullptr);
   GTLS_Conn * c = p->c.conn;
   (void)stream_out(c);   /* the ClientHello, flushed and left in the output */
   const size_t overhead = 5u + 1u + 16u;

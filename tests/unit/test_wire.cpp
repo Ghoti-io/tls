@@ -57,7 +57,10 @@ struct Connected {
     }
   }
   bool go() {
-    EXPECT_EQ(p.build(), GTLS_OK);
+    if (p.build() != GTLS_OK) {
+      ADD_FAILURE() << "the pair does not build";
+      return false;
+    }
     p.run();
     EXPECT_TRUE(p.connected());
     drain(p.c.conn);
@@ -251,13 +254,16 @@ TEST(WireGrowth, ATls12ChangeCipherSpecTheOutputCannotGrowForFailsTheClient) {
   TestAlloc alloc;
   Names names;
   Bytes hello;
-  std::unique_ptr<Pair> pp = hello_at_capacity([&](const std::string & name) {
+  std::unique_ptr<Pair> pp = hello_at_capacity([&](const std::string & name) -> std::unique_ptr<Pair> {
     std::unique_ptr<Pair> q(new Pair(*cred));
     q->allocator = &alloc.a;
     q->ccfg.versions = GTLS_VERSION_TLS12;
     q->scfg.versions = GTLS_VERSION_TLS12;
     q->calpn = {names.keep(name)};
-    EXPECT_EQ(q->build(), GTLS_OK);
+    if (q->build() != GTLS_OK) {
+      ADD_FAILURE() << "the pair does not build";
+      return nullptr;
+    }
     return q;
   }, &hello);
   ASSERT_NE(pp, nullptr) << "no ALPN name brings the ClientHello to the output's capacity";
@@ -285,12 +291,15 @@ TEST(WireGrowth, ACompatibilityRecordTheOutputCannotGrowForFailsTheClient) {
   TestAlloc alloc;
   Names names;
   Bytes hello;
-  std::unique_ptr<Pair> p = hello_at_capacity([&](const std::string & name) {
+  std::unique_ptr<Pair> p = hello_at_capacity([&](const std::string & name) -> std::unique_ptr<Pair> {
     std::unique_ptr<Pair> q(new Pair(*cred));
     q->allocator = &alloc.a;
     q->ccfg.middlebox_compat = 1;
     q->calpn = {names.keep(name)};
-    EXPECT_EQ(q->build(), GTLS_OK);
+    if (q->build() != GTLS_OK) {
+      ADD_FAILURE() << "the pair does not build";
+      return nullptr;
+    }
     return q;
   }, &hello);
   ASSERT_NE(p, nullptr) << "no ALPN name brings the ClientHello to the output's capacity";
@@ -315,14 +324,17 @@ TEST(WireGrowth, ACompatibilityRecordAfterAHelloRetryRequestTheOutputCannotGrowF
   Names names;
   Bytes hello;
   static const GTLS_Group p256[] = {GTLS_GROUP_SECP256R1};
-  std::unique_ptr<Pair> p = hello_at_capacity([&](const std::string & name) {
+  std::unique_ptr<Pair> p = hello_at_capacity([&](const std::string & name) -> std::unique_ptr<Pair> {
     std::unique_ptr<Pair> q(new Pair(*cred));
     q->allocator = &alloc.a;
     q->ccfg.middlebox_compat = 1;
     q->calpn = {names.keep(name)};
     q->scfg.groups = p256;
     q->scfg.group_count = 1;
-    EXPECT_EQ(q->build(), GTLS_OK);
+    if (q->build() != GTLS_OK) {
+      ADD_FAILURE() << "the pair does not build";
+      return nullptr;
+    }
     return q;
   }, &hello);
   ASSERT_NE(p, nullptr) << "no ALPN name brings the ClientHello to the output's capacity";
