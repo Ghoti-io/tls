@@ -12,6 +12,7 @@
  */
 
 #include "loop.h"
+#include "../src/session/session_internal.h"
 
 #include <functional>
 
@@ -333,6 +334,42 @@ TEST(Resume12, TheAbbreviatedFlightMayComeAByteAtATimeOrAMessageARecord) {
       ASSERT_EQ(t.resume(is.master, chunk), GTLS_OK) << separate << " " << chunk;
       EXPECT_EQ(gtls_conn_session_count(t.c.conn), 1u);
     }
+  }
+}
+
+TEST(Resume12, ResumedTheClientsWriteKeyHasTheKeyUsageLimit) {
+  /* The abbreviated handshake installs its keys on its own path; the limit
+   * binds there as after a full handshake: the Finished, two records of
+   * data, the close. */
+  Issued is;
+  issue(&is, "ed", true);
+  Run12 t("ed");
+  t.offer = is.session;
+  t.c.limits.max_records_per_key = 4;
+  ASSERT_EQ(t.resume(is.master), GTLS_OK);
+  ASSERT_EQ(gtls_conn_resumed(t.c.conn), 1);
+  size_t w = 0;
+  Bytes one(10, 'a');
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  ASSERT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_OK);
+  EXPECT_EQ(gtls_conn_write(t.c.conn, one.data(), one.size(), &w), GTLS_ERR_LIMIT);
+  EXPECT_EQ(w, 0u);
+}
+
+TEST(Resume12, ASessionOfAnotherProtocolVersionIsNotOffered) {
+  /* Only 1.3 and 1.2 sessions exist. gtls_session_parse refuses a blob of
+   * any other version, so no caller can hold such a session; the field is
+   * set by hand here to see that gtls_conn_set_session refuses it too,
+   * before anything else is read of it. */
+  for (unsigned v : {0x0302u, 0x0301u, 0x0300u, 0x0305u, 0u}) {
+    SCOPED_TRACE(v);
+    Issued is;
+    issue(&is, "ed", true);
+    ASSERT_NE(is.session, nullptr);
+    is.session->version = static_cast<uint16_t>(v);
+    Run12 t("ed");
+    t.offer = is.session;
+    EXPECT_EQ(t.begin(), GTLS_ERR_INVALID);
   }
 }
 

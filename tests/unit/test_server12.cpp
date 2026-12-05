@@ -422,6 +422,12 @@ TEST(Server12Hello, WhatA12HelloMustCarry) {
           GTLS_ALERT_HANDSHAKE_FAILURE},
       {"no suite in common", [](Hello12 & h) { h.suites = {0x009C, 0x1301}; },
           GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE},
+      /* CBC (with ECDHE and with RSA key transport) and RSA key transport
+       * with AES-GCM: none is built, so a hello that offers only those finds
+       * nothing to pick. */
+      {"only CBC and RSA key transport suites",
+          [](Hello12 & h) { h.suites = {0xC013, 0xC027, 0xC009, 0x002F, 0x003C, 0x009C, 0x009D}; },
+          GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE},
       {"only SHA-1 and SHA-224 schemes",
           [](Hello12 & h) { h.sigs = {0x0203, 0x0303, 0x0201, 0x0301}; }, GTLS_ERR_NO_COMMON,
           GTLS_ALERT_HANDSHAKE_FAILURE},
@@ -1116,6 +1122,14 @@ TEST(Server12ClientFlight, AWarningTheServerCanIgnoreIsIgnored) {
     Answered a;
     EXPECT_NE(give(a.p, a.p.s, plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 10})), GTLS_OK);
     EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+  }
+  {
+    /* A warning no_renegotiation answers a HelloRequest, which this server
+     * never sends: it is an answer to nothing, and fatal. */
+    Answered a;
+    EXPECT_EQ(give(a.p, a.p.s, plain_record(GTLS_CT_ALERT, 0x0303, Bytes{1, 100})), GTLS_ERR_ALERT);
+    EXPECT_EQ(gtls_conn_state(a.p.s.conn), GTLS_STATE_FAILED);
+    EXPECT_EQ(gtls_conn_peer_alert(a.p.s.conn), 100u);
   }
 }
 

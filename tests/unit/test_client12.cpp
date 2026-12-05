@@ -142,6 +142,35 @@ TEST(Handshake12, AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeIt
   }
 }
 
+TEST(Handshake12, TheClientHelloOffersExtendedMasterSecretAndAnEmptyRenegotiationInfo) {
+  /* RFC 7627 section 5.1 and RFC 5746 section 3.4, whether 1.3 is offered
+   * beside 1.2 or not: the scripted server does not insist on either, so
+   * the hello itself is read here. */
+  for (unsigned versions : {static_cast<unsigned>(GTLS_VERSION_TLS12), GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    SCOPED_TRACE(versions);
+    Run12 t("ed");
+    t.c.cfg.versions = versions;
+    ASSERT_EQ(t.begin(), GTLS_OK);
+    ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+    Bytes hello;
+    for (const Record12 & r : split_records(t.c.take())) {
+      if (r.type == GTLS_CT_HANDSHAKE) hello.insert(hello.end(), r.body.begin(), r.body.end());
+    }
+    ASSERT_GT(hello.size(), 4u);
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_ClientHello h;
+    ASSERT_EQ(gtls_msg_parse_client_hello(hello.data() + 4, hello.size() - 4, &lim, &h), GTLS_OK);
+    GTLS_ClientHello12 h12;
+    ASSERT_EQ(gtls_msg_parse_ch_tls12(&h, &h12), GTLS_OK);
+    EXPECT_TRUE(h12.ems);
+    EXPECT_TRUE(h12.renegotiation);
+    EXPECT_EQ(h12.renegotiation_len, 0u);
+    EXPECT_TRUE(h12.null_compression);
+    EXPECT_TRUE(h12.point_formats && h12.point_uncompressed);
+  }
+}
+
 TEST(Handshake12, ThePremasterSecretIsWipedOnceTheMasterSecretIsMade) {
   Run12 t("ed");
   ASSERT_EQ(t.c.build(), GTLS_OK);
