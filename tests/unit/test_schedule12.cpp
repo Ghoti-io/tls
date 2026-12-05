@@ -576,6 +576,31 @@ TEST(Schedule12Args, TrafficKeysRefusesAndWipes) {
   EXPECT_EQ(gtls_tls12_traffic_keys(0xC02B, m, r, r, nullptr), GTLS_ERR_INVALID);
 }
 
+/* The internal functions refuse a missing work area as they refuse any other
+ * bad argument: the output they were given is wiped, so a caller that does
+ * not check the result is never left holding a stale secret. */
+TEST(Schedule12Args, AMissingWorkAreaIsRefusedAndTheOutputWiped) {
+  const Bytes secret(48, 0x5a), seed(64, 0x17), m(48, 3), r(32, 4), th(48, 5);
+  unsigned char out[48];
+  std::memset(out, 0xaa, sizeof out);
+  EXPECT_EQ(gtls_tls12_prf_in(GTLS_HASH_SHA256, secret.data(), secret.size(), "x", 1, seed.data(),
+                seed.size(), out, sizeof out, nullptr), GTLS_ERR_INVALID);
+  EXPECT_TRUE(all_zero(out, sizeof out)) << "the PRF";
+  std::memset(out, 0xaa, sizeof out);
+  EXPECT_EQ(gtls_tls12_master_secret_in(GTLS_HASH_SHA256, secret.data(), 32, th.data(), out, nullptr),
+      GTLS_ERR_INVALID);
+  EXPECT_TRUE(all_zero(out, GTLS_TLS12_MASTER_LEN)) << "the master secret";
+  GTLS_Tls12Keys k;
+  std::memset(&k, 0xaa, sizeof k);
+  EXPECT_EQ(gtls_tls12_traffic_keys_in(0xC02Bu, m.data(), r.data(), r.data(), &k, nullptr),
+      GTLS_ERR_INVALID);
+  EXPECT_TRUE(all_zero(&k, sizeof k)) << "the traffic keys";
+  std::memset(out, 0xaa, sizeof out);
+  EXPECT_EQ(gtls_tls12_finished_verify_data(GTLS_HASH_SHA256, m.data(), 1, th.data(), out, nullptr),
+      GTLS_ERR_INVALID);
+  EXPECT_TRUE(all_zero(out, GTLS_TLS12_VERIFY_LEN)) << "the verify_data";
+}
+
 TEST(Schedule12Args, FinishedRefusesAndWipes) {
   unsigned char m[GTLS_TLS12_MASTER_LEN];
   unsigned char th[GTLS_HASH_MAX];

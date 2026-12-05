@@ -466,7 +466,7 @@ tls12-finished-length	src/schedule/schedule12.c	if (got_len != GTLS_TLS12_VERIFY
 tls12-key-split	src/schedule/schedule12.c	memcpy(out->server_key, block + klen, klen);	memcpy(out->server_key, block, klen);	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-gcm-salt-length	src/schedule/schedule12.c	      v = 4u; /* the implicit salt, RFC 5288 section 3 */	      v = 12u;	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-prf-wipe-on-failure	src/schedule/schedule12.c	    (void)gsec_wipe(out, out_len);\n    return GTLS_ERR_INVALID;	    return GTLS_ERR_INVALID;	testSchedule12	Schedule12Args.PrfRefusesAndWipes
-tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  block = w->key_block;\n  if (!gtls_tls12_suite_params(	  block = w->key_block;\n  if (!gtls_tls12_suite_params(	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
+tls12-keys-wipe-on-failure	src/schedule/schedule12.c	  (void)gsec_wipe(out, sizeof *out);\n  if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  block = w->key_block;	  if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  block = w->key_block;	testSchedule12	Schedule12Args.TrafficKeysRefusesAndWipes
 tls12-chacha-iv-length	src/schedule/schedule12.c	      v = 12u; /* RFC 7905 section 2 */	      v = 4u;	testSchedule12	Traces/Schedule12Trace.Keys*
 tls12-prf-chaining	src/schedule/schedule12.c	        result = mac(id, secret, secret_len, w->a, hlen, NULL, 0, NULL, 0, w->a,\n            \&w->hmac);	        result = GTLS_OK;	testSchedule12	Schedule12Nist.*
 tls12-key-expansion-label	src/schedule/schedule12.c	"key expansion"	"key expansioN"	testSchedule12	Schedule12Nist.*
@@ -816,6 +816,10 @@ server12-wait-cke-type	src/server/server.c	    case GTLS_STATE_S_WAIT_CKE:\n    
 server12-wait-ccs12-message	src/server/server.c	      /* The client's ChangeCipherSpec comes next, not a message. */\n      return gtls_conn_unexpected(c);	      /* The client's ChangeCipherSpec comes next, not a message. */\n      return on_client_finished12(c, msg, msg_len, now);	testServer12	Server12State.EveryMessageTypeInEveryStateOfTheFullHandshake
 abbrev12-server-finished-only	src/server/server.c	    case GTLS_STATE_S_WAIT_FIN12:\n      if (type != GTLS_HS_FINISHED) {	    case GTLS_STATE_S_WAIT_FIN12:\n      if (0) {	testServerresume12	ServerResume12.EveryMessageTypeInEachStateOfTheAbbreviatedHandshake
 tls13-suites-without-tls13	src/client/context.c	  if ((config->versions \& GTLS_VERSION_TLS13) == 0 \&\& config->suite_count != 0) {	  if (0) {	testClient	Context12.ATls13SuiteListBelongsOnlyToAContextWithTls13
+prf12-no-area-wipe	src/schedule/schedule12.c	if (out == NULL \|\| out_len == 0) {\n    return GTLS_ERR_INVALID;\n  }\n  if (w == NULL \|\| hlen == 0 \|\|	if (out == NULL \|\| out_len == 0 \|\| w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (hlen == 0 \|\|	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
+master12-no-area-wipe	src/schedule/schedule12.c	if (out48 == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (w == NULL \|\| hlen == 0	if (out48 == NULL \|\| w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (hlen == 0	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
+keys12-no-area-wipe	src/schedule/schedule12.c	(void)gsec_wipe(out, sizeof *out);\n  if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }	if (w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  (void)gsec_wipe(out, sizeof *out);	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
+finished12-no-area-wipe	src/schedule/schedule12.c	if (out12 == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (w == NULL \|\| hlen == 0	if (out12 == NULL \|\| w == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (hlen == 0	testSchedule12	Schedule12Args.AMissingWorkAreaIsRefusedAndTheOutputWiped
 PLANTS
 }
 

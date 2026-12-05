@@ -101,10 +101,10 @@ GTLS_Result gtls_tls12_prf_in(GTLS_Hash hash, const void * secret,
   size_t done = 0;
   GTLS_Result result;
 
-  if (out == NULL || out_len == 0 || w == NULL) {
+  if (out == NULL || out_len == 0) {
     return GTLS_ERR_INVALID;
   }
-  if (hlen == 0 || (secret == NULL && secret_len != 0) ||
+  if (w == NULL || hlen == 0 || (secret == NULL && secret_len != 0) ||
       (label == NULL && label_len != 0) || (seed == NULL && seed_len != 0)) {
     (void)gsec_wipe(out, out_len);
     return GTLS_ERR_INVALID;
@@ -146,10 +146,10 @@ GTLS_Result gtls_tls12_master_secret_in(GTLS_Hash hash, const void * pms,
     size_t pms_len, const void * session_hash, void * out48, GTLS_Prf12Scratch * w) {
   size_t hlen = gtls_hash_len(hash);
 
-  if (out48 == NULL || w == NULL) {
+  if (out48 == NULL) {
     return GTLS_ERR_INVALID;
   }
-  if (hlen == 0 || pms == NULL || pms_len == 0 || session_hash == NULL) {
+  if (w == NULL || hlen == 0 || pms == NULL || pms_len == 0 || session_hash == NULL) {
     (void)gsec_wipe(out48, GTLS_TLS12_MASTER_LEN);
     return GTLS_ERR_INVALID;
   }
@@ -253,10 +253,13 @@ GTLS_Result gtls_tls12_traffic_keys_in(uint32_t suite, const void * master48,
   size_t n;
   GTLS_Result result;
 
-  if (out == NULL || w == NULL) {
+  if (out == NULL) {
     return GTLS_ERR_INVALID;
   }
   (void)gsec_wipe(out, sizeof *out);
+  if (w == NULL) {
+    return GTLS_ERR_INVALID;
+  }
   block = w->key_block;
   if (!gtls_tls12_suite_params(suite, &hash, NULL, &klen, &ivlen) || master48 == NULL ||
       client_random == NULL || server_random == NULL) {
@@ -286,10 +289,10 @@ GTLS_Result gtls_tls12_finished_verify_data(GTLS_Hash hash, const void * master,
   size_t hlen = gtls_hash_len(hash);
   const char * label = is_client ? kClientFinished : kServerFinished;
 
-  if (out12 == NULL || w == NULL) {
+  if (out12 == NULL) {
     return GTLS_ERR_INVALID;
   }
-  if (hlen == 0 || master == NULL || th == NULL) {
+  if (w == NULL || hlen == 0 || master == NULL || th == NULL) {
     (void)gsec_wipe(out12, GTLS_TLS12_VERIFY_LEN);
     return GTLS_ERR_INVALID;
   }
