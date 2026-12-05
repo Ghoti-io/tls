@@ -203,9 +203,10 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   (a share in hand saves a round trip, so it wins over a more preferred group
   without one); else the server's first group the client lists, which is a
   HelloRetryRequest. No cookie is sent: the server is stateful. The second
-  ClientHello must be the first with only the key_share, the padding, an
-  early_data dropped and a pre_shared_key refreshed changed (RFC 8446 section
-  4.1.2), and carry one share, for the group asked for. A second ClientHello
+  ClientHello must be the first, its extensions in the same order, with only
+  the key_share, the padding, an early_data dropped and a pre_shared_key
+  refreshed (or dropped, every identity in it unusable) changed (RFC 8446
+  section 4.1.2), and carry one share, for the group asked for. A second ClientHello
   that still has no usable share is `unexpected_message`; a share for another
   group is `illegal_parameter`.
 - **Signature scheme**: the first of the server's own list that TLS 1.3 allows

@@ -433,13 +433,16 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
  * The second ClientHello must be the first, changed only where RFC 8446
  * section 4.1.2 allows: the key_share, the padding, early_data dropped, and
  * a pre_shared_key brought up to date (the binders and ages change with the
- * transcript). Anything else is illegal_parameter, and so is early_data in
- * the second hello (section 4.2.10).
+ * transcript). Anything else is illegal_parameter, a change in the order of
+ * the extensions included ("the same ClientHello without modification"),
+ * and so is early_data in the second hello (section 4.2.10).
  */
 static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o) {
   GTLS_ClientHello first;
   GTLS_Limits l = gtls_conn_own_limits(c);
   size_t i;
+  size_t j;
+  int psk_kept;
 
   if (o->early_data) {
     return gtls_conn_illegal(c);
@@ -458,28 +461,44 @@ static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o) {
       gsec_equal(first.compression, o->ch.compression, first.compression_len) != GSEC_OK) {
     return gtls_conn_illegal(c);
   }
-  for (i = 0; i < first.ext_count; i++) {
-    const GTLS_Ext * a = &first.exts[i];
+  /* The extensions, in the same order: the padding may come, go or change
+   * anywhere, early_data may be gone, the key_share keeps its place with a
+   * new share, and the pre_shared_key keeps its place with new ages and
+   * binders, or is gone when every identity was dropped as unusable with the
+   * suite chosen. Nothing may be added (a cookie would be, but this server
+   * sends none). */
+  psk_kept = gtls_msg_find_ext(o->ch.exts, o->ch.ext_count, GTLS_EXT_PRE_SHARED_KEY) != NULL;
+  i = 0;
+  j = 0;
+  for (;;) {
+    const GTLS_Ext * a;
     const GTLS_Ext * b;
 
-    if (a->type == GTLS_EXT_KEY_SHARE || a->type == GTLS_EXT_PADDING ||
-        a->type == GTLS_EXT_EARLY_DATA || a->type == GTLS_EXT_PRE_SHARED_KEY) {
+    while (i < first.ext_count && (first.exts[i].type == GTLS_EXT_PADDING ||
+                                      first.exts[i].type == GTLS_EXT_EARLY_DATA ||
+                                      (first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY && !psk_kept))) {
+      i++;
+    }
+    while (j < o->ch.ext_count && o->ch.exts[j].type == GTLS_EXT_PADDING) {
+      j++;
+    }
+    if (i == first.ext_count || j == o->ch.ext_count) {
+      break;
+    }
+    a = &first.exts[i++];
+    b = &o->ch.exts[j++];
+    if (a->type != b->type) {
+      return gtls_conn_illegal(c);
+    }
+    if (a->type == GTLS_EXT_KEY_SHARE || a->type == GTLS_EXT_PRE_SHARED_KEY) {
       continue;
     }
-    b = gtls_msg_find_ext(o->ch.exts, o->ch.ext_count, a->type);
-    if (b == NULL || a->len != b->len || gsec_equal(a->data, b->data, a->len) != GSEC_OK) {
+    if (a->len != b->len || gsec_equal(a->data, b->data, a->len) != GSEC_OK) {
       return gtls_conn_illegal(c);
     }
   }
-  for (i = 0; i < o->ch.ext_count; i++) {
-    const GTLS_Ext * b = &o->ch.exts[i];
-
-    if (b->type == GTLS_EXT_KEY_SHARE || b->type == GTLS_EXT_PADDING) {
-      continue;
-    }
-    if (gtls_msg_find_ext(first.exts, first.ext_count, b->type) == NULL) {
-      return gtls_conn_illegal(c);
-    }
+  if (i != first.ext_count || j != o->ch.ext_count) {
+    return gtls_conn_illegal(c); /* one ran out before the other */
   }
   return GTLS_OK;
 }

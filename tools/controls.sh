@@ -112,8 +112,9 @@ client-dummy-record	src/client/stream.c	if (c->role == GTLS_ROLE_CLIENT \&\& c->
 alpn-bytes	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(o->alpn[k].p, x->alpn + off + 1u, n) == GSEC_OK	o->alpn[k].len == n	testEdges
 alpn-length	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(	gsec_equal(	testEdges
 retry-suites	src/server/server.c	gsec_equal(first.suites, o->ch.suites, first.suites_len) != GSEC_OK \|\|	0 \|\|	testEdges
-retry-extension-bytes	src/server/server.c	b == NULL \|\| a->len != b->len \|\| gsec_equal(a->data, b->data, a->len) != GSEC_OK	b == NULL \|\| a->len != b->len	testEdges
-retry-extension-length	src/server/server.c	b == NULL \|\| a->len != b->len \|\| gsec_equal(a->data, b->data, a->len) != GSEC_OK	b == NULL \|\| gsec_equal(a->data, b->data, a->len < b->len ? a->len : b->len) != GSEC_OK	testEdges
+retry-extension-bytes	src/server/server.c	a->len != b->len \|\| gsec_equal(a->data, b->data, a->len) != GSEC_OK	a->len != b->len	testEdges
+retry-extension-length	src/server/server.c	a->len != b->len \|\| gsec_equal(a->data, b->data, a->len) != GSEC_OK	gsec_equal(a->data, b->data, a->len < b->len ? a->len : b->len) != GSEC_OK	testEdges
+retry-extension-order	src/server/server.c	b = \&o->ch.exts[j++];	b = gtls_msg_find_ext(o->ch.exts, o->ch.ext_count, a->type); j++;	testEdges	RetryConsistency.TheOrderOfTheExtensionsIsPartOfTheHello
 context-chain-count	src/client/context.c	in->chain_count > GTLS_CERT_MAX \|\|	0 \|\|	testEdges
 context-chain-empty	src/client/context.c	in->chain[i] == NULL \|\| in->chain_lens[i] == 0 \|\|	in->chain[i] == NULL \|\|	testEdges
 context-chain-total	src/client/context.c	in->chain_lens[i] > 0xffffffu - total) {	0) {	testEdges
@@ -144,7 +145,8 @@ early-skip-after-retry	src/client/stream.c	if (c->early_skip \&\& epoch == GTLS_
 early-skip-header	src/client/stream.c	!(c->early_skip \&\& type == GTLS_CT_APPLICATION_DATA)	1	testPsk
 retry-early-data	src/server/server.c	if (o->early_data) {\n    return gtls_conn_illegal(c);	if (0) {\n    return gtls_conn_illegal(c);	testPsk
 retry-ends-skip	src/server/server.c	    c->early_skip = 0;\n  } else {	    (void)0;\n  } else {	testPsk
-retry-may-drop-early-data	src/server/server.c	a->type == GTLS_EXT_EARLY_DATA \|\|	0 \|\|	testPsk
+retry-may-drop-early-data	src/server/server.c	first.exts[i].type == GTLS_EXT_EARLY_DATA \|\|	0 \|\|	testPsk
+retry-may-drop-psk	src/server/server.c	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept)	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept \&\& 0)	testPsk
 retry-may-refresh-psk	src/server/server.c	a->type == GTLS_EXT_PRE_SHARED_KEY) {	0) {	testPsk
 psk-count-cap-edge	src/msg/msg.c	++n_ids > limits->max_tickets	++n_ids >= limits->max_tickets	testPsk
 psk-binder-cap	src/msg/msg.c	++n_binders > limits->max_tickets	(++n_binders > limits->max_tickets \&\& 0)	testPsk

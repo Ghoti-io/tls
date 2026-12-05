@@ -544,6 +544,35 @@ TEST(RetryConsistency, AnExtensionThatGrewKeepingItsPrefixIsAChange) {
   EXPECT_EQ(same.run(e, e), GTLS_OK) << "the control: the same extension is no change";
 }
 
+TEST(RetryConsistency, TheOrderOfTheExtensionsIsPartOfTheHello) {
+  /* RFC 8446 section 4.1.2: the same ClientHello without modification, but
+   * for the changes it lists; the same extensions in another order are not
+   * the same hello. */
+  const Bytes x = ext_of(0x7777, Bytes{1, 2, 3});
+  const Bytes y = ext_of(0x7778, Bytes{4, 5});
+  const Bytes pad = ext_of(GTLS_EXT_PADDING, Bytes(7, 0));
+  Retried r;
+  HelloSpec a = r.first();
+  HelloSpec b = r.first();
+  a.extra = {x, y};
+  b.extra = {y, x};
+  EXPECT_EQ(r.run(a, b), GTLS_ERR_PROTOCOL) << "two extensions swapped";
+  EXPECT_EQ(r.srv.alert(), GTLS_ALERT_ILLEGAL_PARAMETER);
+  Retried q;
+  HelloSpec c = q.first();
+  HelloSpec d = q.first();
+  c.extra = {x, y};
+  d.extra = {x, pad, y};
+  EXPECT_EQ(q.run(c, d), GTLS_OK) << "the control: padding may come anywhere";
+  Retried e;
+  HelloSpec f = e.first();
+  HelloSpec g = e.first();
+  f.extra = {x, y};
+  f.early_data = true;
+  g.extra = {x, y};
+  EXPECT_EQ(e.run(f, g), GTLS_OK) << "and early_data may go";
+}
+
 /* ------------------------------------------------------------------------ contexts */
 
 TEST(ContextChecks, AChainIsHeldToTheCapsOfTheMessageItIsSentIn) {
