@@ -704,6 +704,10 @@ void keys12_of(const GTLS_Conn * c, std::vector<Bytes> & out) {
     ASSERT_TRUE(gtls_tls12_suite_params(static_cast<uint32_t>(c->suite12), nullptr, nullptr, &key_len, &iv_len));
     ASSERT_TRUE(k->active);
     out.push_back(Bytes(k->key, k->key + key_len));
+    /* The IV: 12 bytes for ChaCha20-Poly1305, the 4-byte implicit salt for
+     * AES-GCM (short, but the run's blocks are known and a stray match of
+     * four bytes has not occurred in them). */
+    out.push_back(Bytes(k->iv, k->iv + iv_len));
   }
 }
 
@@ -749,7 +753,7 @@ TEST(WipeTls12, NoSecretOfAFullOrAResumedConversationReachesAFreedBlock) {
         ASSERT_NE(session, nullptr);
       }
       secrets.push_back(Bytes(session->master12, session->master12 + sizeof session->master12));
-      EXPECT_TRUE(contains(reinterpret_cast<const unsigned char *>(p.s.conn), sizeof(GTLS_Conn), secrets[2]))
+      EXPECT_TRUE(contains(reinterpret_cast<const unsigned char *>(p.s.conn), sizeof(GTLS_Conn), secrets[4]))
           << "so the scan looks for something that was there";
       ASSERT_EQ(gtls_conn_close(p.c.conn), GTLS_OK);
       p.run();
