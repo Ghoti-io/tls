@@ -635,16 +635,17 @@ static int offered_alpn(const Offer * o, const unsigned char * name, size_t len)
   return 0;
 }
 
+/** 1 when a ticket was issued for the server name the hello names (none for none). */
+static int ticket_names_match(const GTLS_TicketPlain * t, const Offer * o) {
+  return t->sni_len == o->host.len && names_equal(t->sni, o->host.p, t->sni_len);
+}
+
 /**
  * Look for an identity of the offer that this server can resume. Every way a
  * ticket can fail to qualify is quiet: the offer is passed over and the
  * handshake is the full one (RFC 8446 section 4.2.11). The binder is not
  * looked at here; it needs the transcript, and a wrong one is fatal.
  */
-static int ticket_names_match(const GTLS_TicketPlain * t, const Offer * o) {
-  return t->sni_len == o->host.len && names_equal(t->sni, o->host.p, t->sni_len);
-}
-
 static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume * r) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
@@ -1829,12 +1830,6 @@ static GTLS_Result on_client_hello(GTLS_Conn * c, const unsigned char * msg,
 }
 
 /**
- * Send the tickets (section 4.6.1): each stands for its own PSK, derived from
- * the resumption master secret and a nonce of its own, sealed with the state
- * a resumption needs. They go out under the application keys, queued at that
- * epoch. A server with no key valid now sends none.
- */
-/**
  * Seal c->scratch.issue into c->scratch.ticket_wire under a fresh nonce:
  * GTLS_ERR_LIMIT for a ticket over this connection's ticket limit. The caller
  * wipes the plaintext, the wire form and the nonce.
@@ -1854,6 +1849,12 @@ static GTLS_Result seal_ticket(GTLS_Conn * c, int64_t now, size_t * ticket_len) 
   return result;
 }
 
+/**
+ * Send the tickets (section 4.6.1): each stands for its own PSK, derived from
+ * the resumption master secret and a nonce of its own, sealed with the state
+ * a resumption needs. They go out under the application keys, queued at that
+ * epoch. A server with no key valid now sends none.
+ */
 GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   const GTLS_Context * x = c->context;
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
