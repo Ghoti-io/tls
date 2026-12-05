@@ -39,7 +39,12 @@
 # GOFLAGS=-mod=readonly and GOSUMDB=off, so that go.sum is the hash check and
 # a module it does not name is refused. Nothing of it is committed: it goes to
 # .cache/bogo (or $GHOTI_TLS_BOGO_CACHE), which `make check-bogo` then reads
-# with the network off. The engine is podman, or $GHOTI_CONTAINER_ENGINE.
+# with the network off. A SHA-256 manifest of everything unpacked and
+# downloaded is written beside it (MANIFEST); --bogo --offline checks the
+# tree against it, and so does `make check-bogo` before it builds anything,
+# so a cache changed after the fetch is refused. The engine is podman, or
+# $GHOTI_CONTAINER_ENGINE (the container runs as the calling user, which
+# needs podman's --userns=keep-id; with docker, `--user` stands in).
 #
 # The RFC 8448 SHA-256 is of https://www.rfc-editor.org/rfc/rfc8448.txt as
 # downloaded on 2026-10-06; the NIST ones are of the files as downloaded on
@@ -54,21 +59,46 @@ BOGO_COMMIT=28b35f3b3e55ea27a855a513bfe68bace2d56d66
 BOGO_PIN=de7ee70acb96e5fb2c6beacdfcf94ad0ee285614f6a3e1b03084c598216a56a8
 BOGO_GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
 
+# The manifest of a fetched runner: the SHA-256 of every file under src/ and
+# gomod/ (gocache/ is the compiler's scratch, rebuilt at will), by path
+# relative to the cache, sorted, so that the same tree always gives the same
+# file.
+bogo_manifest() {
+  (cd "$1" && find src gomod -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+}
+
 if [ "${1:-}" = "--bogo" ]; then
   root=$(cd "$(dirname "$0")/.." && pwd)
-  cache=${GHOTI_TLS_BOGO_CACHE:-$root/.cache/bogo}
+  cache=$(realpath -m "${GHOTI_TLS_BOGO_CACHE:-$root/.cache/bogo}")
   stamp="$BOGO_COMMIT $BOGO_PIN"
   if [ "${2:-}" = "--offline" ]; then
     if [ "$(cat "$cache/PIN" 2>/dev/null)" != "$stamp" ]; then
       echo "fetch.sh: $cache does not hold the pinned runner; run tools/fetch.sh --bogo" >&2
       exit 1
     fi
-    echo "fetch.sh: $cache holds BoringSSL's runner at $BOGO_COMMIT"
+    if [ ! -f "$cache/MANIFEST" ] ||
+       [ "$(bogo_manifest "$cache" | sha256sum)" != "$(sha256sum < "$cache/MANIFEST")" ]; then
+      echo "fetch.sh: $cache is not the tree that was fetched (its files differ from MANIFEST); run tools/fetch.sh --bogo" >&2
+      exit 1
+    fi
+    echo "fetch.sh: $cache holds BoringSSL's runner at $BOGO_COMMIT, as fetched"
     exit 0
   fi
   engine=${GHOTI_CONTAINER_ENGINE:-podman}
+  case "$(basename "$engine")" in
+    podman*) as_user=--userns=keep-id ;;
+    *) as_user="--user=$(id -u):$(id -g)" ;;
+  esac
   btmp=$(mktemp -d)
-  trap 'rm -rf "$btmp"' EXIT
+  # Go makes its module cache read-only; -modcacherw below keeps it
+  # writable, and chmod covers a cache left by an earlier fetch without it.
+  remove_tree() {
+    if [ -e "$1" ]; then
+      chmod -R u+w "$1" 2>/dev/null || true
+      rm -rf "$1"
+    fi
+  }
+  trap 'rm -rf "$btmp"; remove_tree "$cache.new"' EXIT
   url=https://github.com/google/boringssl/archive/$BOGO_COMMIT.tar.gz
   curl -fsSL -o "$btmp/src.tar.gz" "$url"
   got=$(sha256sum "$btmp/src.tar.gz" | awk '{print $1}')
@@ -81,16 +111,18 @@ if [ "${1:-}" = "--bogo" ]; then
   mkdir -p "$btmp/src"
   tar -xzf "$btmp/src.tar.gz" -C "$btmp/src" --strip-components=1 \
     "$top/go.mod" "$top/go.sum" "$top/ssl/test/runner" "$top/util/testresult"
-  rm -rf "$cache.new"
+  remove_tree "$cache.new"
   mkdir -p "$cache.new/gomod" "$cache.new/gocache"
   mv "$btmp/src" "$cache.new/src"
   # The modules the runner's build and tests import, and no others.
-  "$engine" run --rm --userns=keep-id -v "$cache.new:$cache.new:z" -w "$cache.new/src" \
-    -e HOME=/tmp -e GOFLAGS=-mod=readonly -e GOSUMDB=off -e GOTOOLCHAIN=local \
+  "$engine" run --rm $as_user -v "$cache.new:$cache.new:z" -w "$cache.new/src" \
+    -e HOME=/tmp -e "GOFLAGS=-mod=readonly -modcacherw" -e GOSUMDB=off -e GOTOOLCHAIN=local \
     -e GOMODCACHE="$cache.new/gomod" -e GOCACHE="$cache.new/gocache" \
     "$BOGO_GO_IMAGE" go list -deps -test ./ssl/test/runner/ >/dev/null
   printf '%s\n' "$stamp" > "$cache.new/PIN"
-  rm -rf "$cache"
+  bogo_manifest "$cache.new" > "$cache.new/MANIFEST.tmp"
+  mv "$cache.new/MANIFEST.tmp" "$cache.new/MANIFEST"
+  remove_tree "$cache"
   mv "$cache.new" "$cache"
   echo "fetch.sh: BoringSSL's runner at $BOGO_COMMIT matches its pin, with its modules, in $cache"
   exit 0

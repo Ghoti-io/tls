@@ -1756,9 +1756,13 @@ only `go.mod`, `go.sum`, `ssl/test/runner` and `util/testresult` are
 unpacked; no BoringSSL C source is kept. The Go modules the runner imports
 are then downloaded in the Go image pinned by digest
 (`golang:1.27.4-trixie@sha256:4309855421…`), with `go.sum` as the hash check.
-`make check-bogo` builds the runner offline and runs it in that image with
-the network off and at most four workers. `tools/oracle/bogo_gate.py`
-carries the same three pins as `fetch.sh`, and `make test` holds them equal.
+The fetch writes a SHA-256 manifest of every file it unpacked and
+downloaded; `tools/fetch.sh --bogo --offline` checks the cache against it,
+and `make check-bogo` does so before it builds anything, so a runner changed
+after the fetch is refused. `make check-bogo` builds the runner offline and
+runs it in that image with the network off and at most four workers, under
+podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
+the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
 runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 732
@@ -1858,9 +1862,9 @@ removed, the extended master secret's label, TLS 1.2's server Finished
 label, and TLS 1.3's finished key label. `make test` checks that each
 plant's text still occurs exactly once and that the rule runs every plant.
 
-`make check-bogo` needs `PREFIX`, the fetched runner and the Go image; with
-any of them missing it says which, says that the gate was not run, and
-fails.
+`make check-bogo` needs `PREFIX`, the fetched runner as fetched and the Go
+image; with any of them missing it says which, says that the gate was not
+run, and fails.
 
 ## Constant time
 

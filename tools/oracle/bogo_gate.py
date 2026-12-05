@@ -19,6 +19,11 @@ gate compiles it there, offline, and runs it in the pinned Go image
 (podman, or $GHOTI_CONTAINER_ENGINE) with the network off. The runner starts
 the shim once per test, the shim connects back to it over the loopback, and
 the runner plays the peer: a correct one, or one that misbehaves on purpose.
+Before anything is built, the cache is checked against the manifest
+tools/fetch.sh wrote, so a runner changed after the fetch is refused. The
+engine is podman or docker (as the calling user: --userns=keep-id, or
+--user); PREFIX must name the prefix the shim's libraries are installed in,
+and without it the gate is not run.
 
 What is pinned is tests/bogo/results.txt: the result of every test the runner
 has, PASS, FAIL or UNIMPLEMENTED (the shim exits 89 for a test that needs what
@@ -224,20 +229,22 @@ def fetch_pins_problems():
 
 # ------------------------------------------------------------------------------ running
 
+ENGINE_KIND = os.path.basename(ENGINE).split("-")[0]
+
+
 def engine_problem():
     """None when the runner can be run, else what is missing."""
+    if ENGINE_KIND not in ("podman", "docker"):
+        return ("the container engine %s is neither podman nor docker, the two this gate knows how to run "
+                "as the calling user" % ENGINE)
     if shutil.which(ENGINE) is None:
         return "no container engine (%s)" % ENGINE
-    stamp = os.path.join(CACHE, "PIN")
-    try:
-        with open(stamp) as f:
-            have = f.read().strip()
-    except OSError:
-        have = None
-    if have != "%s %s" % (COMMIT, ARCHIVE_PIN):
-        return ("%s does not hold the pinned runner (it holds %r); fetch it with tools/fetch.sh --bogo"
-                % (CACHE, have))
-    r = subprocess.run([ENGINE, "image", "exists", GO_IMAGE], capture_output=True)
+    # The cache must be the tree tools/fetch.sh fetched, file for file.
+    r = subprocess.run(["bash", os.path.join(ROOT, "tools", "fetch.sh"), "--bogo", "--offline"],
+                       capture_output=True, text=True, env=dict(os.environ, GHOTI_TLS_BOGO_CACHE=CACHE))
+    if r.returncode != 0:
+        return (r.stderr or r.stdout).strip()
+    r = subprocess.run([ENGINE, "image", "inspect", GO_IMAGE], capture_output=True)
     if r.returncode != 0:
         return "the Go image %s is not present (%s pull it)" % (GO_IMAGE, ENGINE)
     return None
@@ -245,7 +252,9 @@ def engine_problem():
 
 def podman(mounts, workdir, env, argv):
     """A command in the Go image, with the network off, as the calling user."""
-    cmd = [ENGINE, "run", "--rm", "--network", "none", "--userns=keep-id",
+    as_user = (["--userns=keep-id"] if ENGINE_KIND == "podman"
+               else ["--user", "%d:%d" % (os.getuid(), os.getgid())])
+    cmd = [ENGINE, "run", "--rm", "--network", "none"] + as_user + [
            "--security-opt", "label=disable", "-w", workdir]
     for path, mode in mounts:
         cmd += ["-v", "%s:%s:%s" % (path, path, mode)]
@@ -282,10 +291,8 @@ def run_runner(shim, only=None, workers=MAX_WORKERS):
         log = os.path.join(out, "unimplemented.log")
         js = os.path.join(out, "results.json")
         shim = os.path.abspath(shim)
-        prefix = os.environ.get("PREFIX")
-        mounts = [(BUILD, "rw"), (os.path.dirname(shim), "ro"), (BOGO, "ro")]
-        if prefix:
-            mounts.append((os.path.abspath(prefix), "ro"))
+        prefix = os.environ["PREFIX"]
+        mounts = [(BUILD, "rw"), (os.path.dirname(shim), "ro"), (BOGO, "ro"), (os.path.abspath(prefix), "ro")]
         argv = ["./runner.test", "-shim-path", shim, "-shim-config", CONFIG,
                 "-num-workers", str(max(1, min(workers, MAX_WORKERS))),
                 "-allow-unimplemented", "-pipe", "-json-output", js]
@@ -358,8 +365,6 @@ def compare(results, errors, pinned, scope=None):
 
 
 # ------------------------------------------------------------------------------- plants
-
-SHIM_TARGET = "build/linux/release/apps/bogo/shim"
 
 # name: (an interop.py plant whose edit is made here too, or (file, old, new) of its own;
 #        the runner tests that must pass unplanted, as pinned, and fail planted).
@@ -442,7 +447,8 @@ def plant_run(name, pinned, args):
         return 2
     rel, old, new = plant_edit(name)
     must = PLANTS[name][1]
-    scratch, planted, why = base.build_planted(name, rel, old, new, target=SHIM_TARGET)
+    target = os.path.relpath(os.path.abspath(args.shim), ROOT)
+    scratch, planted, why = base.build_planted(name, rel, old, new, target=target)
     try:
         if why:
             print(why)
@@ -495,7 +501,7 @@ def discover(results, errors, unimpl, path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--shim", default=os.path.join(ROOT, SHIM_TARGET))
+    ap.add_argument("--shim", help="the built shim; `make check-bogo` passes the Makefile's BOGO_SHIM")
     ap.add_argument("--only")
     ap.add_argument("-j", type=int, default=MAX_WORKERS)
     ap.add_argument("--discover")
@@ -525,9 +531,18 @@ def main():
         for p in problems:
             print("bogo: %s" % p, file=sys.stderr)
         return 2
-    if not os.path.exists(args.shim):
-        print("bogo: %s was not built (make %s)" % (args.shim, SHIM_TARGET), file=sys.stderr)
+    if not args.shim:
+        print("bogo: no --shim given; run the gate through `make check-bogo`", file=sys.stderr)
         return 2
+    if not os.path.exists(args.shim):
+        print("bogo: %s was not built (make %s)" % (args.shim, os.path.relpath(os.path.abspath(args.shim), ROOT)),
+              file=sys.stderr)
+        return 2
+    if not os.environ.get("PREFIX"):
+        print("### bogo: PREFIX is not set ###\nThe shim links the library and its dependencies from PREFIX, "
+              "so it cannot run without it: `make check-bogo PREFIX=...`.", file=sys.stderr)
+        print("The bogo gate was NOT run: that is not a pass.", file=sys.stderr)
+        return 1
     why = engine_problem() or build_runner()
     if why:
         print("### bogo: the reference is not reachable ###\n%s" % why, file=sys.stderr)
