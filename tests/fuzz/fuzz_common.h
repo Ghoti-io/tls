@@ -1447,7 +1447,7 @@ inline int record12_conn_one(const uint8_t * data, size_t size) {
  * Modes:
  * - 0: the bytes sealed, in records of at most 2^14 (a fifth of them each
  *   with a limit or a counter near its bound), each compared with the
- *   record the RFCs describe (built from security's AEADs directly), then
+ *   record the RFCs describe, then
  *   opened, replayed, opened under the other direction's keys, opened with
  *   each part changed (type, version, explicit nonce, ciphertext, tag), and
  *   opened as a peer's record whose explicit nonce is not its sequence
@@ -1461,6 +1461,16 @@ inline int record12_conn_one(const uint8_t * data, size_t size) {
  * - 3: inside a connection (record12_conn_one).
  * In every mode a failed open leaves the counter where it was and no
  * plaintext behind.
+ *
+ * What the reference builds on its own is the record's framing: the nonce
+ * (the implicit salt and the explicit part for AES-GCM, the sequence number
+ * xored into the IV for ChaCha20-Poly1305), the additional data, and where
+ * the explicit part and the tag go. The AEAD is security's, which the record
+ * layer calls too, and the keys are the library's own split of a key block
+ * (gtls_tls12_traffic_keys). So a defect in either is not seen here: the AEADs
+ * are checked against their known answers in security, and the key block
+ * against NIST's CAVP and ACVP vectors (test_schedule12) and the recorded
+ * OpenSSL handshakes.
  */
 inline int record12_one(const uint8_t * data, size_t size) {
   if (size < 1) {

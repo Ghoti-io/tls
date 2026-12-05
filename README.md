@@ -250,8 +250,10 @@ versions, and the cases that must fall back to a full handshake.
 **Built (2026-12-05):** TLS 1.2 under the fuzzers and the controls. The seeds
 of the fuzzers that drive a handshake are real 1.2 conversations in both
 roles, full and abbreviated, and the seed corpus must reach every 1.2 state;
-a ninth fuzzer, `fuzz_record12`, checks 1.2 record protection against an
-independent reference and ChangeCipherSpec handling inside a connection.
+a ninth fuzzer, `fuzz_record12`, checks 1.2 record protection against a
+reference that builds each record's nonce and additional data on its own
+(the AEAD and the key block it shares with the library), and ChangeCipherSpec
+handling inside a connection.
 Every TLS 1.2 check the design names has a planted defect that a named test
 is seen to catch, and `documentation/design.md` tables them, with the known
 TLS 1.2 attacks and how each is refused.
