@@ -22,6 +22,7 @@
 
 #include <ghoti.io/cutil/allocator.h>
 
+#include <cstdint>
 #include <ctime>
 #include <memory>
 #include <functional>
@@ -244,7 +245,12 @@ struct TestAlloc {
   TestAlloc() {
     a.ctx = this;
     a.malloc_fn = [](void * c, size_t n) -> void * { return static_cast<TestAlloc *>(c)->get(nullptr, n, false); };
-    a.calloc_fn = [](void * c, size_t n, size_t m) -> void * { return static_cast<TestAlloc *>(c)->get(nullptr, n * m, true); };
+    a.calloc_fn = [](void * c, size_t n, size_t m) -> void * {
+      if (m != 0 && n > SIZE_MAX / m) {
+        return nullptr;  /* as calloc: a product that does not fit is refused */
+      }
+      return static_cast<TestAlloc *>(c)->get(nullptr, n * m, true);
+    };
     a.realloc_fn = [](void * c, void * p, size_t n) -> void * { return static_cast<TestAlloc *>(c)->get(p, n, false); };
     a.free_fn = [](void * c, void * p) { static_cast<TestAlloc *>(c)->release(p); };
   }
@@ -252,6 +258,7 @@ struct TestAlloc {
     if (fail_size != 0 && n == fail_size) {
       fail_size = 0;
       fail_size_hits++;
+      count++;  /* an allocation asked for, as every other */
       return nullptr;
     }
     if (fail_at >= 0 && count++ == fail_at) {

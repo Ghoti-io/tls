@@ -622,6 +622,24 @@ TEST_P(EarlyAllocationSweep, FailingEachAllocationLeaksNothingAndIsNeverSilent) 
 INSTANTIATE_TEST_SUITE_P(Flows, EarlyAllocationSweep, ::testing::Values(1, 0),
     [](const ::testing::TestParamInfo<int> & info) { return info.param == 1 ? "Accepted" : "Refused"; });
 
+/* The test allocator itself: a size-armed failure is counted as an
+ * allocation like any other, and a calloc whose product does not fit is
+ * refused rather than handed a block of the wrapped-around size. */
+TEST(TestAllocSelf, ASizeFailureIsCountedAndAnOverflowingCallocIsRefused) {
+  TestAlloc alloc;
+  alloc.fail_size = 40;
+  EXPECT_EQ(alloc.a.malloc_fn(alloc.a.ctx, 40), nullptr);
+  EXPECT_EQ(alloc.fail_size_hits, 1);
+  EXPECT_EQ(alloc.count, 1) << "the failed allocation is one of the count";
+  void * p = alloc.a.malloc_fn(alloc.a.ctx, 40);
+  ASSERT_NE(p, nullptr) << "armed once";
+  EXPECT_EQ(alloc.count, 2);
+  alloc.a.free_fn(alloc.a.ctx, p);
+  const size_t half = SIZE_MAX / 2u + 1u;
+  EXPECT_EQ(alloc.a.calloc_fn(alloc.a.ctx, half, 2), nullptr) << "2 * (SIZE_MAX / 2 + 1) wraps to 0";
+  EXPECT_EQ(alloc.live, 0);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
