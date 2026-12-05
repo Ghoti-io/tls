@@ -89,7 +89,8 @@ enum Fact12 : unsigned {
   FACT_S12_SENTINEL = 1u << 5,     /* a server that enables 1.3 answered under 1.2 (the sentinel) */
   FACT_C12_FULL = 1u << 6,         /* a client completed a full 1.2 handshake */
   FACT_C12_RESUMED = 1u << 7,      /* a client resumed under 1.2 */
-  FACT_C12_TICKET = 1u << 8,       /* a client kept a session (from a NewSessionTicket, or the server's id) */
+  FACT_C12_TICKET = 1u << 8,       /* a client kept a session from a NewSessionTicket's non-empty ticket */
+  FACT_C12_ID = 1u << 9,           /* a client kept a session by the server's session id (no ticket) */
 };
 
 inline unsigned & facts12() {
@@ -1239,7 +1240,12 @@ inline int client12_one(const uint8_t * data, size_t size, bool segments) {
   if (c->version == 0x0303u && gtls_conn_is_connected(c)) {
     facts12() |= c->resumed ? FACT_C12_RESUMED : FACT_C12_FULL;
   }
-  if (c->version == 0x0303u && gtls_conn_session_count(c) > 0) facts12() |= FACT_C12_TICKET;
+  for (size_t i = 0; c->version == 0x0303u && i < gtls_conn_session_count(c); i++) {
+    GTLS_Session * kept = nullptr;
+    if (gtls_conn_session(c, i, &kept) != GTLS_OK) continue;
+    facts12() |= kept->ticket_len != 0 ? FACT_C12_TICKET : FACT_C12_ID;
+    gtls_session_free(kept);
+  }
   finish12(c, !segments && (opt & 0x20u) != 0, !segments && (opt & 0x80u) != 0);
   return 0;
 }

@@ -17,7 +17,11 @@
  * opened, an echoed id that the session_id was, a ChangeCipherSpec awaited
  * after a full handshake that ClientKeyExchange was; a failure while waiting
  * for ClientKeyExchange, with the alert its handler sends and that message in
- * the input, is its handler refusing. The corpus must reach each.
+ * the input, is its handler refusing. A client's are a full and a resumed
+ * handshake, and a session kept from a NewSessionTicket and one kept by the
+ * server's session id, apart: the scripted servers always send an id, so a
+ * single fact for both would hold with no ticket ever kept. The corpus must
+ * reach each.
  *
  * Copyright 2026 by Corey Pennycuff
  */
@@ -163,11 +167,12 @@ TEST(FuzzSeeds, TheCorpusReachesTheTls12Parsers) {
   EXPECT_EQ(gtlsfuzz::facts12(), server) << "the server's: 0x" << std::hex << gtlsfuzz::facts12();
   gtlsfuzz::facts12() = 0;
   run_kind("client");
-  const unsigned client = gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_RESUMED | gtlsfuzz::FACT_C12_TICKET;
+  const unsigned client = gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_RESUMED | gtlsfuzz::FACT_C12_TICKET |
+      gtlsfuzz::FACT_C12_ID;
   EXPECT_EQ(gtlsfuzz::facts12(), client) << "the client's: 0x" << std::hex << gtlsfuzz::facts12();
   gtlsfuzz::facts12() = 0;
   run_kind("stream");
-  EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET)
+  EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET | gtlsfuzz::FACT_C12_ID)
       << "the stream client's (which offers no session): 0x" << std::hex << gtlsfuzz::facts12();
 }
 
