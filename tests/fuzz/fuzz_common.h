@@ -85,7 +85,7 @@ enum Fact12 : unsigned {
   FACT_S12_TICKET = 1u << 1,       /* a server read a session_ticket, opened it and resumed */
   FACT_S12_SESSION_ID = 1u << 2,   /* ... echoing the hello's non-empty session_id */
   FACT_S12_CKE = 1u << 3,          /* a server read a ClientKeyExchange and went on to the CCS */
-  FACT_S12_CKE_REFUSED = 1u << 4,  /* a server refused a ClientKeyExchange */
+  FACT_S12_CKE_REFUSED = 1u << 4,  /* a server's ClientKeyExchange handler refused one (fed bytewise) */
   FACT_S12_SENTINEL = 1u << 5,     /* a server that enables 1.3 answered under 1.2 (the sentinel) */
   FACT_C12_FULL = 1u << 6,         /* a client completed a full 1.2 handshake */
   FACT_C12_RESUMED = 1u << 7,      /* a client resumed under 1.2 */
@@ -1038,6 +1038,29 @@ struct Client12End {
   Client12End & operator=(const Client12End &) = delete;
 };
 
+/**
+ * Whether the plaintext records of @p in (a stream of them, read as far as
+ * they are whole) hold a handshake message of @p type at the start of a
+ * message: the first of a record's body, or one after a whole message in it.
+ */
+inline bool has_message12(const uint8_t * in, size_t len, unsigned type) {
+  size_t at = 0;
+  while (at + 5 <= len) {
+    const size_t n = (static_cast<size_t>(in[at + 3]) << 8) | in[at + 4];
+    if (at + 5 + n > len) return false;
+    if (in[at] == GTLS_CT_HANDSHAKE) {
+      size_t m = 0;
+      while (m + 4 <= n) {
+        if (in[at + 5 + m] == type) return true;
+        m += 4 + ((static_cast<size_t>(in[at + 6 + m]) << 16) | (static_cast<size_t>(in[at + 7 + m]) << 8) |
+            in[at + 8 + m]);
+      }
+    }
+    at += 5 + n;
+  }
+  return false;
+}
+
 /** Feed @p len bytes to a stream endpoint in steps of @p chunk (0: at once), reading and draining as it goes. */
 inline void feed12(GTLS_Conn * conn, const uint8_t * in, size_t len, size_t chunk, unsigned * run_states,
     GTLS_State * last_live, Bytes * first_out = nullptr) {
@@ -1128,7 +1151,18 @@ inline int server12_one(const uint8_t * data, size_t size) {
       facts12() |= FACT_S12_CKE;
     }
   }
-  if (gtls_conn_is_failed(c) && last_live == GTLS_STATE_S_WAIT_CKE) facts12() |= FACT_S12_CKE_REFUSED;
+  /* Refused by the ClientKeyExchange handler: a parse or a point it refuses
+   * (decode_error, illegal_parameter), not another message in that state
+   * (unexpected_message), with a ClientKeyExchange in the input. The state is
+   * noted between feed calls only, so a run fed whole (bit 1 clear) goes
+   * from the hello to the refusal in one call and never counts here: only a
+   * seed fed a byte at a time reaches this fact. */
+  const unsigned cke_alert = gtls_conn_alert(c);
+  if (gtls_conn_is_failed(c) && last_live == GTLS_STATE_S_WAIT_CKE &&
+      (cke_alert == GTLS_ALERT_DECODE_ERROR || cke_alert == GTLS_ALERT_ILLEGAL_PARAMETER) &&
+      has_message12(data + 1, size - 1, GTLS_HS_CLIENT_KEY_EXCHANGE)) {
+    facts12() |= FACT_S12_CKE_REFUSED;
+  }
   finish12(c, (opt & 0x20u) != 0, (opt & 0x80u) != 0);
   size_t index = 0;
   const unsigned char * q = nullptr;

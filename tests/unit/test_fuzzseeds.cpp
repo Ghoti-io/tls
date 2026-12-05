@@ -16,7 +16,8 @@
  * ServerHello means the offer was read, a resumption that the ticket was
  * opened, an echoed id that the session_id was, a ChangeCipherSpec awaited
  * after a full handshake that ClientKeyExchange was; a failure while waiting
- * for ClientKeyExchange is its parser refusing. The corpus must reach each.
+ * for ClientKeyExchange, with the alert its handler sends and that message in
+ * the input, is its handler refusing. The corpus must reach each.
  *
  * Copyright 2026 by Corey Pennycuff
  */
@@ -168,6 +169,54 @@ TEST(FuzzSeeds, TheCorpusReachesTheTls12Parsers) {
   run_kind("stream");
   EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET)
       << "the stream client's (which offers no session): 0x" << std::hex << gtlsfuzz::facts12();
+}
+
+/* The fact of a refused ClientKeyExchange is that handler's refusal and
+ * nothing else that ends a server waiting for it. */
+TEST(FuzzSeeds, TheRefusedClientKeyExchangeFactIsItsHandlersRefusal) {
+  const std::string dir = gtlstest::data_dir() + "/../fuzz/corpus/server/";
+  const gtlsfuzz::Bytes seed = read(dir + "seed-tls12-cke-off-curve-bytewise");
+  ASSERT_GT(seed.size(), 1u);
+  gtlsfuzz::facts12() = 0;
+  gtlsfuzz::server_one(seed.data(), seed.size());
+  EXPECT_NE(gtlsfuzz::facts12() & gtlsfuzz::FACT_S12_CKE_REFUSED, 0u) << "the control: the point off the curve";
+  /* Where the ClientKeyExchange record starts. */
+  size_t cke = 0;
+  for (size_t at = 1; at + 5 < seed.size();) {
+    const size_t n = (static_cast<size_t>(seed[at + 3]) << 8) | seed[at + 4];
+    if (seed[at] == GTLS_CT_HANDSHAKE && n > 0 && seed[at + 5] == GTLS_HS_CLIENT_KEY_EXCHANGE) {
+      cke = at;
+      break;
+    }
+    at += 5 + n;
+  }
+  ASSERT_NE(cke, 0u) << "the seed holds a ClientKeyExchange";
+  /* An empty Certificate before it: refused in that state as
+   * unexpected_message, by no ClientKeyExchange handler, though one follows. */
+  gtlsfuzz::Bytes other = seed;
+  static const unsigned char cert[9] = {GTLS_CT_HANDSHAKE, 3, 3, 0, 4, GTLS_HS_CERTIFICATE, 0, 0, 0};
+  other.insert(other.begin() + static_cast<long>(cke), cert, cert + sizeof cert);
+  gtlsfuzz::facts12() = 0;
+  gtlsfuzz::server_one(other.data(), other.size());
+  EXPECT_EQ(gtlsfuzz::last_end12().alert, GTLS_ALERT_UNEXPECTED_MESSAGE) << "refused, in the state that waits for it";
+  EXPECT_EQ(gtlsfuzz::facts12() & gtlsfuzz::FACT_S12_CKE_REFUSED, 0u) << "another message refused there";
+  /* In its place, a record that ends the server with an alert the handler
+   * could have sent, and no ClientKeyExchange in the input. */
+  gtlsfuzz::Bytes none(seed.begin(), seed.begin() + static_cast<long>(cke));
+  static const unsigned char cut[6] = {GTLS_CT_ALERT, 3, 3, 0, 1, 2};   /* an alert of one byte */
+  none.insert(none.end(), cut, cut + sizeof cut);
+  gtlsfuzz::facts12() = 0;
+  gtlsfuzz::server_one(none.data(), none.size());
+  EXPECT_EQ(gtlsfuzz::last_end12().alert, GTLS_ALERT_DECODE_ERROR) << "refused, in the state that waits for it";
+  EXPECT_EQ(gtlsfuzz::facts12() & gtlsfuzz::FACT_S12_CKE_REFUSED, 0u) << "no ClientKeyExchange to refuse";
+  /* Fed whole, the run goes from the hello to the refusal in one call. */
+  const gtlsfuzz::Bytes whole = read(dir + "seed-tls12-cke-off-curve");
+  ASSERT_GT(whole.size(), 1u);
+  gtlsfuzz::facts12() = 0;
+  gtlsfuzz::server_one(whole.data(), whole.size());
+  EXPECT_EQ(gtlsfuzz::last_end12().alert, GTLS_ALERT_ILLEGAL_PARAMETER);
+  EXPECT_EQ(gtlsfuzz::facts12() & gtlsfuzz::FACT_S12_CKE_REFUSED, 0u)
+      << "a feed of one call is not seen in the state; the fact is the bytewise seeds'";
 }
 
 TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
