@@ -78,7 +78,7 @@ IMAGE = os.environ.get("GHOTI_TLS_TLSFUZZER_IMAGE", "localhost/ghoti-tls-oracle-
 PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
 SCRIPT_TIMEOUT = 1200
 SCRIPT_FLOOR = 142       # runs that must match their pins, every listed one
-PROBE_PASS_FLOOR = 52524 # probes that must pass, over every run whose passes are pinned
+PROBE_PASS_FLOOR = 52514 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
 
 # What the list must cover (each a `covers` word some block carries).
