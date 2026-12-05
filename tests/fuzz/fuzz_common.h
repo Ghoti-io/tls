@@ -2365,6 +2365,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   Bytes expect_up(300, 0x55);
   Bytes got_up;
   size_t taken_up = 0;   /* what the client's writes took: all of it under 1.3; under 1.2 until the key is used up */
+  int stopped_at = -1;   /* the first of the client's writes that did not succeed, and what it returned */
+  GTLS_Result stopped_with = GTLS_OK;
   for (int round = 0; round < 60; round++) {
     bool moved = false;
     for (int dir = 0; dir < 2; dir++) {
@@ -2414,7 +2416,13 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       size_t w = 0;
       for (int i = 0; i < 12; i++) {
         w = 0;
-        if (gtls_conn_write(c, expect_up.data(), expect_up.size(), &w) == GTLS_OK) taken_up += w;
+        const GTLS_Result wr = gtls_conn_write(c, expect_up.data(), expect_up.size(), &w);
+        if (wr == GTLS_OK) {
+          taken_up += w;
+        } else if (stopped_at < 0) {
+          stopped_at = i;
+          stopped_with = wr;
+        }
       }
       (void)gtls_conn_key_update(s, 1);
       (void)gtls_conn_write(s, expect_up.data(), 100, &w);
@@ -2467,8 +2475,15 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   } else if (flips.empty() && !(mode == 5 || ((mode == 2 || mode == 3) && tampered))) {
     /* With no mutation at all, the run must have gone through completely. */
     if (!gtls_conn_is_connected(c) || !gtls_conn_is_connected(s)) die("an unmutated pump did not connect");
-    if (got_up.size() != taken_up || (!tls12 && taken_up != 12 * expect_up.size()) || taken_up == 0) {
+    if (got_up.size() != taken_up || (!tls12 && (taken_up != 12 * expect_up.size() || stopped_at != -1))) {
       die("an unmutated pump lost data");
+    }
+    /* Under TLS 1.2 the client's write key carries six records (the limits
+     * above): its Finished, four writes, and the close_notify the fifth write
+     * sends in place of its data, which it refuses as a limit; in a full
+     * handshake and a resumed one alike. */
+    if (tls12 && (taken_up != 4 * expect_up.size() || stopped_at != 4 || stopped_with != GTLS_ERR_LIMIT)) {
+      die("an unmutated TLS 1.2 pump did not stop its writes at the key's limit");
     }
     if (tls12 && (gtls_conn_version(c) != 0x0303u || gtls_conn_version(s) != 0x0303u)) {
       die("an unmutated TLS 1.2 pump did not settle on TLS 1.2");
