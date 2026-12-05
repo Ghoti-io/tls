@@ -250,6 +250,9 @@ void gtls_conn_free(GTLS_Conn * c) {
   }
   gtls_stream_free(c);
   gcu_allocator_free(allocator, c->host);
+  if (c->leaf != NULL) {
+    (void)gsec_wipe(c->leaf, c->leaf_len); /* a 1.3 server's is protected */
+  }
   gcu_allocator_free(allocator, c->leaf);
   gcu_allocator_free(allocator, c->client_sni);
   /* The one wipe of the connection: its secrets are in it, and wiping them

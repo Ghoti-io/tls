@@ -799,6 +799,65 @@ TEST(WipeTls12, AServerThatFailsHoldingTheMasterSecretAndTheKeysLeavesNothing) {
   EXPECT_EQ(alloc.live, 0);
 }
 
+/* Plaintext: what a connection held of the handshake (its messages, the
+ * protected ones among them, kept to be parsed and hashed, and the hello it
+ * sent) and of the application data it read, in every block it frees, under
+ * both versions. The markers are an ALPN name, carried in the ClientHello
+ * and, under 1.3, in the protected EncryptedExtensions, and the first bytes
+ * of messages long enough that the buffer reading them grows (a growth frees
+ * the smaller block it left), and the middle of the server's certificate,
+ * which the client keeps. The connections are freed with the scan on and
+ * the contexts after it is off: a context keeps its configuration, the ALPN
+ * list among it, which is not what the connection read. */
+TEST(WipePlaintext, NoHandshakeOrApplicationPlaintextReachesAFreedBlock) {
+  static const char kName[] = "ghoti-wipe-plaintext-marker-alpn-0123456789";
+  const Bytes name(kName, kName + sizeof kName - 1u);
+  for (unsigned version : {static_cast<unsigned>(GTLS_VERSION_TLS13), static_cast<unsigned>(GTLS_VERSION_TLS12)}) {
+    SCOPED_TRACE(version);
+    std::unique_ptr<Cred> cred = file_cred("p256");
+    TestAlloc alloc;
+    FreedBlocks freed;
+    const Bytes c2s = pattern(5000, 3), s2c = pattern(5000, 4);
+    {
+      Pair p(*cred);
+      p.ccfg.versions = version;
+      p.scfg.versions = version;
+      p.keys = {wipe_key()};
+      p.calpn = {kName};
+      p.salpn = {kName};
+      p.allocator = &alloc.a;
+      ASSERT_EQ(p.build(), GTLS_OK);
+      freed.install(alloc);
+      p.run();
+      ASSERT_TRUE(p.connected());
+      p.auto_read = false;
+      p.send_all(p.c, p.s, c2s);
+      p.send_all(p.s, p.c, s2c);
+      EXPECT_GT(p.s.conn->app_in.len, 256u) << "so the buffer reading it grew";
+      EXPECT_GT(p.c.conn->app_in.len, 256u);
+      /* The control: each marker is in a block of the library's when the
+       * connections are freed, so the scan looks for something there. */
+      EXPECT_TRUE(contains(p.c.conn->hello.data, p.c.conn->hello.len, name)) << "the hello sent";
+      EXPECT_TRUE(contains(p.c.conn->leaf, p.c.conn->leaf_len, cred->chain[0])) << "the leaf kept";
+      EXPECT_TRUE(contains(p.s.conn->app_in.data, p.s.conn->app_in.len, Bytes(c2s.begin(), c2s.begin() + 48)));
+      EXPECT_TRUE(contains(p.c.conn->app_in.data, p.c.conn->app_in.len, Bytes(s2c.begin(), s2c.begin() + 48)));
+      gtls_conn_free(p.c.conn);
+      p.c.conn = nullptr;
+      gtls_conn_free(p.s.conn);
+      p.s.conn = nullptr;
+      alloc.on_free = nullptr;
+    }
+    /* And the server's certificate, which 1.3 protects and the client keeps. */
+    const Bytes & leaf = cred->chain[0];
+    const Bytes leaf_mid(leaf.begin() + static_cast<std::ptrdiff_t>(leaf.size() / 2),
+        leaf.begin() + static_cast<std::ptrdiff_t>(leaf.size() / 2 + 48));
+    const std::vector<Bytes> markers = {name, Bytes(c2s.begin(), c2s.begin() + 48),
+        Bytes(s2c.begin(), s2c.begin() + 48), leaf_mid};
+    EXPECT_EQ(freed.count_holding(markers), 0) << "plaintext was in a block when it was freed";
+    EXPECT_EQ(alloc.live, 0);
+  }
+}
+
 /* The scan's own control: a freed block that holds a secret is counted. */
 TEST(WipeTls12, TheFreedBlockScanSeesASecretLeftInABlock) {
   TestAlloc alloc;

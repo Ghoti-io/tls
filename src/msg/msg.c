@@ -43,8 +43,12 @@ void gtls_buf_init(GTLS_Buf * b, const GTLS_Allocator * allocator, size_t max) {
   b->err = GTLS_OK;
 }
 
+/* A buffer may hold handshake plaintext (a protected message, the hello),
+ * application data or a key's material, so every block a buffer lets go of
+ * is wiped first: when it is freed, and when a growth moves it. */
 void gtls_buf_free(GTLS_Buf * b) {
   if (b != NULL && b->data != NULL) {
+    (void)gsec_wipe(b->data, b->cap);
     gcu_allocator_free(b->allocator, b->data);
   }
   if (b != NULL) {
@@ -75,10 +79,15 @@ GTLS_Result gtls_buf_append(GTLS_Buf * b, const void * data, size_t n) {
     if (want > b->max) {
       want = b->max;
     }
-    grown = gcu_allocator_realloc(b->allocator, b->data, want);
+    grown = gcu_allocator_malloc(b->allocator, want);
     if (grown == NULL) {
       b->err = GTLS_ERR_OOM;
       return b->err;
+    }
+    if (b->data != NULL) {
+      memcpy(grown, b->data, b->len);
+      (void)gsec_wipe(b->data, b->cap);
+      gcu_allocator_free(b->allocator, b->data);
     }
     b->data = grown;
     b->cap = want;

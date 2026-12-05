@@ -64,11 +64,7 @@ void gtls_stream_free(GTLS_Conn * c) {
     gcu_allocator_free(c->allocator, c->rec_scratch);
     c->rec_scratch = NULL;
   }
-  wipe_buf(&c->rbuf);
-  wipe_buf(&c->wire);
-  wipe_buf(&c->app_in);
-  wipe_buf(&c->early_in);
-  wipe_buf(&c->early_sent);
+  /* gtls_buf_free wipes each buffer it frees. */
   gtls_buf_free(&c->rbuf);
   gtls_buf_free(&c->wire);
   gtls_buf_free(&c->app_in);

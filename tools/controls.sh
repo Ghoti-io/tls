@@ -334,7 +334,6 @@ early-issue-allowance	src/server/server.c	p->max_early_data = x->max_early_data;
 early-issue-extension	src/server/server.c	t.early_data = p->max_early_data != 0;	t.early_data = 0;	testEarly	Early.*
 early-fail-wipe-server	src/client/client.c	    if (c->early_in.data != NULL) {\n      (void)gsec_wipe(c->early_in.data, c->early_in.cap);\n    }\n		testWipe	WipeEarly.*
 early-fail-wipe-client	src/client/client.c	    if (c->early_sent.data != NULL) {\n      (void)gsec_wipe(c->early_sent.data, c->early_sent.cap);\n    }\n		testEarly	EarlyEnd.*
-early-free-wipe	src/client/stream.c	  wipe_buf(\&c->early_in);\n  wipe_buf(\&c->early_sent);\n		testWipe	WipeEarly.*
 early-read-role	src/client/stream.c	  if (c->role != GTLS_ROLE_SERVER \|\| stream_ready(c) != GTLS_OK) {	  if (stream_ready(c) != GTLS_OK) {	testEarly	EarlyClient.*
 early-resend-status	src/client/stream.c	  if (c->role != GTLS_ROLE_CLIENT \|\| c->early_status != GTLS_EARLY_REJECTED) {	  if (c->role != GTLS_ROLE_CLIENT) {	testEarly	EarlyClient.*
 early-write-limit	src/client/stream.c	  if (len > c->early_max - c->early_used) {	  if (len > c->early_max - c->early_used + 1u) {	testEarly	EarlyClient.*
@@ -824,6 +823,10 @@ master12-refusal-writes	src/schedule/schedule12.c	if (w == NULL \|\| hlen == 0 \
 offered-u16-absent	src/client/client.c	e = gtls_msg_find_ext(v.exts, v.ext_count, type);\n  if (e == NULL) {\n    return 0;\n  }	e = gtls_msg_find_ext(v.exts, v.ext_count, type);\n  if (e == NULL) {\n    return 1;\n  }	testNegative12	Failures12.ARawHelloWhoseListsDoNotParseOffersNothingFromThem
 offered-u16-unparsed	src/client/client.c	if (gtls_reader_vector(\&r, 2, 2, 0, \&list) != GTLS_OK) {\n    return 0;\n  }\n  while (gtls_reader_left(\&list) >= 2u) {	if (gtls_reader_vector(\&r, 2, 2, 0, \&list) != GTLS_OK) {\n    return 1;\n  }\n  while (gtls_reader_left(\&list) >= 2u) {	testNegative12	Failures12.ARawHelloWhoseListsDoNotParseOffersNothingFromThem
 offered-alpn-unparsed	src/client/client.c	if (gtls_reader_vector(\&r, 2, 2, 0, \&list) != GTLS_OK) {\n    return 0;\n  }\n  while (gtls_reader_left(\&list) != 0) {	if (gtls_reader_vector(\&r, 2, 2, 0, \&list) != GTLS_OK) {\n    return 1;\n  }\n  while (gtls_reader_left(\&list) != 0) {	testNegative12	Failures12.ARawHelloWhoseListsDoNotParseOffersNothingFromThem
+buf-free-wipe	src/msg/msg.c	    (void)gsec_wipe(b->data, b->cap);\n    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	testWipe	WipePlaintext.*
+buf-free-wipe-early	src/msg/msg.c	    (void)gsec_wipe(b->data, b->cap);\n    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	testWipe	WipeEarly.*
+buf-grow-wipe	src/msg/msg.c	memcpy(grown, b->data, b->len);\n      (void)gsec_wipe(b->data, b->cap);	memcpy(grown, b->data, b->len);	testWipe	WipePlaintext.*
+conn-leaf-wipe	src/client/client.c	(void)gsec_wipe(c->leaf, c->leaf_len);	(void)c->leaf_len;	testWipe	WipePlaintext.*
 PLANTS
 }
 
