@@ -612,6 +612,24 @@ static int name_rank(const GTLS_ServerIdentity * id, const unsigned char * host,
   return best;
 }
 
+/**
+ * Can this identity's key make a signature under @p scheme: an RSA-PSS one
+ * needs emLen >= hLen + sLen + 2, with the salt as long as the digest (RFC
+ * 8017 section 9.1.1, RFC 8446 section 4.2.3), so a 1024-bit key cannot
+ * carry PSS with SHA-512.
+ */
+static int key_can_sign(const GTLS_ServerIdentity * id, unsigned scheme) {
+  size_t hlen;
+
+  switch (scheme) {
+    case GCERT_SIG_RSA_PSS_SHA256: hlen = 32u; break;
+    case GCERT_SIG_RSA_PSS_SHA384: hlen = 48u; break;
+    case GCERT_SIG_RSA_PSS_SHA512: hlen = 64u; break;
+    default: return 1;
+  }
+  return id->rsa_em_len >= 2u * hlen + 2u;
+}
+
 /** The scheme this identity would sign with for this client, or 0. */
 static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_ServerIdentity * id) {
   const GTLS_Context * x = c->context;
@@ -624,7 +642,7 @@ static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_Serv
     unsigned s = (unsigned)x->sig_algs[i];
 
     if (gtls_cv_scheme_ok(s) && has_u16(o->sigs, o->sig_count, s) &&
-        gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind)) {
+        gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind) && key_can_sign(id, s)) {
       return s;
     }
   }
@@ -683,7 +701,7 @@ static unsigned scheme_for12(const GTLS_Conn * c, const Offer * o, const GTLS_Se
     unsigned s = (unsigned)x->sig_algs[i];
 
     if (has_u16(o->sigs, o->sig_count, s) &&
-        gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind)) {
+        gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind) && key_can_sign(id, s)) {
       return s;
     }
   }

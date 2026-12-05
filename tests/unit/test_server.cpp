@@ -784,6 +784,35 @@ TEST(ServerChoice, AnRsaKeyUsesTheFirstPssSchemeInTheServersOrder) {
   EXPECT_EQ((static_cast<unsigned>(msgs[2][4]) << 8) | msgs[2][5], 0x0805u);
 }
 
+/* RFC 8017 section 9.1.1 (with RFC 8446 section 4.2.3's salt as long as the
+ * digest): a PSS encoding needs emLen >= 2 * hLen + 2 bytes, so a 1024-bit
+ * key (emLen 128) can carry PSS with SHA-256 or SHA-384, never SHA-512. */
+TEST(ServerChoice, AShortRsaKeyNeverSignsWithAPssSchemeItCannotCarry) {
+  std::unique_ptr<Cred> rsa = file_cred("rsa1024");
+  {
+    Srv srv(*rsa);
+    ASSERT_EQ(srv.build(), GTLS_OK);
+    HelloSpec h;
+    h.sigs = {0x0806};
+    EXPECT_EQ(srv.hello(h.build()), GTLS_ERR_NO_COMMON);
+    EXPECT_EQ(gtls_conn_alert(srv.conn), GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  {
+    Srv srv(*rsa);
+    GCERT_SigScheme order[2] = {GCERT_SIG_RSA_PSS_SHA512, GCERT_SIG_RSA_PSS_SHA384};
+    srv.cfg.sig_algs = order;
+    srv.cfg.sig_alg_count = 2;
+    ASSERT_EQ(srv.build(), GTLS_OK);
+    HelloSpec h;
+    h.sigs = {0x0806, 0x0805};
+    ASSERT_EQ(srv.hello(h.build()), GTLS_OK);
+    std::vector<Bytes> msgs = split_messages(srv.out(GTLS_EPOCH_HANDSHAKE));
+    ASSERT_EQ(msgs.size(), 4u);
+    EXPECT_EQ((static_cast<unsigned>(msgs[2][4]) << 8) | msgs[2][5], 0x0805u)
+        << "the server's first choice, SHA-512, does not fit the key";
+  }
+}
+
 /* ------------------------------------------------------------------------ ALPN */
 
 TEST(ServerAlpn, TheFirstOfTheServersListThatTheClientOffered) {

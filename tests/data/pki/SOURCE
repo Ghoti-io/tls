@@ -5,3 +5,22 @@ the leaf's private key as PKCS#8 (<k>-leaf.pkcs8). Valid 2020-01-01 to
 2030-01-01. The leaves name rsa.example.com, www.example.com (p256),
 p384.example.com and ed.example.com, and carry no extendedKeyUsage.
 The interop gate gives the same files to OpenSSL (tools/oracle).
+
+rsa1024-ca.der, rsa1024-leaf.der and rsa1024-leaf.pkcs8 are made here, with
+OpenSSL, for the one test that needs an RSA key too short for RSA-PSS with
+SHA-512 (RFC 8017 section 9.1.1): a 2048-bit CA, and a 1024-bit leaf it
+signed naming rsa1024.example.com, with keyUsage digitalSignature, valid
+2020-01-01 to 2030-01-01:
+
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key \
+    -subj "/CN=rsa1024 test CA" -set_serial 1 \
+    -not_before 20200101000000Z -not_after 20300101000000Z -out ca.pem
+  openssl req -newkey rsa:1024 -nodes -keyout leaf.key \
+    -subj "/CN=rsa1024.example.com" -out leaf.csr
+  openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -set_serial 2 \
+    -not_before 20200101000000Z -not_after 20300101000000Z -extfile ext.cnf \
+    -out leaf.pem
+  (ext.cnf: subjectAltName=DNS:rsa1024.example.com,
+   basicConstraints=critical,CA:FALSE, keyUsage=critical,digitalSignature)
+
+then DER for both certificates and an unencrypted PKCS#8 DER for the leaf key.

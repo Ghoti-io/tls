@@ -184,6 +184,29 @@ static int bytes_equal_public(const unsigned char * a, const unsigned char * b, 
 }
 
 /**
+ * emLen, as RFC 8017 section 9.1.1 has it, of the RSA modulus @p n: the
+ * bytes of a PSS encoding, ceil((modBits - 1) / 8). Leading zero bytes of a
+ * DER integer are not bits of the modulus.
+ */
+static size_t rsa_em_len(const unsigned char * n, size_t len) {
+  size_t bits;
+  unsigned top;
+
+  while (len > 0 && n[0] == 0) {
+    n++;
+    len--;
+  }
+  if (len == 0) {
+    return 0;
+  }
+  bits = 8u * (len - 1u);
+  for (top = n[0]; top != 0; top >>= 1) {
+    bits++;
+  }
+  return (bits - 1u + 7u) / 8u;
+}
+
+/**
  * The schemes the signatures on @p id's chain map to, under both versions'
  * readings (see GTLS_ServerIdentity). The top of the chain, past the leaf,
  * when it issued itself, is an anchor, whose signature nobody checks. A
@@ -312,6 +335,7 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     free_identity(allocator, out);
     return GTLS_ERR_INVALID;
   }
+  out->rsa_em_len = leaf.key == GCERT_X509_RSA ? rsa_em_len(leaf.n, leaf.n_len) : 0;
   map_chain(out);
   return GTLS_OK;
 }

@@ -165,7 +165,8 @@ inline std::unique_ptr<Cred> ed_cred(const std::string & name = "example.test") 
 inline std::unique_ptr<Cred> file_cred(const std::string & kind) {
   static const std::map<std::string, std::string> names = {
       {"rsa", "rsa.example.com"}, {"p256", "www.example.com"},
-      {"p384", "p384.example.com"}, {"ed", "ed.example.com"}};
+      {"p384", "p384.example.com"}, {"ed", "ed.example.com"},
+      {"rsa1024", "rsa1024.example.com"}};
   std::unique_ptr<Cred> c(new Cred);
   const std::string dir = data_dir() + "/pki/";
   c->root = read_file(dir + kind + "-ca.der");

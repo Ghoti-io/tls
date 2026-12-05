@@ -68,6 +68,9 @@ typedef struct GTLS_ServerIdentity {
   size_t chain_bytes;
   const GCERT_Key * key;
   uint32_t key_kind;
+  /* For an RSA key, emLen as RFC 8017 section 9.1.1 has it, the bytes of a
+   * PSS encoding: ceil((modBits - 1) / 8). 0 for other keys. */
+  size_t rsa_em_len;
   unsigned char * names;          /* the names, back to back, lower-cased */
   size_t * name_len;              /* name_count entries */
   size_t name_count;
