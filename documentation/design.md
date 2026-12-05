@@ -1765,8 +1765,8 @@ podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
 the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
-runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 732
-pass, 613 fail and 6771 are unimplemented. A test is
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 734
+pass, 611 fail and 6771 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
@@ -1785,7 +1785,7 @@ alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,
-732 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+734 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
 glob that matches a pinned pass is an error.

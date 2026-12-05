@@ -100,7 +100,7 @@ GO_IMAGE = ("docker.io/library/golang:1.27.4-trixie"
             "@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee")
 
 MAX_WORKERS = 4         # the runner's own concurrency, at most
-PASS_FLOOR = 732          # tests that must pass; --anchors holds it equal to results.txt's count
+PASS_FLOOR = 734          # tests that must pass; --anchors holds it equal to results.txt's count
 RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
 UNKNOWN_FLAG = "a flag this shim does not know"
 

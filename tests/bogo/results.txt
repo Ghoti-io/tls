@@ -6105,8 +6105,8 @@ UNIMPLEMENTED	SRTP-Server-NoMatch-DTLS-TLS13
 PASS	SecondClientHelloMissingKeyShare-TLS13
 PASS	SecondClientHelloWrongCurve-TLS13
 PASS	SecondHelloRetryRequest-TLS13
-FAIL	SecondServerHelloNoVersion-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=illegal_parameter received=none; exit status 1
-FAIL	SecondServerHelloWrongVersion-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=illegal_parameter received=none; exit status 1
+PASS	SecondServerHelloNoVersion-TLS13
+PASS	SecondServerHelloWrongVersion-TLS13
 FAIL	SendBogusAlertType	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=unexpected_message; exit status 1
 UNIMPLEMENTED	SendBogusAlertType-DTLS
 FAIL	SendClientVersion-RSA	failure: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_failure received=none; exit status 1
