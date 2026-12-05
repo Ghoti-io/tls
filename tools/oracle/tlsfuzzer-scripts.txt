@@ -7,7 +7,8 @@
 #   covers   what the run stands for in the list's required coverage
 #   totals   the probes tlsfuzzer counts: total, passed, failed
 #   fail     a probe that fails, a tab, and the word its failure must show: the alert this server
-#            sent, or `closed`, `timeout`, or the message it sent instead
+#            sent, `closed`, `timeout`, the message it sent instead (a handshake message by its type,
+#            as `Handshake(server_hello)`), or else the failure's whole text
 #   because  a failure word, a tab, and why that failure is this library's choice and not a defect
 #   exclude  a probe left out (passed to the script as -e), a tab, and why: only a probe whose outcome
 #            depends on timing rather than on the server; the script must report that many skipped
@@ -41,7 +42,7 @@ server rsa
 covers ems
 totals 16 4 12
 fail EMS with session resume	handshake_failure
-fail EMS with session resume and SHA384 PRF	Handshake
+fail EMS with session resume and SHA384 PRF	Handshake(certificate)
 fail EMS with session resume without extension	handshake_failure
 fail extended master secret	handshake_failure
 fail extended master secret in TLSv1.1	protocol_version
@@ -52,7 +53,7 @@ fail renegotiate without EMS in session with EMS	handshake_failure
 fail sanity	handshake_failure
 fail sanity	handshake_failure
 fail sanity TLSv1.1	protocol_version
-because Handshake	this server keeps no session-id cache and resumes by ticket alone (RFC 5077); RFC 5246 section 7.4.1.2 lets a server answer a session id it does not resume with a full handshake, which is what the script did not expect
+because Handshake(certificate)	this server keeps no session-id cache and resumes by ticket alone (RFC 5077); RFC 5246 section 7.4.1.2 lets a server answer a session id it does not resume with a full handshake, which is what the script did not expect
 because handshake_failure	the probe's ClientHello has no suite this server builds (RSA key transport, CBC and finite-field DHE are not built; RFC 9325 section 4.2) or no extended_master_secret (required, as RFC 9325 section 3 asks; RFC 7627 section 5.3 lets a server abort), and either ends the handshake with handshake_failure
 because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
 
@@ -2492,15 +2493,15 @@ script test-tls13-legacy-version.py
 server rsa
 covers clienthello
 totals 10 2 8
-fail version (0, 0)	Handshake
-fail version (0, 1)	Handshake
-fail version (0, 2)	Handshake
-fail version (1, 0)	Handshake
-fail version (1, 2)	Handshake
-fail version (1, 3)	Handshake
-fail version (2, 0)	Handshake
-fail version (3, 0)	Handshake
-because Handshake	RFC 8446 section 4.2.1: a server that receives supported_versions MUST NOT use legacy_version for version negotiation, so a ClientHello with TLS 1.3 in supported_versions is answered with a ServerHello whatever its legacy_version; the script expected a refusal of a legacy_version below TLS 1.0
+fail version (0, 0)	Handshake(server_hello)
+fail version (0, 1)	Handshake(server_hello)
+fail version (0, 2)	Handshake(server_hello)
+fail version (1, 0)	Handshake(server_hello)
+fail version (1, 2)	Handshake(server_hello)
+fail version (1, 3)	Handshake(server_hello)
+fail version (2, 0)	Handshake(server_hello)
+fail version (3, 0)	Handshake(server_hello)
+because Handshake(server_hello)	RFC 8446 section 4.2.1: a server that receives supported_versions MUST NOT use legacy_version for version negotiation, so a ClientHello with TLS 1.3 in supported_versions is answered with a ServerHello whatever its legacy_version; the script expected a refusal of a legacy_version below TLS 1.0
 
 script test-tls13-nociphers.py
 server rsa
@@ -3214,19 +3215,19 @@ args --reply-AD-size 41 -M
 server rsa
 covers record-size
 totals 40 4 36
-fail HRR sanity	AssertionError-Server-did-not-send-any-e
+fail HRR sanity	AssertionError: Server did not send any extensions
 fail Invalid value in extension in TLS 1.2	handshake_failure
-fail Invalid value in extension in TLS 1.3	Handshake
+fail Invalid value in extension in TLS 1.3	Handshake(server_hello)
 fail change size in TLS 1.2 resumption	handshake_failure
-fail change size in TLS 1.3 session resumption	AssertionError-Server-did-not-send-any-e
+fail change size in TLS 1.3 session resumption	AssertionError: Server did not send any extensions
 fail check if server accepts maximum size in TLS 1.0	protocol_version
 fail check if server accepts maximum size in TLS 1.1	protocol_version
 fail check if server accepts maximum size in TLS 1.2	handshake_failure
-fail check if server accepts maximum size in TLS 1.3	AssertionError-Server-did-not-send-any-e
+fail check if server accepts maximum size in TLS 1.3	AssertionError: Server did not send any extensions
 fail check if server accepts minimal size in TLS 1.0	protocol_version
 fail check if server accepts minimal size in TLS 1.1	protocol_version
 fail check if server accepts minimal size in TLS 1.2	handshake_failure
-fail check if server accepts minimal size in TLS 1.3	AssertionError-Server-did-not-send-any-e
+fail check if server accepts minimal size in TLS 1.3	AssertionError: Server did not send any extensions
 fail check interaction with sha256 prf	handshake_failure
 fail check interaction with sha384 prf	handshake_failure
 fail check server sent size in TLS 1.0	protocol_version
@@ -3235,23 +3236,23 @@ fail check server sent size in TLS 1.1	protocol_version
 fail check server sent size in TLS 1.1 with max_fragment_length	protocol_version
 fail check server sent size in TLS 1.2	handshake_failure
 fail check server sent size in TLS 1.2 with max_fragment_length	handshake_failure
-fail check server sent size in TLS 1.3	AssertionError-Server-did-not-send-any-e
-fail check server sent size in TLS 1.3 with max_fragment_length	AssertionError-Server-did-not-send-any-e
+fail check server sent size in TLS 1.3	AssertionError: Server did not send any extensions
+fail check server sent size in TLS 1.3 with max_fragment_length	AssertionError: Server did not send any extensions
 fail drop extension in TLS 1.2 resumption	handshake_failure
-fail drop extension in TLS 1.3 session resumption	AssertionError-Server-did-not-send-any-e
+fail drop extension in TLS 1.3 session resumption	AssertionError: Server did not send any extensions
 fail empty extension in TLS 1.2	handshake_failure
-fail empty extension in TLS 1.3	Handshake
+fail empty extension in TLS 1.3	Handshake(server_hello)
 fail padded extension in TLS 1.2	handshake_failure
-fail padded extension in TLS 1.3	Handshake
+fail padded extension in TLS 1.3	Handshake(server_hello)
 fail renegotiation with changed limit	handshake_failure
 fail renegotiation with dropped extension	handshake_failure
 fail sanity	handshake_failure
 fail sanity	handshake_failure
 fail too large record in TLS 1.2	handshake_failure
-fail too large record payload in TLS 1.3	AssertionError-Server-did-not-send-any-e
-fail too large record payload in TLS 1.3 with padding	AssertionError-Server-did-not-send-any-e
-because AssertionError-Server-did-not-send-any-e	record_size_limit (RFC 8449) is not built, so the server sends no record_size_limit in its EncryptedExtensions; RFC 8449 section 4 makes the extension optional for both ends
-because Handshake	record_size_limit (RFC 8449) is not built, so a malformed one is an extension this server does not know and passes over, as it does any unknown extension (RFC 8446 section 4.2); the script expected the malformed value to be refused
+fail too large record payload in TLS 1.3	AssertionError: Server did not send any extensions
+fail too large record payload in TLS 1.3 with padding	AssertionError: Server did not send any extensions
+because AssertionError: Server did not send any extensions	record_size_limit (RFC 8449) is not built, so the server sends no record_size_limit in its EncryptedExtensions; RFC 8449 section 4 makes the extension optional for both ends
+because Handshake(server_hello)	record_size_limit (RFC 8449) is not built, so a malformed one is an extension this server does not know and passes over, as it does any unknown extension (RFC 8446 section 4.2); the script expected the malformed value to be refused
 because handshake_failure	the script's TLS 1.2 hellos offer RSA key transport and CBC alone, with no supported_groups or signature_algorithms; this server builds neither (RFC 9325 section 4.2) and ends such a handshake with handshake_failure
 because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
 
@@ -3503,10 +3504,10 @@ fail sanity	handshake_failure
 fail tls13 signature rsa_pss_pss_sha256	handshake_failure
 fail tls13 signature rsa_pss_pss_sha384	handshake_failure
 fail tls13 signature rsa_pss_pss_sha512	handshake_failure
-fail tls13 signature rsa_pss_rsae_sha256	Handshake
-fail tls13 signature rsa_pss_rsae_sha384	Handshake
-fail tls13 signature rsa_pss_rsae_sha512	Handshake
-because Handshake	the script expects a server with an RSASSA-PSS certificate to refuse the rsa_pss_rsae schemes; this server's RSA certificate is rsaEncryption, which signs with them (RFC 8446 section 4.2.3)
+fail tls13 signature rsa_pss_rsae_sha256	Handshake(server_hello)
+fail tls13 signature rsa_pss_rsae_sha384	Handshake(server_hello)
+fail tls13 signature rsa_pss_rsae_sha512	Handshake(server_hello)
+because Handshake(server_hello)	the script expects a server with an RSASSA-PSS certificate to refuse the rsa_pss_rsae schemes; this server's RSA certificate is rsaEncryption, which signs with them (RFC 8446 section 4.2.3)
 because handshake_failure	the script is written for a server with an RSASSA-PSS (id-RSASSA-PSS) certificate; this library has no such key kind, and the rsa_pss_pss schemes are not built, so a hello offering them alone has no scheme in common (RFC 8446 section 4.4.2.2)
 
 script test-tls13-pkcs-signature.py
@@ -4145,9 +4146,9 @@ server rsa --tickets 1
 covers resumption
 totals 7 4 3
 fail sanity - TLS 1.2	handshake_failure
-fail session resumption - PSK_ONLY	AssertionError-Server-did-not-send-exten
+fail session resumption - PSK_ONLY	AssertionError: Server did not send extension(s): pre_shared_key
 fail use TLS 1.2 ticket in TLS 1.3	handshake_failure
-because AssertionError-Server-did-not-send-exten	psk_ke (resumption without a fresh key exchange) is not built; RFC 8446 section 4.2.9 lets a server that does not support the client's modes ignore the PSK and finish a full handshake, as this one does
+because AssertionError: Server did not send extension(s): pre_shared_key	psk_ke (resumption without a fresh key exchange) is not built; RFC 8446 section 4.2.9 lets a server that does not support the client's modes ignore the PSK and finish a full handshake, as this one does
 because handshake_failure	the probe's ClientHello has no suite this server builds (RSA key transport, CBC and finite-field DHE are not built; RFC 9325 section 4.2) or no extended_master_secret (required, as RFC 9325 section 3 asks; RFC 7627 section 5.3 lets a server abort), and either ends the handshake with handshake_failure
 
 script test-tls13-count-tickets.py
@@ -4175,9 +4176,9 @@ args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M
 server rsa
 covers records
 totals 6 4 2
-fail aes-256-gcm Nonce monotonicity	Not-enough-nonces-collected-FAIL
+fail aes-256-gcm Nonce monotonicity	Not enough nonces collected, FAIL
 fail aes-256-gcm cipher	decode_error
-because Not-enough-nonces-collected-FAIL	the script's check over its AES-256-GCM nonces has none to look at, because that probe's hello was refused as above; the AES-128-GCM nonces it did collect pass the check
+because Not enough nonces collected, FAIL	the script's check over its AES-256-GCM nonces has none to look at, because that probe's hello was refused as above; the AES-128-GCM nonces it did collect pass the check
 because decode_error	given -C, the script's AES-256-GCM probe filters its own suite list down to nothing and sends an empty cipher_suites, which RFC 5246 section 7.4.1.2 bounds below at one suite: decode_error
 
 script test-chacha20.py

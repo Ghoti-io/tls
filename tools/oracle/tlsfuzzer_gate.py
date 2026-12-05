@@ -228,7 +228,9 @@ def container_name():
 
 
 def word_of(message):
-    """The word a pinned failure is matched by: the alert received, or what happened instead."""
+    """The word a pinned failure is matched by: the alert received; `closed`; the message received
+    instead, with the handshake message's type (`Handshake(certificate)`); `timeout`; or else the
+    failure's whole text, with only what changes from run to run (an object's address) taken out."""
     m = re.search(r'received "([a-z_]+)"', message)
     if m:
         return m.group(1)
@@ -237,12 +239,13 @@ def word_of(message):
         return m.group(1)
     if re.search(r"Unexpected closure|ConnectionResetError|BrokenPipeError|Connection reset", message):
         return "closed"
-    m = re.search(r"Unexpected message from peer: ([A-Za-z]+)", message)
+    m = re.search(r"Unexpected message from peer: ([A-Za-z]+)(?:\(([a-z_]+)\))?", message)
     if m:
-        return m.group(1)
+        return m.group(1) + ("(%s)" % m.group(2) if m.group(2) else "")
     if "Timeout" in message or "timed out" in message:
         return "timeout"
-    return re.sub(r"[^A-Za-z0-9_]+", "-", message)[:40].strip("-")
+    text = re.sub(r" at 0x[0-9a-fA-F]+", "", message)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def parse(text):
