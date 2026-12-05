@@ -11,6 +11,7 @@
  * Copyright 2026 by Corey Pennycuff
  */
 
+#include "hello.h"
 #include "loop.h"
 #include "rfc_run.h"
 
@@ -655,6 +656,41 @@ TEST(Resume, AnOfferThatCannotUseDheIsAFullHandshake) {
   Bytes sh = server_hello_in(out);
   ASSERT_FALSE(sh.empty());
   EXPECT_EQ(parse_sh(sh).flags & GTLS_SH_FLAG_PSK, 0u) << "no pre_shared_key in the ServerHello";
+}
+
+/* RFC 8446 section 4.2.9: a server SHOULD NOT send a ticket the client
+ * cannot use under the modes it advertised. This server resumes only with
+ * psk_dhe_ke, so a hello that lists only other modes, or none, is sent no
+ * ticket; one that lists psk_dhe_ke among unknown modes is. The real client
+ * starts from a hand-built hello so that the server's transcript is the
+ * client's. */
+TEST(Resume, AClientThatListsNoDheModeIsSentNoTicket) {
+  struct Case {
+    const char * what;
+    bool listed;
+    Bytes modes;
+    size_t tickets;
+  };
+  const Case cases[] = {
+      {"psk_dhe_ke", true, Bytes{1, 1}, 1u},
+      {"psk_dhe_ke among unknown modes", true, Bytes{3, 0x1a, 1, 0x2a}, 1u},
+      {"an unknown mode alone", true, Bytes{1, 0x1a}, 0u},
+      {"psk_ke alone", true, Bytes{1, 0}, 0u},
+      {"no psk_key_exchange_modes", false, Bytes(), 0u},
+  };
+  for (const Case & k : cases) {
+    Env e;
+    HelloSpec h;
+    h.sni = e.cred->name;
+    h.has_sni = true;
+    h.psk_modes = false;
+    if (k.listed) {
+      h.extra.push_back(ext_of(GTLS_EXT_PSK_KEY_EXCHANGE_MODES, k.modes));
+    }
+    e.p.raw_hello = h.build();
+    ASSERT_NO_FATAL_FAILURE(run_full(e.p)) << k.what;
+    EXPECT_EQ(gtls_conn_session_count(e.p.c.conn), k.tickets) << k.what;
+  }
 }
 
 TEST(Resume, NoKeyringOrNoTicketsOrNoValidKeyMeansNoTicketsAndNoResumption) {

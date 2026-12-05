@@ -355,21 +355,27 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
    * the shape is enforced at once, so a malformed offer is called that:
    * pre_shared_key last, psk_key_exchange_modes present, as many binders as
    * identities. */
-  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_PRE_SHARED_KEY);
-  if (e != NULL) {
+  /* The modes are read with an offer or without: they also say whether a
+   * ticket would be any use to this client (section 4.2.9). */
+  {
     const GTLS_Ext * modes = gtls_msg_find_ext(ch->exts, ch->ext_count,
         GTLS_EXT_PSK_KEY_EXCHANGE_MODES);
 
-    if (ch->exts[ch->ext_count - 1u].type != GTLS_EXT_PRE_SHARED_KEY) {
+    if (modes != NULL) {
+      result = gtls_msg_parse_ch_psk_modes(modes, &o->psk_dhe);
+      if (result != GTLS_OK) {
+        return gtls_conn_fail_parse(c, result);
+      }
+    }
+    e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_PRE_SHARED_KEY);
+    if (e != NULL && ch->exts[ch->ext_count - 1u].type != GTLS_EXT_PRE_SHARED_KEY) {
       return gtls_conn_illegal(c);
     }
-    if (modes == NULL) {
+    if (e != NULL && modes == NULL) {
       return missing(c);
     }
-    result = gtls_msg_parse_ch_psk_modes(modes, &o->psk_dhe);
-    if (result != GTLS_OK) {
-      return gtls_conn_fail_parse(c, result);
-    }
+  }
+  if (e != NULL) {
     result = gtls_msg_parse_ch_psk_offer(e, &c->limits, &o->psk_offer);
     if (result != GTLS_OK) {
       return gtls_conn_fail_parse(c, result);
@@ -796,6 +802,10 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
    * ticket is for one suite and the hash of its PSK is the hash of the
    * handshake (section 4.2.11), and that the one a HelloRetryRequest named
    * is the one the ServerHello must name. */
+  /* Tickets are sent only to a client that can resume with them: this
+   * server resumes with psk_dhe_ke alone (section 4.2.9). The hello that
+   * decides is the last one. */
+  c->tickets_wanted = o->psk_dhe;
   if (second) {
     /* c->suite is the retry's */
   } else if (r->active) {
@@ -1980,7 +1990,7 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   if (c->version == 0x0303u) {
     return GTLS_ERR_INVALID; /* 1.2 issues its one ticket in the handshake */
   }
-  if (x->ticket_count == 0 ||
+  if (x->ticket_count == 0 || !c->tickets_wanted ||
       gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) == NULL) {
     return GTLS_OK;
   }

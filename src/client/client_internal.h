@@ -339,6 +339,7 @@ struct GTLS_Conn {
 
   /* Resumption. */
   int resumed;                      /* the handshake is an abbreviated one */
+  int tickets_wanted;               /* server: the ClientHello listed psk_dhe_ke, without which no TLS 1.3 ticket is sent (RFC 8446 section 4.2.9) */
   GTLS_Session * offer;             /* client: the session on offer in the ClientHello in flight, until the ServerHello decides (NULL: none is) */
   int64_t offer_time;               /* client: the second it was handed over */
   GTLS_Session ** sessions;         /* client: the sessions the server has sent */
