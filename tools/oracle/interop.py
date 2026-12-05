@@ -1538,7 +1538,7 @@ PLANTS = {
                         ["client/default-ed", "client/default-p256"]),
     "alpn-failure": ("src/server/server.c",
                      "  if (!select_alpn(c, o)) {\n    return gtls_conn_fail(c, GTLS_ERR_ALPN,",
-                     "  if (0) {\n    return gtls_conn_fail(c, GTLS_ERR_ALPN,",
+                     "  if (!select_alpn(c, o) && 0) {\n    return gtls_conn_fail(c, GTLS_ERR_ALPN,",
                      ["server/refuse-alpn-no-overlap"]),
     "supported-versions": ("src/server/server.c",
                            "  if (tls13 && (enabled & GTLS_VERSION_TLS13) != 0) {",
