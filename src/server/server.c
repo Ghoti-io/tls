@@ -652,7 +652,8 @@ static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume 
   size_t i;
 
   memset(r, 0, sizeof *r);
-  if (!o->psk || !o->psk_dhe || x->ticket_key_count == 0) {
+  /* A ticket_count of 0 issues none and accepts none (context.h), as under 1.2. */
+  if (!o->psk || !o->psk_dhe || x->ticket_key_count == 0 || x->ticket_count == 0) {
     return; /* psk_ke alone is not built: it falls back to full */
   }
   for (i = 0; i < o->psk_offer.stored; i++) {

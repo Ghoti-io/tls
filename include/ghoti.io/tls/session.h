@@ -67,7 +67,7 @@
  *
  * A server that does not accept a ticket (expired, a key it no longer has, another name, another
  * suite, an ALPN protocol the client no longer offers, an age outside its
- * window) is not an error: the handshake continues as a full one, and
+ * window, or a server whose ::GTLS_ContextConfig::ticket_count is 0) is not an error: the handshake continues as a full one, and
  * ::gtls_conn_resumed says which happened. A ticket whose *binder* is wrong is
  * an error, and fatal (RFC 8446 section 4.2.11.2): whoever sent it did not know
  * the PSK.

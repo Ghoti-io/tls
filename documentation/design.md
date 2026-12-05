@@ -242,7 +242,9 @@ where the resumption master secret is derived from the transcript through
 the client's Finished. The lifetime is `ticket_lifetime` (default six hours,
 never above seven days). A server with no key valid now sends none.
 
-**Accepting.** For each identity of the offer, in order, the ticket is opened
+**Accepting.** A server with no ticket keys, or with a `ticket_count` of 0,
+accepts no ticket, as it issues none. Otherwise, for each identity of the
+offer, in order, the ticket is opened
 and passed over, without an error, if it is not ours or does not decrypt, its key
 has expired, its suite is not one the client offered and the server has, its
 lifetime has run out, its age is outside the window, its server name is not the
@@ -557,7 +559,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2, resuming) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, TLS 1.2, resuming) anything but the client's ChangeCipherSpec and then its Finished after the abbreviated flight, or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server, TLS 1.2, resuming) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
-| (server, TLS 1.2) a ticket that does not resume, for any reason (it does not open, is a TLS 1.3 state, is too old or from the future, names a suite not offered or not enabled, another server name or none, or another ALPN protocol) | none: the full handshake | none |
+| (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or (1.2) than the server's `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |

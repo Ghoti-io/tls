@@ -447,6 +447,16 @@ TEST(Resume, ATamperedTicketAndAnUnknownAndARotatedOutKeyAreFullHandshakes) {
       << "expired key";
 }
 
+TEST(Resume, AServerWithATicketCountOfZeroAcceptsNoTicket) {
+  /* context.h: with a ticket_count of 0 a server issues none and accepts none, under 1.3 as under 1.2. */
+  Env e;
+  ASSERT_NO_FATAL_FAILURE(run_full(e.p));
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(h.take(e.p));
+  EXPECT_EQ(decision(e, h.s), 1) << "the control: the same keyring, a count of 1";
+  EXPECT_EQ(decision(e, h.s, [](Pair & p) { p.scfg.ticket_count = 0; }), 0);
+}
+
 TEST(Resume, ANameOrAnAlpnProtocolThatChangedIsAFullHandshake) {
   Env e;
   static const char * const both[] = {"h2", "http/1.1"};

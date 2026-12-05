@@ -182,7 +182,7 @@ resume-alpn	src/server/server.c	(t->alpn_len == 0 \|\| offered_alpn(o, t->alpn, 
 resume-suite-context	src/server/server.c	offered_suite(o, t->suite) \&\& context_suite(x, t->suite) \&\&	offered_suite(o, t->suite) \&\& 1 \&\&	testResume
 resume-suite-offered	src/server/server.c	good = offered_suite(o, t->suite) \&\& context_suite(x, t->suite) \&\&	good = 1 \&\& context_suite(x, t->suite) \&\&	testResume
 resume-fresh	src/server/server.c	gtls_ticket_fresh(t, now, en->age, x->ticket_age_window * 1000u) \&\&	1 \&\&	testResume
-resume-dhe	src/server/server.c	if (!o->psk \|\| !o->psk_dhe \|\| x->ticket_key_count == 0) {	if (!o->psk \|\| x->ticket_key_count == 0) {	testResume
+resume-dhe	src/server/server.c	if (!o->psk \|\| !o->psk_dhe \|\| x->ticket_key_count == 0 \|\| x->ticket_count == 0) {	if (!o->psk \|\| x->ticket_key_count == 0 \|\| x->ticket_count == 0) {	testResume
 resume-retry-suite	src/server/server.c	if (second \&\& r->active \&\& r->plain.suite != (uint32_t)c->suite) {	if (0) {	testResume
 resume-suite-choice	src/server/server.c	} else if (r->active) {\n    c->suite = (GTLS_Suite)r->plain.suite;	} else if (0) {\n    c->suite = (GTLS_Suite)r->plain.suite;	testResume
 resume-needs-no-scheme	src/server/server.c	if (c->scheme == 0 \&\& !r->active) {	if (c->scheme == 0) {	testResume
@@ -701,6 +701,7 @@ issue12-hint	src/server/server.c	result = gtls_msg_build_new_session_ticket12(x-
 issue12-limit-empty	src/server/server.c	    if (result == GTLS_ERR_LIMIT) {\n      result = GTLS_OK; /* sent empty */\n      ticket_len = 0;\n    }		testServerresume12	ServerIssue12.ATicketOverTheLimitIsSentEmpty
 issue12-no-key-empty	src/server/server.c	  if (gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL) {\n    p->version = 0x0303u;	  if (1) {\n    p->version = 0x0303u;	testServerresume12	ServerIssue12.AKeyThatRanOutAfterTheHelloSendsAnEmptyTicket
 issue12-plain-epoch	src/server/server.c	      result = emit(c, GTLS_EPOCH_INITIAL, \&m);\n    }\n    gtls_buf_free(\&m);\n  }\n  (void)gsec_wipe(p, sizeof *p);	      result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, m.data, m.len);\n    }\n    gtls_buf_free(\&m);\n  }\n  (void)gsec_wipe(p, sizeof *p);	testServerresume12	ServerIssue12.One*:ServerResume12Loopback.EverySuite*
+resume-ticket-count	src/server/server.c	x->ticket_key_count == 0 \|\| x->ticket_count == 0) {\n    return; /* psk_ke	x->ticket_key_count == 0 \|\| 0) {\n    return; /* psk_ke	testResume	Resume.AServerWithATicketCountOfZeroAcceptsNoTicket
 PLANTS
 }
 
