@@ -149,8 +149,8 @@ retry-ends-skip	src/server/server.c	    c->early_skip = 0;\n  } else {	    (void
 retry-may-drop-early-data	src/server/server.c	first.exts[i].type == GTLS_EXT_EARLY_DATA \|\|	0 \|\|	testPsk
 retry-may-drop-psk	src/server/server.c	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept)	(first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY \&\& !psk_kept \&\& 0)	testPsk
 retry-may-refresh-psk	src/server/server.c	a->type == GTLS_EXT_PRE_SHARED_KEY) {	0) {	testPsk
-retry-psk-keep-usable	src/server/server.c	drop = gtls_suite_hash(t->suite) != gtls_suite_hash((uint32_t)c->suite);	drop = t->suite != 0 \|\| 1;	testPsk	PskRetry.*
-retry-psk-none-added	src/server/server.c	return more ? gtls_conn_illegal(c) : GTLS_OK; /* one the first did not have */	return more \&\& 0 ? gtls_conn_illegal(c) : GTLS_OK;	testPsk	PskRetry.*
+retry-psk-keep-usable	src/server/server.c	drop = gtls_suite_hash(t->suite) !=\n        gtls_suite_hash((uint32_t)c->suite);	drop = t->suite != 0 \|\| 1;	testPsk	PskRetry.*
+retry-psk-none-added	src/server/server.c	return more ? gtls_conn_illegal(c) : GTLS_OK;	return more \&\& 0 ? gtls_conn_illegal(c) : GTLS_OK;	testPsk	PskRetry.*
 retry-psk-same-identity	src/server/server.c	if (more \&\& a_len == b_len \&\& gsec_equal(a, b, a_len) == GSEC_OK) {	if (more) {	testPsk	PskRetry.*
 psk-count-cap-edge	src/msg/msg.c	++n_ids > limits->max_tickets	++n_ids >= limits->max_tickets	testPsk
 psk-binder-cap	src/msg/msg.c	++n_binders > limits->max_tickets	(++n_binders > limits->max_tickets \&\& 0)	testPsk

@@ -147,8 +147,9 @@ GTLS_Result gtls_record_next_secret(uint32_t suite, const void * secret,
  *   passes 0 (nothing here sends padding); the tests pass more.
  * @return ::GTLS_OK; ::GTLS_ERR_LIMIT when the plaintext, its type and the
  *   padding come to more than 2^14 + 1 bytes (RFC 8446 section 5.4), when
- *   the counter has reached its limit, or when @p out is full; ::GTLS_ERR_INVALID without TLS 1.3 keys; ::GTLS_ERR_OOM. On any
- *   failure the counter is not advanced and @p out is as it was.
+ *   the counter has reached its limit, or when @p out is full;
+ *   ::GTLS_ERR_INVALID without TLS 1.3 keys; ::GTLS_ERR_OOM. On any failure
+ *   the counter is not advanced and @p out is as it was.
  */
 GTLS_Result gtls_record_seal(GTLS_RecordKeys * k, unsigned inner_type,
     const void * pt, size_t pt_len, size_t padding, GTLS_Buf * out);
@@ -169,7 +170,8 @@ GTLS_Result gtls_record_plain(unsigned type, unsigned version, const void * pt,
  * @param inner_type Receives the content type found inside.
  * @return ::GTLS_OK; ::GTLS_ERR_LIMIT for a ciphertext past the cap, padding
  *   past @p max_padding, content, type and padding past 2^14 + 1 bytes
- *   together (RFC 8446 section 5.4), or a counter at its limit; ::GTLS_ERR_MISMATCH when the tag does not verify (or the record
+ *   together (RFC 8446 section 5.4), or a counter at its limit;
+ *   ::GTLS_ERR_MISMATCH when the tag does not verify (or the record
  *   is too short to hold one); ::GTLS_ERR_PROTOCOL when the plaintext has no
  *   nonzero byte, so no content type; ::GTLS_ERR_INVALID for a NULL
  *   pointer or keys that are not TLS 1.3 ones. The counter advances only on

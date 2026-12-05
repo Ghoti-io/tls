@@ -611,7 +611,8 @@ GTLS_Result gtls_msg_parse_client_hello(const void * body, size_t len,
    * 5246 section 7.4.1.2). Such a hello has none, so it is judged as one
    * without each extension it needs, not as a truncated one. */
   if (gtls_reader_left(&r) != 0) {
-    result = gtls_msg_extensions(&r, limits->max_extensions, h.exts, &h.ext_count);
+    result = gtls_msg_extensions(&r, limits->max_extensions, h.exts,
+        &h.ext_count);
     if (result == GTLS_OK) {
       result = gtls_reader_end(&r);
     }

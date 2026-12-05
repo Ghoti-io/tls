@@ -437,14 +437,16 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
  * longer holds) has a hash it cannot know, so leaving it out is the client's
  * call and is allowed.
  */
-static int retry_may_drop(GTLS_Conn * c, const unsigned char * id, size_t id_len, int64_t now) {
+static int retry_may_drop(GTLS_Conn * c, const unsigned char * id,
+    size_t id_len, int64_t now) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
   int drop = 1;
 
-  if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, id, id_len, t,
-          &c->scratch.ticket) == GTLS_OK) {
-    drop = gtls_suite_hash(t->suite) != gtls_suite_hash((uint32_t)c->suite);
+  if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, id,
+          id_len, t, &c->scratch.ticket) == GTLS_OK) {
+    drop = gtls_suite_hash(t->suite) !=
+        gtls_suite_hash((uint32_t)c->suite);
   }
   (void)gsec_wipe(t, sizeof *t);
   return drop;
@@ -457,15 +459,16 @@ static int retry_may_drop(GTLS_Conn * c, const unsigned char * id, size_t id_len
  * second hello has no pre_shared_key. The ages and binders are not compared;
  * they are recomputed (section 4.1.2).
  */
-static GTLS_Result check_retry_psk(GTLS_Conn * c, const GTLS_Ext * first, const GTLS_Ext * second,
-    int64_t now) {
+static GTLS_Result check_retry_psk(GTLS_Conn * c, const GTLS_Ext * first,
+    const GTLS_Ext * second, int64_t now) {
   size_t at_first = 0;
   size_t at_second = 0;
   const unsigned char * a = NULL;
   const unsigned char * b = NULL;
   size_t a_len = 0;
   size_t b_len = 0;
-  int more = second != NULL && gtls_msg_psk_identity_next(second, &at_second, &b, &b_len);
+  int more = second != NULL &&
+      gtls_msg_psk_identity_next(second, &at_second, &b, &b_len);
 
   while (gtls_msg_psk_identity_next(first, &at_first, &a, &a_len)) {
     if (more && a_len == b_len && gsec_equal(a, b, a_len) == GSEC_OK) {
@@ -474,7 +477,8 @@ static GTLS_Result check_retry_psk(GTLS_Conn * c, const GTLS_Ext * first, const 
       return gtls_conn_illegal(c);
     }
   }
-  return more ? gtls_conn_illegal(c) : GTLS_OK; /* one the first did not have */
+  /* One left over in the second is one the first did not have. */
+  return more ? gtls_conn_illegal(c) : GTLS_OK;
 }
 
 /**
@@ -495,6 +499,7 @@ static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o, int64_t now) {
   size_t j;
   int psk_kept;
   const GTLS_Ext * first_psk;
+  const GTLS_Ext * second_psk;
   GTLS_Result result;
 
   if (gtls_msg_parse_client_hello(c->hello.data + 4, c->hello.len - 4u, &l,
@@ -517,11 +522,13 @@ static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o, int64_t now) {
    * binders, or is gone when every identity was dropped as unusable with the
    * suite chosen. Nothing may be added (a cookie would be, but this server
    * sends none). */
-  first_psk = gtls_msg_find_ext(first.exts, first.ext_count, GTLS_EXT_PRE_SHARED_KEY);
-  psk_kept = gtls_msg_find_ext(o->ch.exts, o->ch.ext_count, GTLS_EXT_PRE_SHARED_KEY) != NULL;
+  first_psk = gtls_msg_find_ext(first.exts, first.ext_count,
+      GTLS_EXT_PRE_SHARED_KEY);
+  second_psk = gtls_msg_find_ext(o->ch.exts, o->ch.ext_count,
+      GTLS_EXT_PRE_SHARED_KEY);
+  psk_kept = second_psk != NULL;
   if (first_psk != NULL) {
-    result = check_retry_psk(c, first_psk,
-        gtls_msg_find_ext(o->ch.exts, o->ch.ext_count, GTLS_EXT_PRE_SHARED_KEY), now);
+    result = check_retry_psk(c, first_psk, second_psk, now);
     if (result != GTLS_OK) {
       return result;
     }
@@ -532,9 +539,10 @@ static GTLS_Result check_retry(GTLS_Conn * c, const Offer * o, int64_t now) {
     const GTLS_Ext * a;
     const GTLS_Ext * b;
 
-    while (i < first.ext_count && (first.exts[i].type == GTLS_EXT_PADDING ||
-                                      first.exts[i].type == GTLS_EXT_EARLY_DATA ||
-                                      (first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY && !psk_kept))) {
+    while (i < first.ext_count &&
+           (first.exts[i].type == GTLS_EXT_PADDING ||
+               first.exts[i].type == GTLS_EXT_EARLY_DATA ||
+               (first.exts[i].type == GTLS_EXT_PRE_SHARED_KEY && !psk_kept))) {
       i++;
     }
     while (j < o->ch.ext_count && o->ch.exts[j].type == GTLS_EXT_PADDING) {

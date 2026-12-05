@@ -251,7 +251,8 @@ GTLS_Result gtls_record_seal(GTLS_RecordKeys * k, unsigned inner_type,
   }
   /* The content, its type and the padding together are at most 2^14 + 1
    * bytes (RFC 8446 section 5.4): padding does not stretch a record. */
-  if (pt_len > GTLS_RECORD_PLAIN_MAX || padding > GTLS_RECORD_PLAIN_MAX - pt_len) {
+  if (pt_len > GTLS_RECORD_PLAIN_MAX ||
+      padding > GTLS_RECORD_PLAIN_MAX - pt_len) {
     return GTLS_ERR_LIMIT;
   }
   if (k->seq >= k->limit) {

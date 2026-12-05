@@ -1039,8 +1039,8 @@ section 2). Missing, each is `GTLS_ERR_UNSUPPORTED` with
 `handshake_failure`. A hello without the extensions field at all is
 accepted as one (RFC 5246 section 7.4.1.2 requires it) and so is refused for
 what it lacks, with `handshake_failure` at a server with 1.2 and
-`protocol_version` at one without, never as a truncation. `ec_point_formats`, when sent, must include
-uncompressed. What 1.3 alone defines (`key_share`, `pre_shared_key`,
+`protocol_version` at one without, never as a truncation.
+`ec_point_formats`, when sent, must include uncompressed. What 1.3 alone defines (`key_share`, `pre_shared_key`,
 `psk_key_exchange_modes`, `early_data`, `cookie`, `post_handshake_auth`) is
 ignored, as a 1.2 server ignores any extension it does not know: refusing
 them would refuse the dual clients 1.2 exists to serve. Nothing is early
