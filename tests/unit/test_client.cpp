@@ -282,6 +282,27 @@ TEST(Context12, ATls13SuiteListBelongsOnlyToAContextWithTls13) {
   c.suites = nullptr;
   c.suite_count = 0;
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: 1.2 alone with no 1.3 list";
+
+  /* The same for a server, whose check is the same one. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  const void * chain[2] = {cred->chain[0].data(), cred->chain[1].data()};
+  size_t lens[2] = {cred->chain[0].size(), cred->chain[1].size()};
+  gtls_context_config_default(&c);
+  c.role = GTLS_ROLE_SERVER;
+  c.chain = chain;
+  c.chain_lens = lens;
+  c.chain_count = 2;
+  c.key = cred->key;
+  c.suites = one;
+  c.suite_count = 1;
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a server with 1.2 alone";
+  c.versions = GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: a server with both versions";
+  c.versions = GTLS_VERSION_TLS12;
+  c.suites = nullptr;
+  c.suite_count = 0;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: a server with 1.2 alone and no 1.3 list";
 }
 
 TEST(Context12, TheTls12SuiteListIsCheckedAndBelongsOnlyToATls12Context) {
