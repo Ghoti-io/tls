@@ -261,9 +261,11 @@ TLS 1.2 attacks and how each is refused.
 **Not built, in the order they are planned:** the `http`
 adapter; mutual authentication and revocation in the handshake; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
-`documentation/design.md`: CBC and RSA key transport suites, DHE,
-renegotiation, compression, heartbeat, versions below 1.2,
-`TLS_FALLBACK_SCSV` and a server-side session-id cache.
+`documentation/design.md`: CBC and RSA key transport suites, DHE and the
+FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended
+master secret is derived), compression, heartbeat, versions below 1.2,
+`TLS_FALLBACK_SCSV`, a server-side session-id cache, and TLS 1.2 on the
+message interface.
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
 a client certificate, and a client that is asked (`CertificateRequest`) is

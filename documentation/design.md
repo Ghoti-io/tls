@@ -2,13 +2,13 @@
 
 **Status:** describes what shipped on 2026-10-06: the client handshake core,
 and (the same day, a second step) the record layer over a stream and the
-server role; and, on 2026-12-04, TLS 1.2 in both roles: its key schedule and
+server role; on 2026-12-04, TLS 1.2 in both roles: its key schedule and
 record protection, the client, the server, and resumption by ticket and by
 session id (see [The TLS 1.2 client](#the-tls-12-client),
 [The TLS 1.2 server](#the-tls-12-server) and
-[TLS 1.2 resumption](#tls-12-resumption)), with its fuzzing, the controls
-for each of its checks and the [known attacks](#known-tls-12-attacks) it
-refuses. What is not built is listed under [Not here](#not-here).
+[TLS 1.2 resumption](#tls-12-resumption)); and, on 2026-12-05, its fuzzing,
+the controls for each of its checks and the
+[known attacks](#known-tls-12-attacks) it refuses. What is not built is listed under [Not here](#not-here).
 
 ## What it is
 
