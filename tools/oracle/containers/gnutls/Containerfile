@@ -1,0 +1,27 @@
+# GnuTLS 3.8.9, in one image: gnutls-cli and gnutls-serv.
+#
+# Built here, so the finished image has no digest to pin. Everything the build
+# reads is pinned instead: the Debian base by digest, and gnutls-bin and the
+# library it runs on by full apt version. The run-time check - gnutls-version -
+# is what a second build has to satisfy.
+#
+# The apt pin stops resolving when the archive drops it. That failure is the
+# point: an unpinned `apt-get install gnutls-bin` would silently move the
+# oracle.
+FROM docker.io/library/debian:13-slim@sha256:7792b1f7702a86946cd518db72b6a407302c3e9bc1635634368b878189e8221c
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8
+
+# debian:13-slim already lists trixie-security. The version pins are the
+# guarantee: main may still be on an older GnuTLS, and an unpinned install
+# would take it.
+RUN apt-get update -qq \
+    && apt-get install -y --no-install-recommends \
+      gnutls-bin=3.8.9-3+deb13u4 \
+      libgnutls30t64=3.8.9-3+deb13u4 \
+      libgnutls-dane0t64=3.8.9-3+deb13u4 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY gnutls-version /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/gnutls-version

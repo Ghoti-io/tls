@@ -388,6 +388,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing
 .PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles
 .PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors
+.PHONY: oracle-build-gnutls check-interop-gnutls interop-gnutls-plants
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean
@@ -515,8 +516,9 @@ check-fuzz-ub: ## Fail unless the fuzz flags make undefined behaviour a failing 
 check-controls-anchors: ## Fail if a planted defect in tools/controls.sh no longer applies exactly once
 	@sh tools/controls.sh --anchors
 
-check-interop-anchors: ## Fail if a planted defect in tools/oracle/interop.py no longer applies exactly once
+check-interop-anchors: ## Fail if a planted defect in the interop harnesses no longer applies exactly once
 	@python3 tools/oracle/interop.py --anchors
+	@python3 tools/oracle/interop_gnutls.py --anchors
 
 check-controls: ## Plant every defect in tools/controls.sh in a scratch copy, incrementally, and require its test to fail (needs PREFIX; an hour or so)
 	@sh tools/controls.sh
@@ -585,6 +587,29 @@ check-interop: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run the OpenSSL inter
 interop-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the interop cases to fail
 	@status=0; for p in record-nonce key-update-label server-cv-label client-finished alpn-failure supported-versions no-common-scheme plaintext-alert-rule sni-selection early-skip-off psk-refused retry-skip-ends resume-binder-transcript resume-client-binder resume-client-binder-retry resume-age-window resume-sni resume-alpn resume-key-name resume-client-assumes resume-selected early-server-never-accepts early-server-ignores-callback early-server-alpn-tie early-server-eoed-not-awaited early-client-eoed-not-in-transcript early-client-retry-keeps-early tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-no-renegotiation tls12-sentinel-only-client tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-written tls12-server-sentinel-only-dual tls12-client-resume-master tls12-client-resume-echo tls12-server-resume-master tls12-server-ticket-age tls12-server-ticket-alpn tls12-server-ticket-unasked; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
+	done; exit $$status
+
+####################################################################
+# GnuTLS in a container
+####################################################################
+# A second reference, in an image built here from pinned inputs
+# (tools/oracle/containers/IMAGES): GnuTLS as a second interop population in
+# both roles. It is not part of `make test`, and it fails, rather than
+# skipping, when it cannot reach its reference. PREFIX must be given, as for
+# check-interop.
+
+ORACLE_ENGINE ?= $(or $(GHOTI_CONTAINER_ENGINE),podman)
+
+oracle-build-gnutls: ## Build the pinned GnuTLS image
+	$(ORACLE_ENGINE) build -t localhost/ghoti-tls-oracle-gnutls:3.8.9 \
+		-f tools/oracle/containers/gnutls/Containerfile tools/oracle/containers/gnutls
+
+check-interop-gnutls: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run the GnuTLS interop population, both roles and versions
+	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop_gnutls.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION)
+
+interop-gnutls-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the GnuTLS cases to fail
+	@status=0; for p in record-nonce client-finished server-cv-label key-update-label alpn-failure no-common-scheme supported-versions resume-binder-transcript resume-client-binder resume-client-binder-retry tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-sentinel-only-client tls12-client-resume-master tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-only-dual tls12-server-resume-master; do \
+		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop_gnutls.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
 	done; exit $$status
 
 ####################################################################

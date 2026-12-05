@@ -1,0 +1,6 @@
+# Declared differences between this library and GnuTLS, one per line:
+#   <name> <TAB> <what differs, and why it is not a defect>
+# A case declares one in tools/oracle/interop_gnutls.py with `declared=`. A
+# difference that is not here fails `make check-interop-gnutls`; one that is
+# here and that no case shows any more fails it too.
+certificate-request	gnutls-serv asks for a client certificate unless told not to (-a), and this library's client, which has no client authentication, refuses a CertificateRequest with handshake_failure in both versions. RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 would have a client with no certificate answer with an empty Certificate and let the server decide; RFC 8446 section 4.3.2 and RFC 5246 section 7.4.4 leave asking optional, and a server that requires a certificate refuses either way. The refusal is the documented boundary of the client until client authentication is built, and every other case runs gnutls-serv with -a.

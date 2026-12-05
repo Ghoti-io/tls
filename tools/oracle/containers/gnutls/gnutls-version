@@ -1,0 +1,16 @@
+#!/bin/sh
+# Print the pinned GnuTLS identity, or what was found and a failure.
+#
+# Two things are asked, because they can differ: the version gnutls-cli was
+# built as, and the package of the library it loads at run time. Each match is
+# exact (a whole first line, a whole package version), so 3.8.90 does not pass
+# for 3.8.9.
+set -eu
+tool=$(gnutls-cli --version | head -n 1)
+lib=$(dpkg-query -W -f '${Version}' libgnutls30t64)
+if [ "$tool" = "gnutls-cli 3.8.9" ] && [ "$lib" = "3.8.9-3+deb13u4" ]; then
+  printf '%s\n' 'GnuTLS 3.8.9'
+else
+  printf 'gnutls-cli says %s; libgnutls30t64 is %s\n' "$tool" "$lib" >&2
+  exit 1
+fi

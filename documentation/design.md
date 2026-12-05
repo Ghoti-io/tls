@@ -1560,6 +1560,57 @@ that matched nothing, is not a pass. The server role is run with several
 identities against `s_client` (the name picks the chain OpenSSL verifies) and
 with a requested KeyUpdate (OpenSSL reports the update it was answered with).
 
+**GnuTLS is a second population** (`make check-interop-gnutls`,
+`tools/oracle/interop_gnutls.py`), so that a defect OpenSSL tolerates, or
+shares, has a second chance to be seen. `gnutls-cli` and `gnutls-serv` 3.8.9
+run in an image built from `tools/oracle/containers/gnutls`
+(`make oracle-build-gnutls`): Debian 13 pinned by digest, the packages by full
+apt version, and a version probe the harness checks before it runs a case
+(another version is refused, naming both). The harness is a sibling of the
+OpenSSL one and uses its sockets, credentials, parsing and planted defects;
+GnuTLS is used only through its command lines and documented options, and each
+case names the priority string that selects it. In both roles and in TLS 1.3
+and 1.2: each suite, group and signature scheme the two share (ECDSA with
+SHA-512 on a P-384 key under 1.2 among them), ALPN, the server name,
+HelloRetryRequest (1.3, including a share GnuTLS was told to send for one group
+alone), resumption by ticket in each version and, for this library's client, by
+the session id of a `gnutls-serv` that sends no tickets (`--noticket`), a key
+update (1.3), the 1.2 sentinel in both directions, and the refusals: no
+extended master secret (`%NO_SESSION_HASH`), TLS 1.1, no common suite, group,
+scheme or ALPN protocol, a name that does not match, a server that requires the
+name it serves (`--sni-hostname-fatal`), and `gnutls-cli -e`, which
+renegotiates and meets four `no_renegotiation` warnings and then
+`unexpected_message` once `max_renegotiations` is spent. A full run is 162
+cases (83 with this library as the client, 79 as the server), of which 129
+interoperate and 33 are refused for their declared reasons; the floors are
+those two numbers. The evidence is GnuTLS's own (the version, cipher, key
+exchange and group it reports, `This is a resumed session`, the echo it
+received) beside what this side reports, and a refusal is judged on the alert
+this side sent or was sent, as with OpenSSL.
+
+One difference is declared, in `tools/oracle/DIFFERENCES.gnutls`:
+`gnutls-serv` asks for a client certificate unless told not to, and this
+library's client, which has no client authentication, refuses a
+CertificateRequest with `handshake_failure` in both versions (RFC 8446 section
+4.4.2 and RFC 5246 section 7.4.6 would have it answer with an empty
+Certificate; RFC 8446 section 4.3.2 and RFC 5246 section 7.4.4 leave the
+request optional, and a server that requires a certificate refuses either
+way). Every other case runs `gnutls-serv -a`. What GnuTLS has no documented way
+to make happen is not a case: `gnutls-serv` has no option to send a
+HelloRequest, so this library's client refusing a renegotiation is measured
+against OpenSSL alone. Twenty-one interop plants are run against the GnuTLS
+cases (`make interop-gnutls-plants`), each breaking cases in both versions or
+roles it names: the record nonce, the client Finished, the server's
+CertificateVerify label, the KeyUpdate label, the ALPN failure, the
+no-common-scheme refusal, the `supported_versions` check, the binder (three
+ways), and under 1.2 the client and server Finished, the ServerKeyExchange
+signature checked and signed over the wrong randoms, extended master secret
+not required by either end, the sentinel taken as a downgrade by a client that
+offered 1.2 alone and written by a server that cannot do 1.3, a renegotiation
+left unanswered, and a resumption without the session's master secret at either
+end. (A server that leaves the sentinel out is not among them: `gnutls-cli`
+with 1.2 alone does not look for it, as `s_client` does not.)
+
 ## Constant time
 
 What this library compares of a secret is the `Finished` (`gsec_equal`, in
