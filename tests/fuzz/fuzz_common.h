@@ -57,6 +57,48 @@ inline void note(const GTLS_Conn * c) {
   }
 }
 
+/**
+ * How the last single-endpoint TLS 1.2 run ended, for the seed tests: a
+ * recorded conversation is current while replaying it still ends where it
+ * ended when it was recorded.
+ */
+struct End12 {
+  int connected = 0;
+  int resumed = 0;
+  unsigned alert = 0;   /* the alert the endpoint sent, or 0 */
+};
+
+inline End12 & last_end12() {
+  static End12 end;
+  return end;
+}
+
+/**
+ * What TLS 1.2 runs reached beyond their states: the parsers whose output a
+ * run went on to use, read off the connection when the run ends. A parser
+ * that accepted its input and whose result the handshake used was reached by
+ * that input; a state mask cannot say it, because the state a parser runs in
+ * is left both when it accepts and when it refuses.
+ */
+enum Fact12 : unsigned {
+  FACT_S12_OFFER = 1u << 0,        /* a server read a hello's TLS 1.2 offer and answered under 1.2 */
+  FACT_S12_TICKET = 1u << 1,       /* a server read a session_ticket, opened it and resumed */
+  FACT_S12_SESSION_ID = 1u << 2,   /* ... echoing the hello's non-empty session_id */
+  FACT_S12_CKE = 1u << 3,          /* a server read a ClientKeyExchange and went on to the CCS */
+  FACT_S12_CKE_REFUSED = 1u << 4,  /* a server refused a ClientKeyExchange */
+  FACT_S12_SENTINEL = 1u << 5,     /* a server that enables 1.3 answered under 1.2 (the sentinel) */
+  FACT_C12_FULL = 1u << 6,         /* a client completed a full 1.2 handshake */
+  FACT_C12_RESUMED = 1u << 7,      /* a client resumed under 1.2 */
+  FACT_C12_TICKET = 1u << 8,       /* a client kept a session (from a NewSessionTicket, or the server's id) */
+};
+
+inline unsigned & facts12() {
+  static unsigned mask = 0;
+  return mask;
+}
+
+inline int client12_one(const uint8_t * data, size_t size, bool segments);
+
 /** The ticket calls with a work area that must be zero when they return, however they end. */
 inline bool zero_bytes(const void * p, size_t n) {
   const unsigned char * b = static_cast<const unsigned char *>(p);
@@ -170,13 +212,17 @@ inline GTLS_Result accept(void *, const GTLS_Conn *, const GTLS_CertificateMsg *
  * The client against a server stream. Input: an options byte, then segments
  * of [epoch][length high][length low][bytes]. Options: bit 0 picks the
  * HelloRetryRequest trace's ClientHello, bits 1-3 the feed size, bit 4 a
- * small message limit.
+ * small message limit, bit 5 a TLS 1.2 client (see client12_one, where the
+ * other bits are read as it says).
  */
 inline int client_one(const uint8_t * data, size_t size) {
   if (size < 1) {
     return 0;
   }
   const unsigned opt = data[0];
+  if ((opt & 0x20u) != 0) {
+    return client12_one(data, size, true);
+  }
   const Trace & tr = trace((opt & 1u) != 0);
   if (!tr.ok) {
     die("the RFC 8448 vectors could not be read");
@@ -778,26 +824,419 @@ inline void check_end_state(GTLS_Conn * conn) {
   }
 }
 
+/* ------------------------------------------------------------------ TLS 1.2 */
+
+/** Deterministic bytes from a counter stream, seeded by the caller. */
+struct Pcg12Random {
+  Pcg pcg;
+  explicit Pcg12Random(uint64_t seed) { pcg.state = seed; }
+  static GTLS_Result fn(void * user, void * out, size_t n) {
+    Pcg12Random * self = static_cast<Pcg12Random *>(user);
+    unsigned char * p = static_cast<unsigned char *>(out);
+    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next() | 1u);
+    return GTLS_OK;
+  }
+};
+
+/** The test PKI's four key kinds (tests/data/pki): Ed25519, P-256, P-384 and RSA. */
+struct Pki12 {
+  static constexpr int kKinds = 4;
+  Bytes leaf[kKinds], ca[kKinds], pkcs8[kKinds];
+  const char * name[kKinds] = {"ed.example.com", "www.example.com", "p384.example.com", "rsa.example.com"};
+};
+
+inline const Pki12 & pki12() {
+  static Pki12 p;
+  static bool loaded = false;
+  if (!loaded) {
+    loaded = true;
+    static const char * const files[Pki12::kKinds] = {"ed", "p256", "p384", "rsa"};
+    for (int i = 0; i < Pki12::kKinds; i++) {
+      p.leaf[i] = read_data(std::string(files[i]) + "-leaf.der");
+      p.ca[i] = read_data(std::string(files[i]) + "-ca.der");
+      p.pkcs8[i] = read_data(std::string(files[i]) + "-leaf.pkcs8");
+      if (p.leaf[i].empty() || p.ca[i].empty() || p.pkcs8[i].empty()) {
+        die("the test certificates could not be read");
+      }
+    }
+  }
+  return p;
+}
+
+/** The schemes an RSA key signs deterministically: PKCS#1 v1.5 (PSS draws its salt from the kernel). */
+static const GCERT_SigScheme kPkcs1Schemes[3] = {GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384,
+    GCERT_SIG_RSA_PKCS1_SHA512};
+
+/**
+ * The TLS 1.2 server of server12_one, made from its options byte. It is a
+ * type of its own so that the seed tests can drive the very server the
+ * harness replays into, a record at a time, and record what a peer said to
+ * it. Options (bit 2, which selects it, aside): bit 0 a server that enables
+ * TLS 1.3 as well (a hello offering only 1.2 is answered with the RFC 8446
+ * sentinel), bit 3 two suites only (ECDHE_ECDSA with AES-128-GCM and
+ * ECDHE_RSA with ChaCha20-Poly1305) and a connection whose ticket cap no
+ * ticket fits (the ticket goes out empty), bit 4 P-256 only, bit 6 small
+ * limits (and no keyring). The identities are the four key kinds, each under
+ * its own name; the keyring is server_one's (name and key 0x6b).
+ */
+struct Server12End {
+  GCERT_Key * keys[Pki12::kKinds] = {};
+  const void * chain[Pki12::kKinds][1] = {};
+  size_t lens[Pki12::kKinds][1] = {};
+  const char * names[Pki12::kKinds][1] = {};
+  GTLS_Identity ids[Pki12::kKinds];
+  GTLS_ContextConfig cfg;
+  GTLS_Limits lim;
+  GTLS_TicketKey ticket_key;
+  GTLS_Context * ctx = nullptr;
+  GTLS_Conn * conn = nullptr;
+  Pcg12Random rnd{0x5e12f00d};
+
+  explicit Server12End(unsigned opt) {
+    const Pki12 & p = pki12();
+    for (int i = 0; i < Pki12::kKinds; i++) {
+      if (gcert_key_from_pkcs8(nullptr, p.pkcs8[i].data(), p.pkcs8[i].size(), &keys[i]) != GCERT_OK) {
+        die("key");
+      }
+      chain[i][0] = p.leaf[i].data();
+      lens[i][0] = p.leaf[i].size();
+      names[i][0] = p.name[i];
+      ids[i] = GTLS_Identity{chain[i], lens[i], 1, keys[i], names[i], 1};
+    }
+    gtls_context_config_default(&cfg);
+    cfg.role = GTLS_ROLE_SERVER;
+    cfg.versions = GTLS_VERSION_TLS12 | ((opt & 0x01u) != 0 ? GTLS_VERSION_TLS13 : 0u);
+    cfg.identities = ids;
+    cfg.identity_count = Pki12::kKinds;
+    static const GTLS_Tls12Suite two[2] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256};
+    if ((opt & 0x08u) != 0) {
+      cfg.tls12_suites = two;
+      cfg.tls12_suite_count = 2;
+    }
+    static const GTLS_Group p256only[1] = {GTLS_GROUP_SECP256R1};
+    if ((opt & 0x10u) != 0) {
+      cfg.groups = p256only;
+      cfg.group_count = 1;
+    }
+    static const char * const alpn[] = {"h2", "http/1.1"};
+    cfg.alpn = alpn;
+    cfg.alpn_count = 2;
+    gtls_limits_default(&lim);
+    if ((opt & 0x40u) != 0) {
+      lim.max_client_hello = 400;
+      lim.max_extensions = 16;
+      lim.max_records_per_key = 3;
+      lim.max_app_buffer = 20000;
+      lim.max_warning_alerts = 1;
+      lim.max_renegotiations = 1;
+    }
+    cfg.limits = &lim;
+    std::memset(&ticket_key, 0x6b, sizeof ticket_key);
+    ticket_key.not_before = 1699990000;
+    ticket_key.not_after = 1700100000;
+    if ((opt & 0x40u) == 0) {
+      cfg.ticket_keys = &ticket_key;
+      cfg.ticket_key_count = 1;
+    }
+    if (gtls_context_new(nullptr, &cfg, &ctx) != GTLS_OK || gtls_conn_new_server(ctx, &conn) != GTLS_OK) {
+      die("the TLS 1.2 server's context or connection");
+    }
+    gtls_conn_set_hooks(conn, Pcg12Random::fn, &rnd, nullptr, nullptr);
+    if ((opt & 0x08u) != 0 && (opt & 0x40u) == 0) {
+      conn->limits.max_ticket_bytes = 90;   /* below the smallest ticket, as server_one's bit 3 */
+    }
+    note(conn);
+    if (gtls_conn_start(conn) != GTLS_OK) {
+      die("start");
+    }
+    note(conn);
+  }
+  ~Server12End() {
+    gtls_conn_free(conn);
+    gtls_context_free(ctx);
+    for (GCERT_Key * k : keys) gcert_key_free(k);
+  }
+  Server12End(const Server12End &) = delete;
+  Server12End & operator=(const Server12End &) = delete;
+};
+
+/** The master secret of the session the TLS 1.2 client harness offers, and of the tickets sealed for the server's. */
+static const unsigned char kMaster12Byte = 0x56;
+
+/**
+ * The TLS 1.2 client of client12_one, made from the options byte. Options:
+ * bit 0 a client that offers TLS 1.3 as well (so a 1.2 ServerHello with the
+ * sentinel is a downgrade), and, read the same in both harnesses that take
+ * it, small limits (bit 4 in the message harness, bit 6 in the stream one,
+ * which the caller passes as @p small). With @p session 1 the client offers
+ * a 1.2 session by ticket (48 bytes of 0x7e), with 2 by session id (32
+ * bytes of 0x77); either is for ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 with
+ * the master secret 48 bytes of 0x56, and host "server".
+ */
+struct Client12End {
+  GCERT_TrustStore * store = nullptr;
+  GTLS_ContextConfig cfg;
+  GTLS_Limits lim;
+  GTLS_Context * ctx = nullptr;
+  GTLS_Conn * conn = nullptr;
+  Pcg12Random rnd{0xc1e112ab};
+
+  Client12End(bool dual, bool small, int session) {
+    if (gcert_trust_new(nullptr, nullptr, &store) != GCERT_OK) die("trust store");
+    gtls_context_config_default(&cfg);
+    cfg.trust = store;
+    cfg.versions = GTLS_VERSION_TLS12 | (dual ? GTLS_VERSION_TLS13 : 0u);
+    static const char * const alpn[] = {"h2", "http/1.1"};
+    cfg.alpn = alpn;
+    cfg.alpn_count = 2;
+    gtls_limits_default(&lim);
+    if (small) {
+      lim.max_handshake_message = 700;
+      lim.max_certificates = 1;
+      lim.max_records_per_key = 3;
+      lim.max_app_buffer = 20000;
+      lim.max_warning_alerts = 1;
+      lim.max_renegotiations = 1;
+    }
+    cfg.limits = &lim;
+    if (gtls_context_new(nullptr, &cfg, &ctx) != GTLS_OK || gtls_conn_new(ctx, "server", 6, &conn) != GTLS_OK) {
+      die("the TLS 1.2 client's context or connection");
+    }
+    gtls_conn_set_hooks(conn, Pcg12Random::fn, &rnd, accept, nullptr);
+    if (session != 0) {
+      GTLS_Session * s = gtls_session_alloc(gtls_allocator_default(), session == 1 ? 48u : 0u);
+      if (s == nullptr) die("alloc");
+      s->version = 0x0303;
+      s->suite = GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+      std::memset(s->master12, kMaster12Byte, sizeof s->master12);
+      s->ems = 1;
+      std::memcpy(s->host, "server", 6);
+      s->host_len = 6;
+      s->lifetime = 7200;
+      s->received = 1700000000 - 60;
+      if (session == 1) {
+        std::memset(s->ticket, 0x7e, s->ticket_len);
+      } else {
+        std::memset(s->sid, 0x77, sizeof s->sid);
+        s->sid_len = sizeof s->sid;
+      }
+      GTLS_Result r = gtls_conn_set_session(conn, s, 1700000000);
+      gtls_session_free(s);
+      if (r != GTLS_OK) die("the TLS 1.2 client's session");
+    }
+    note(conn);
+    if (gtls_conn_start(conn) != GTLS_OK) die("start");
+    note(conn);
+  }
+  ~Client12End() {
+    gtls_conn_free(conn);
+    gtls_context_free(ctx);
+    gcert_trust_free(store);
+  }
+  Client12End(const Client12End &) = delete;
+  Client12End & operator=(const Client12End &) = delete;
+};
+
+/** Feed @p len bytes to a stream endpoint in steps of @p chunk (0: at once), reading and draining as it goes. */
+inline void feed12(GTLS_Conn * conn, const uint8_t * in, size_t len, size_t chunk, unsigned * run_states,
+    GTLS_State * last_live, Bytes * first_out = nullptr) {
+  size_t at = 0;
+  unsigned char rd[256];
+  while (at < len && !gtls_conn_is_failed(conn)) {
+    size_t n = chunk == 0 ? len - at : (len - at < chunk ? len - at : chunk);
+    size_t used = 0;
+    GTLS_Result r = gtls_conn_stream_feed(conn, in + at, n, 1700000000, &used);
+    note(conn);
+    *run_states |= 1u << static_cast<unsigned>(gtls_conn_state(conn));
+    if (!gtls_conn_is_failed(conn)) *last_live = gtls_conn_state(conn);
+    if (r != GTLS_OK && !gtls_conn_is_failed(conn)) die("feed failed without failing the connection");
+    if (r == GTLS_OK && gtls_conn_is_failed(conn)) die("connection failed on a call that returned OK");
+    if (used > n) die("more consumed than offered");
+    at += used;
+    size_t k = 0;
+    while (gtls_conn_read(conn, rd, sizeof rd, &k) == GTLS_OK && k != 0) {
+    }
+    const unsigned char * p = nullptr;
+    size_t m = 0;
+    if (gtls_conn_stream_output(conn, &p, &m) != GTLS_OK) die("output");
+    if (first_out != nullptr && first_out->empty() && m > 0) first_out->assign(p, p + m);
+    if (m > 0) (void)gtls_conn_stream_consume(conn, m);
+    if (used == 0 && r == GTLS_OK) break;
+  }
+}
+
+/** What every TLS 1.2 endpoint does after its input: act on a completed handshake, end the stream, check. */
+inline void finish12(GTLS_Conn * conn, bool act, bool eof) {
+  if (act && gtls_conn_is_connected(conn)) {
+    static unsigned char payload[40000];
+    std::memset(payload, 0x61, sizeof payload);
+    size_t w = 0;
+    (void)gtls_conn_write(conn, payload, sizeof payload, &w);
+    if (gtls_conn_key_update(conn, 1) == GTLS_OK) die("a TLS 1.2 connection took a key update");
+    (void)gtls_conn_write(conn, payload, 10, &w);
+    const unsigned char * p = nullptr;
+    size_t m = 0;
+    (void)gtls_conn_stream_output(conn, &p, &m);
+    (void)gtls_conn_close(conn);
+    note(conn);
+  }
+  if (eof) {
+    (void)gtls_conn_stream_eof(conn);
+    note(conn);
+  }
+  check_end_state(conn);
+  last_end12().connected = gtls_conn_is_connected(conn);
+  last_end12().resumed = gtls_conn_resumed(conn);
+  last_end12().alert = gtls_conn_alert(conn) == GTLS_ALERT_NONE ? 0u : static_cast<unsigned>(gtls_conn_alert(conn));
+  /* accessors never trip */
+  const unsigned char * q = nullptr;
+  size_t ql = 0;
+  (void)gtls_conn_alpn(conn, &q, &ql);
+  (void)gtls_conn_peer_certificate(conn, &q, &ql);
+  (void)gtls_conn_version(conn);
+  (void)gtls_conn_suite(conn);
+}
+
+/**
+ * The TLS 1.2 server, fed a stream of records: server_one with bit 2 set,
+ * the other bits as Server12End says, and bits 1 (feed a byte at a time), 5
+ * (act on a completed handshake: write, a key update it must refuse, close)
+ * and 7 (the end of the stream) as server_one reads them.
+ */
+inline int server12_one(const uint8_t * data, size_t size) {
+  const unsigned opt = data[0];
+  last_end12() = End12();
+  Server12End s(opt);
+  unsigned run_states = 0;
+  GTLS_State last_live = gtls_conn_state(s.conn);
+  Bytes first_out;
+  feed12(s.conn, data + 1, size - 1, (opt & 0x02u) != 0 ? 1u : 0u, &run_states, &last_live, &first_out);
+  GTLS_Conn * c = s.conn;
+  if (c->version == 0x0303u) {
+    facts12() |= FACT_S12_OFFER;
+    if ((opt & 0x01u) != 0) facts12() |= FACT_S12_SENTINEL;
+    if (c->resumed) {
+      facts12() |= FACT_S12_TICKET;
+      /* The ServerHello (the first record, a plaintext one) echoes the hello's session_id at byte 43:
+       * header 5, message header 4, version 2, random 32. */
+      if (first_out.size() > 43 && first_out[0] == GTLS_CT_HANDSHAKE && first_out[5] == GTLS_HS_SERVER_HELLO &&
+          first_out[43] != 0) {
+        facts12() |= FACT_S12_SESSION_ID;
+      }
+    } else if ((run_states & (1u << GTLS_STATE_S_WAIT_CCS12)) != 0) {
+      facts12() |= FACT_S12_CKE;
+    }
+  }
+  if (gtls_conn_is_failed(c) && last_live == GTLS_STATE_S_WAIT_CKE) facts12() |= FACT_S12_CKE_REFUSED;
+  finish12(c, (opt & 0x20u) != 0, (opt & 0x80u) != 0);
+  size_t index = 0;
+  const unsigned char * q = nullptr;
+  size_t ql = 0;
+  (void)gtls_conn_identity(c, &index);
+  (void)gtls_conn_server_name(c, &q, &ql);
+  return 0;
+}
+
+/** One record of @p type around @p body, as a TLS 1.2 peer frames it. */
+inline void put_record12(Bytes & out, unsigned type, const uint8_t * body, size_t len) {
+  out.push_back(static_cast<unsigned char>(type));
+  out.push_back(3);
+  out.push_back(3);
+  out.push_back(static_cast<unsigned char>(len >> 8));
+  out.push_back(static_cast<unsigned char>(len));
+  out.insert(out.end(), body, body + len);
+}
+
+/**
+ * The TLS 1.2 client: client_one with bit 5 set (@p segments), or
+ * client_stream_one with bit 4. Both read bit 0 as a client that offers TLS
+ * 1.3 as well; the message harness reads bits 1-3 as the feed size, bit 4 as
+ * small limits, bit 6 as a client that offers a session and bit 7 as that
+ * session being an id one rather than a ticket (Client12End); the stream
+ * harness reads bits 1-3, 5, 6 and 7 as client_stream_one does.
+ *
+ * TLS 1.2 has the record stream only, so the message harness keeps its
+ * segments and frames each as records, which leaves the fuzzer the
+ * message bytes to change without the record lengths to keep right. A
+ * segment's epoch says how: 0 handshake messages (a record each 16384
+ * bytes), 1 a change_cipher_spec record around its bytes, 2 an alert record
+ * around its bytes, 3 the bytes as they are (protected records, made by the
+ * peer that was recorded).
+ */
+inline int client12_one(const uint8_t * data, size_t size, bool segments) {
+  const unsigned opt = data[0];
+  static const size_t chunks[8] = {0, 1, 2, 3, 5, 16, 100, 0};
+  const size_t chunk = chunks[(opt >> 1) & 7u];
+  const bool small = segments ? (opt & 0x10u) != 0 : (opt & 0x40u) != 0;
+  const int session = segments && (opt & 0x40u) != 0 ? ((opt & 0x80u) != 0 ? 2 : 1) : 0;
+  last_end12() = End12();
+  Client12End e((opt & 0x01u) != 0, small, session);
+  unsigned run_states = 0;
+  GTLS_State last_live = gtls_conn_state(e.conn);
+  if (segments) {
+    size_t at = 1;
+    while (at + 3 <= size && !gtls_conn_is_failed(e.conn)) {
+      const unsigned epoch = data[at] & 3u;
+      size_t len = (static_cast<size_t>(data[at + 1]) << 8) | data[at + 2];
+      at += 3;
+      if (len > size - at) len = size - at;
+      Bytes wire;
+      if (epoch == 0) {
+        for (size_t off = 0; off < len || off == 0; off += GTLS_RECORD_PLAIN_MAX) {
+          size_t n = len - off < GTLS_RECORD_PLAIN_MAX ? len - off : GTLS_RECORD_PLAIN_MAX;
+          put_record12(wire, GTLS_CT_HANDSHAKE, data + at + off, n);
+          if (len == 0) break;
+        }
+      } else if (epoch == 1) {
+        put_record12(wire, GTLS_CT_CHANGE_CIPHER_SPEC, data + at, len);
+      } else if (epoch == 2) {
+        put_record12(wire, GTLS_CT_ALERT, data + at, len);
+      } else {
+        wire.assign(data + at, data + at + len);
+      }
+      feed12(e.conn, wire.data(), wire.size(), chunk, &run_states, &last_live);
+      at += len;
+    }
+  } else {
+    feed12(e.conn, data + 1, size - 1, chunk, &run_states, &last_live);
+  }
+  GTLS_Conn * c = e.conn;
+  if (c->version == 0x0303u && gtls_conn_is_connected(c)) {
+    facts12() |= c->resumed ? FACT_C12_RESUMED : FACT_C12_FULL;
+  }
+  if (c->version == 0x0303u && gtls_conn_session_count(c) > 0) facts12() |= FACT_C12_TICKET;
+  finish12(c, !segments && (opt & 0x20u) != 0, !segments && (opt & 0x80u) != 0);
+  return 0;
+}
+
 /**
  * The server, fed a stream of records. Input: an options byte, then the raw
  * bytes of the stream. Options: bit 0 picks the HelloRetryRequest trace's
- * ClientHellos and keys, bits 1-2 the feed size, bit 3 a server with two
- * suites whose connection cannot issue a ticket, bit 4 a server that wants
- * only P-256 (so the RFC's X25519 share is answered with a retry), bit 5
- * has the server act on what it can (write, key update, close) when the
- * handshake completes, bit 6 small limits.
+ * ClientHellos and keys, bit 1 the feed size (whole, or a byte at a time),
+ * bit 2 a TLS 1.2 server (see server12_one, where the other bits are read as
+ * it says), bit 3 a server with two suites whose connection cannot issue a
+ * ticket, bit 4 a server that wants only P-256 (so the RFC's X25519 share is
+ * answered with a retry), bit 5 has the server act on what it can (write,
+ * key update, close) when the handshake completes, bit 6 small limits, bit 7
+ * the end of the stream after the input.
  */
+inline int server12_one(const uint8_t * data, size_t size);
+
 inline int server_one(const uint8_t * data, size_t size) {
   if (size < 1) {
     return 0;
   }
   const unsigned opt = data[0];
+  if ((opt & 0x04u) != 0) {
+    return server12_one(data, size);
+  }
   const Trace & tr = trace((opt & 1u) != 0);
   if (!tr.ok || tr.cert_der.empty()) {
     die("the RFC 8448 vectors could not be read");
   }
-  static const size_t chunks[4] = {0, 1, 2, 3};
-  const size_t chunk = chunks[(opt >> 1) & 3u];
+  static const size_t chunks[2] = {0, 1};
+  const size_t chunk = chunks[(opt >> 1) & 1u];
   /* Bit 3: a server that offers two of the three suites (no AES-256) and whose
    * connection will not carry a ticket as large as the smallest it seals, so a
    * ticket for the missing suite meets the context's list and a handshake that
@@ -970,14 +1409,19 @@ inline int server_one(const uint8_t * data, size_t size) {
 
 /**
  * The client, fed a stream of records, in the RFC's own setting. Input: an
- * options byte (bit 0 the retry trace, bits 1-3 the feed size, bit 5 act on
- * a completed handshake, bit 6 small limits), then the stream.
+ * options byte (bit 0 the retry trace, bits 1-3 the feed size, bit 4 a TLS
+ * 1.2 client, read as client12_one says, bit 5 act on a completed
+ * handshake, bit 6 small limits, bit 7 the end of the stream after the
+ * input), then the stream.
  */
 inline int client_stream_one(const uint8_t * data, size_t size) {
   if (size < 1) {
     return 0;
   }
   const unsigned opt = data[0];
+  if ((opt & 0x10u) != 0) {
+    return client12_one(data, size, false);
+  }
   const Trace & tr = trace((opt & 1u) != 0);
   if (!tr.ok) {
     die("the RFC 8448 vectors could not be read");
@@ -1087,6 +1531,17 @@ struct PumpRandom {
  *   7 a client that closes before the handshake is complete.
  * Modes 1-6 make the server's replay decision yes. What each must come to when
  * nothing else is changed is checked at the end of the run.
+ *
+ * Bit 6 of that last byte, in the pump as in a resume run, makes both
+ * endpoints TLS 1.2 ones. The hostile modes and bits 3-5 are TLS 1.3's (early
+ * data) and are not read then; instead bits 0-1 pick the server's key kind
+ * (Ed25519, P-256, P-384, RSA, from tests/data/pki, the client naming that
+ * leaf), the suite bits of the options byte pick AES-128-GCM, AES-256-GCM or
+ * ChaCha20-Poly1305 of the suites that key signs for (3 the default order),
+ * and bit 7 has the server enable TLS 1.3 as well, so its 1.2 ServerHello
+ * carries the RFC 8446 sentinel to a client that offered 1.2 alone. An RSA
+ * key signs with PKCS#1 v1.5 here, the client offering nothing else: PSS
+ * draws its salt from the kernel, which would make a run unrepeatable.
  */
 inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (size < 1) {
@@ -1097,23 +1552,42 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool no_early = false;
   bool compat = false;
   bool accept = false;
-  if (resume && size >= 3 && (size - 1) % 3 == 2) {
-    mode = data[size - 1] & 7u;
-    no_early = (data[size - 1] & 8u) != 0;   /* the client offers early data and writes none */
-    compat = (data[size - 1] & 0x10u) != 0;  /* the client is in compatibility mode */
-    accept = (data[size - 1] & 0x20u) != 0;  /* the server's decision is yes */
+  bool tls12 = false;
+  bool server13 = false;
+  unsigned kind = 0;
+  if (size >= 3 && (size - 1) % 3 == 2) {
+    const unsigned last = data[size - 1];
+    tls12 = (last & 0x40u) != 0;
+    if (tls12) {
+      kind = last & 3u;
+      server13 = (last & 0x80u) != 0;
+    } else if (resume) {
+      mode = last & 7u;
+      no_early = (last & 8u) != 0;   /* the client offers early data and writes none */
+      compat = (last & 0x10u) != 0;  /* the client is in compatibility mode */
+      accept = (last & 0x20u) != 0;  /* the server's decision is yes */
+    }
   }
   static const GTLS_Suite suites[3] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
       GTLS_SUITE_CHACHA20_POLY1305_SHA256};
+  static const GTLS_Tls12Suite ecdsa12[3] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384, GTLS_TLS12_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256};
+  static const GTLS_Tls12Suite rsa12[3] = {GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+      GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384, GTLS_TLS12_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256};
   static const GTLS_Group groups[3] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
   static const size_t chunks[8] = {0, 1, 3, 7, 29, 100, 1000, 0};
   const size_t chunk = chunks[(opt >> 5) & 7u];
-  static const Bytes leaf = read_data("ed-leaf.der");
-  static const Bytes ca = read_data("ed-ca.der");
-  static const Bytes key_der = read_data("ed-leaf.pkcs8");
-  if (leaf.empty() || ca.empty() || key_der.empty()) {
+  static const Bytes ed_leaf = read_data("ed-leaf.der");
+  static const Bytes ed_ca = read_data("ed-ca.der");
+  static const Bytes ed_key = read_data("ed-leaf.pkcs8");
+  if (ed_leaf.empty() || ed_ca.empty() || ed_key.empty()) {
     die("the test certificates could not be read");
   }
+  const Bytes & leaf = tls12 ? pki12().leaf[kind] : ed_leaf;
+  const Bytes & ca = tls12 ? pki12().ca[kind] : ed_ca;
+  const Bytes & key_der = tls12 ? pki12().pkcs8[kind] : ed_key;
+  const char * host = tls12 ? pki12().name[kind] : "ed.example.com";
+  const size_t host_len = std::strlen(host);
   GCERT_TrustStore * store = nullptr;
   GCERT_Key * key = nullptr;
   if (gcert_trust_new(nullptr, nullptr, &store) != GCERT_OK ||
@@ -1128,7 +1602,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   scfg.role = GTLS_ROLE_SERVER;
   const void * chain[1] = {leaf.data()};
   size_t lens[1] = {leaf.size()};
-  const char * names[1] = {"ed.example.com"};
+  const char * names[1] = {host};
   GTLS_Identity id = {chain, lens, 1, key, names, 1};
   scfg.identities = &id;
   scfg.identity_count = 1;
@@ -1143,6 +1617,21 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if ((opt & 3u) != 3u) {
     scfg.suites = &suite;
     scfg.suite_count = 1;
+  }
+  GTLS_Tls12Suite suite12 = (kind == 3 ? rsa12 : ecdsa12)[(opt & 3u) % 3u];
+  if (tls12) {
+    ccfg.versions = GTLS_VERSION_TLS12;
+    scfg.versions = GTLS_VERSION_TLS12 | (server13 ? GTLS_VERSION_TLS13 : 0u);
+    scfg.suites = nullptr;
+    scfg.suite_count = 0;
+    if ((opt & 3u) != 3u) {
+      scfg.tls12_suites = &suite12;
+      scfg.tls12_suite_count = 1;
+    }
+    if (kind == 3) {
+      ccfg.sig_algs = kPkcs1Schemes;
+      ccfg.sig_alg_count = 3;
+    }
   }
   GTLS_Group group = groups[((opt >> 2) & 3u) % 3u];
   if (((opt >> 2) & 3u) != 3u) {
@@ -1174,16 +1663,18 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
    * says yes, odd says no. */
   FuzzReplay replay;
   replay.verdict = (size & 1u) == 0 || (mode >= 1 && mode <= 6) || no_early || accept ? 1 : 0;
-  scfg.max_early_data = 512;
-  scfg.anti_replay = FuzzReplay::fn;
-  scfg.anti_replay_user = &replay;
-  ccfg.max_early_data = 512;
+  if (!tls12) {   /* TLS 1.2 has no early data */
+    scfg.max_early_data = 512;
+    scfg.anti_replay = FuzzReplay::fn;
+    scfg.anti_replay_user = &replay;
+    ccfg.max_early_data = 512;
+  }
   GTLS_Context * cctx = nullptr;
   GTLS_Context * sctx = nullptr;
   GTLS_Conn * c = nullptr;
   GTLS_Conn * s = nullptr;
   if (gtls_context_new(nullptr, &ccfg, &cctx) != GTLS_OK || gtls_context_new(nullptr, &scfg, &sctx) != GTLS_OK ||
-      gtls_conn_new(cctx, "ed.example.com", 14, &c) != GTLS_OK || gtls_conn_new_server(sctx, &s) != GTLS_OK) {
+      gtls_conn_new(cctx, host, host_len, &c) != GTLS_OK || gtls_conn_new_server(sctx, &s) != GTLS_OK) {
     die("contexts or connections");
   }
   /* Resume mode: a first handshake, untouched, gives the session the mutated
@@ -1195,7 +1686,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     PumpRandom r1, r2;
     r1.pcg.state = 0xabcdef1;
     r2.pcg.state = 0x1fedcba;
-    if (gtls_conn_new(cctx, "ed.example.com", 14, &c1) != GTLS_OK || gtls_conn_new_server(sctx, &s1) != GTLS_OK) {
+    if (gtls_conn_new(cctx, host, host_len, &c1) != GTLS_OK || gtls_conn_new_server(sctx, &s1) != GTLS_OK) {
       die("first connections");
     }
     gtls_conn_set_hooks(c1, PumpRandom::fn, &r1, nullptr, nullptr);
@@ -1294,7 +1785,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   const Bytes early_bytes(200, 0x5a);
   Bytes got_early;
   bool early_sent = false;
-  if (session != nullptr) {
+  if (session != nullptr && !tls12) {
     size_t w = 7;
     /* Nothing to write takes nothing and sends nothing; more than any allowance is refused whole. */
     if (gtls_conn_write_early(c, early_bytes.data(), 0, &w) != GTLS_OK || w != 0) {
@@ -1338,6 +1829,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool dropped = false;
   Bytes expect_up(300, 0x55);
   Bytes got_up;
+  size_t taken_up = 0;   /* what the client's writes took: all of it under 1.3; under 1.2 until the key is used up */
   for (int round = 0; round < 60; round++) {
     bool moved = false;
     for (int dir = 0; dir < 2; dir++) {
@@ -1385,7 +1877,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (!wrote && gtls_conn_is_connected(c) && gtls_conn_is_connected(s)) {
       wrote = true;
       size_t w = 0;
-      for (int i = 0; i < 12; i++) (void)gtls_conn_write(c, expect_up.data(), expect_up.size(), &w);
+      for (int i = 0; i < 12; i++) {
+        w = 0;
+        if (gtls_conn_write(c, expect_up.data(), expect_up.size(), &w) == GTLS_OK) taken_up += w;
+      }
       (void)gtls_conn_key_update(s, 1);
       (void)gtls_conn_write(s, expect_up.data(), 100, &w);
       moved = true;
@@ -1437,7 +1932,12 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   } else if (flips.empty() && !(mode == 5 || ((mode == 2 || mode == 3) && tampered))) {
     /* With no mutation at all, the run must have gone through completely. */
     if (!gtls_conn_is_connected(c) || !gtls_conn_is_connected(s)) die("an unmutated pump did not connect");
-    if (got_up.size() != 12 * expect_up.size()) die("an unmutated pump lost data");
+    if (got_up.size() != taken_up || (!tls12 && taken_up != 12 * expect_up.size()) || taken_up == 0) {
+      die("an unmutated pump lost data");
+    }
+    if (tls12 && (gtls_conn_version(c) != 0x0303u || gtls_conn_version(s) != 0x0303u)) {
+      die("an unmutated TLS 1.2 pump did not settle on TLS 1.2");
+    }
     if (resume && (!gtls_conn_resumed(c) || !gtls_conn_resumed(s))) die("an unmutated resume did not resume");
     if (early_sent) {
       /* Accepted and delivered once, or (after a HelloRetryRequest) refused and handed back. */

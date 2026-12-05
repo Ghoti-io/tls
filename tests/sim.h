@@ -1480,6 +1480,28 @@ class Sim12Client {
     return out;
   }
 
+  /**
+   * The server's last flight with a NewSessionTicket ahead of its
+   * ChangeCipherSpec (RFC 5077 section 3.3) taken off: the ticket is absorbed,
+   * since the server's Finished covers it, and kept in ::ticket_msg; the rest
+   * is returned for ::finish.
+   */
+  Bytes ticket_msg;
+  Bytes take_ticket(const Bytes & wire) {
+    Bytes out;
+    for (const Record12 & r : split_records(wire)) {
+      if (out.empty() && r.type == GTLS_CT_HANDSHAKE && !r.body.empty() &&
+          r.body[0] == GTLS_HS_NEW_SESSION_TICKET) {
+        ticket_msg = r.body;
+        absorb(r.body);
+        continue;
+      }
+      Bytes one = plain_record(r.type, r.version, r.body);
+      out.insert(out.end(), one.begin(), one.end());
+    }
+    return out;
+  }
+
   /** Check the server's ChangeCipherSpec and Finished; true when both are right. */
   bool finish(const Bytes & wire) {
     std::vector<Record12> recs = split_records(wire);

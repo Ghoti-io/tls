@@ -2,10 +2,21 @@
  * @file
  *
  * The fuzz seeds, replayed in-process through the fuzzers' own code, with
- * the states they reach counted against the whole state table: a state the
- * corpus never reaches is a state the fuzzers can only reach by luck. Every
- * seed byte is also flipped once, and the stream is cut at every length, which
- * is what a mutation-based fuzzer does first.
+ * the states they reach counted against the whole state table, TLS 1.2's
+ * states in both roles included: a state the corpus never reaches is a state
+ * the fuzzers can only reach by luck. Every seed byte is also flipped once,
+ * and the stream is cut at every length, which is what a mutation-based
+ * fuzzer does first.
+ *
+ * A state is left both when its parser accepts and when it refuses, so the
+ * states cannot say that a parser's output was used. For the TLS 1.2
+ * parsers that matter most to a server (the ClientHello's 1.2 offer, its
+ * session_ticket and session_id, and ClientKeyExchange) the harnesses read
+ * that off the connection when a run ends (gtlsfuzz::Fact12): a 1.2
+ * ServerHello means the offer was read, a resumption that the ticket was
+ * opened, an echoed id that the session_id was, a ChangeCipherSpec awaited
+ * after a full handshake that ClientKeyExchange was; a failure while waiting
+ * for ClientKeyExchange is its parser refusing. The corpus must reach each.
  *
  * Copyright 2026 by Corey Pennycuff
  */
@@ -51,25 +62,66 @@ struct Harness {
 };
 
 const Harness kHarnesses[] = {
-    {"client", gtlsfuzz::client_one, 15},
+    {"client", gtlsfuzz::client_one, 50},
     {"msg", gtlsfuzz::msg_one, 24},
-    {"server", gtlsfuzz::server_one, 81},
-    {"stream", gtlsfuzz::client_stream_one, 20},
+    {"server", gtlsfuzz::server_one, 120},
+    {"stream", gtlsfuzz::client_stream_one, 40},
     {"record", gtlsfuzz::record_one, 7},
-    {"pump", gtlsfuzz::pump_one, 12},
-    {"resume", gtlsfuzz::resume_one, 53},
+    {"pump", gtlsfuzz::pump_one, 25},
+    {"resume", gtlsfuzz::resume_one, 65},
     {"session", gtlsfuzz::session_one, 34},
 };
 
-/* The TLS 1.2 states, the client's and the server's. No harness has 1.2
- * seeds yet, so until it does they are outside the denominator here, and
- * named, rather than left to read as reached. */
-const unsigned kTls12States = (1u << GTLS_STATE_WAIT_CERT12) | (1u << GTLS_STATE_WAIT_SKE) |
+/* The TLS 1.2 states, the client's and the server's. */
+const unsigned kClient12States = (1u << GTLS_STATE_WAIT_CERT12) | (1u << GTLS_STATE_WAIT_SKE) |
     (1u << GTLS_STATE_WAIT_SHD) | (1u << GTLS_STATE_WAIT_CCS12) | (1u << GTLS_STATE_WAIT_FIN12) |
-    (1u << GTLS_STATE_WAIT_NST12) |
-    (1u << GTLS_STATE_S_WAIT_CKE) | (1u << GTLS_STATE_S_WAIT_CCS12) |
+    (1u << GTLS_STATE_WAIT_NST12);
+const unsigned kServer12States = (1u << GTLS_STATE_S_WAIT_CKE) | (1u << GTLS_STATE_S_WAIT_CCS12) |
     (1u << GTLS_STATE_S_WAIT_FIN12);
+const unsigned kAllStates = (1u << GTLS_STATE_COUNT) - 1u;
 static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");
+
+const char * const kStateNames[] = {"NEW", "WAIT_SH", "WAIT_SH2", "WAIT_EE", "WAIT_CERT", "WAIT_CV",
+    "WAIT_FIN", "CONNECTED", "FAILED", "S_WAIT_CH", "S_WAIT_CH2", "S_WAIT_FIN", "S_WAIT_EOED",
+    "WAIT_CERT12", "WAIT_SKE", "WAIT_SHD", "WAIT_CCS12", "WAIT_FIN12", "WAIT_NST12", "S_WAIT_CKE",
+    "S_WAIT_CCS12", "S_WAIT_FIN12"};
+static_assert(sizeof kStateNames / sizeof kStateNames[0] == GTLS_STATE_COUNT, "a name for every state");
+
+/** The states in @p want that @p got lacks, by name. */
+std::string missing_states(unsigned got, unsigned want) {
+  std::string out;
+  for (unsigned i = 0; i < GTLS_STATE_COUNT; i++) {
+    if ((want & (1u << i)) != 0 && (got & (1u << i)) == 0) {
+      out += std::string(out.empty() ? "" : ", ") + kStateNames[i];
+    }
+  }
+  return out.empty() ? "none" : out;
+}
+
+/** A TLS 1.2 seed that is a conversation's bytes behind another options byte (tools/make-fuzz-seeds.py). */
+bool is_variant12(const std::string & path) {
+  for (const char * v : {"-bytewise", "-act", "-act-eof", "-small-limits", "-truncated", "-server-enables-13",
+           "-tight-limits", "-in-fives"}) {
+    const std::string suffix = v;
+    if (path.size() > suffix.size() && path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Every seed of @p kind through its harness. */
+void run_kind(const char * kind) {
+  for (const Harness & h : kHarnesses) {
+    if (std::string(h.kind) != kind) {
+      continue;
+    }
+    for (const std::string & p : seeds(h.kind)) {
+      gtlsfuzz::Bytes b = read(p);
+      h.run(b.data(), b.size());
+    }
+  }
+}
 
 }  // namespace
 
@@ -88,38 +140,51 @@ TEST(FuzzSeeds, EverySeedRunsCleanThroughItsHarness) {
   }
 }
 
-/* The denominator is the state table, which now has the server's states in
- * it: the client's harnesses reach the client's, the server's the server's. */
+/* The denominator is the state table, both roles and both versions: the
+ * client's harnesses reach the client's states, the server's the server's. */
 TEST(FuzzSeeds, TheCorpusReachesEveryStateInTheTable) {
   gtlsfuzz::visited() = 0;
-  for (const Harness & h : kHarnesses) {
-    if (std::string(h.kind) == "msg" || std::string(h.kind) == "record") {
-      continue;
-    }
-    for (const std::string & p : seeds(h.kind)) {
-      gtlsfuzz::Bytes b = read(p);
-      h.run(b.data(), b.size());
-    }
+  for (const char * kind : {"client", "server", "stream", "pump", "resume", "session"}) {
+    run_kind(kind);
   }
-  const unsigned want = ((1u << GTLS_STATE_COUNT) - 1u) & ~kTls12States;
-  EXPECT_EQ(gtlsfuzz::visited(), want)
-      << "states reached: 0x" << std::hex << gtlsfuzz::visited() << ", the table has 0x" << want;
+  EXPECT_EQ(gtlsfuzz::visited(), kAllStates)
+      << "no seed reaches: " << missing_states(gtlsfuzz::visited(), kAllStates);
+}
+
+/* What the TLS 1.2 parsers accepted and the handshake used (see the top of
+ * this file), each harness's own share named. */
+TEST(FuzzSeeds, TheCorpusReachesTheTls12Parsers) {
+  gtlsfuzz::facts12() = 0;
+  run_kind("server");
+  const unsigned server = gtlsfuzz::FACT_S12_OFFER | gtlsfuzz::FACT_S12_TICKET | gtlsfuzz::FACT_S12_SESSION_ID |
+      gtlsfuzz::FACT_S12_CKE | gtlsfuzz::FACT_S12_CKE_REFUSED | gtlsfuzz::FACT_S12_SENTINEL;
+  EXPECT_EQ(gtlsfuzz::facts12(), server) << "the server's: 0x" << std::hex << gtlsfuzz::facts12();
+  gtlsfuzz::facts12() = 0;
+  run_kind("client");
+  const unsigned client = gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_RESUMED | gtlsfuzz::FACT_C12_TICKET;
+  EXPECT_EQ(gtlsfuzz::facts12(), client) << "the client's: 0x" << std::hex << gtlsfuzz::facts12();
+  gtlsfuzz::facts12() = 0;
+  run_kind("stream");
+  EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET)
+      << "the stream client's (which offers no session): 0x" << std::hex << gtlsfuzz::facts12();
 }
 
 TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
   const unsigned client_states = (1u << GTLS_STATE_NEW) | (1u << GTLS_STATE_WAIT_SH) |
       (1u << GTLS_STATE_WAIT_SH2) | (1u << GTLS_STATE_WAIT_EE) | (1u << GTLS_STATE_WAIT_CERT) |
       (1u << GTLS_STATE_WAIT_CV) | (1u << GTLS_STATE_WAIT_FIN) | (1u << GTLS_STATE_CONNECTED) |
-      (1u << GTLS_STATE_FAILED);
+      (1u << GTLS_STATE_FAILED) | kClient12States;
   const unsigned server_states = (1u << GTLS_STATE_NEW) | (1u << GTLS_STATE_S_WAIT_CH) |
       (1u << GTLS_STATE_S_WAIT_CH2) | (1u << GTLS_STATE_S_WAIT_FIN) | (1u << GTLS_STATE_S_WAIT_EOED) |
-      (1u << GTLS_STATE_CONNECTED) | (1u << GTLS_STATE_FAILED);
+      (1u << GTLS_STATE_CONNECTED) | (1u << GTLS_STATE_FAILED) | kServer12States;
   /* The RFC's flight is one protected record, so a client fed records goes
    * from waiting for EncryptedExtensions to connected in one call: the
-   * message-level harness is the one that stops between the messages. */
+   * message-level harness is the one that stops between the messages. The
+   * TLS 1.2 flights are plaintext records a byte-at-a-time seed stops
+   * inside, so every 1.2 state is the stream harness's too. */
   const unsigned stream_states = (1u << GTLS_STATE_NEW) | (1u << GTLS_STATE_WAIT_SH) |
       (1u << GTLS_STATE_WAIT_SH2) | (1u << GTLS_STATE_WAIT_EE) | (1u << GTLS_STATE_CONNECTED) |
-      (1u << GTLS_STATE_FAILED);
+      (1u << GTLS_STATE_FAILED) | kClient12States;
   struct Want {
     const char * kind;
     unsigned states;
@@ -136,19 +201,25 @@ TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
         h.run(b.data(), b.size());
       }
     }
-    EXPECT_EQ(gtlsfuzz::visited(), w.states) << w.kind;
+    EXPECT_EQ(gtlsfuzz::visited(), w.states) << w.kind << ": missing " << missing_states(gtlsfuzz::visited(), w.states)
+        << "; extra " << missing_states(w.states, gtlsfuzz::visited());
   }
   gtlsfuzz::visited() = 0;
   for (const std::string & p : seeds("pump")) {
     gtlsfuzz::Bytes b = read(p);
     gtlsfuzz::pump_one(b.data(), b.size());
   }
-  EXPECT_EQ(gtlsfuzz::visited() | (1u << GTLS_STATE_WAIT_CERT) | (1u << GTLS_STATE_WAIT_CV) |
-                (1u << GTLS_STATE_WAIT_FIN) | (1u << GTLS_STATE_S_WAIT_EOED),
-      ((1u << GTLS_STATE_COUNT) - 1u) & ~kTls12States)
-      << "two real endpoints with a few flipped bytes visit every state of both roles but the three "
-         "a record-fed client passes through inside one call, and the one a server waits in for early "
-         "data, which only a resumption reaches (the resume harness does)";
+  const unsigned pump_not = (1u << GTLS_STATE_WAIT_CERT) | (1u << GTLS_STATE_WAIT_CV) |
+      (1u << GTLS_STATE_WAIT_FIN) | (1u << GTLS_STATE_S_WAIT_EOED) | (1u << GTLS_STATE_WAIT_CERT12) |
+      (1u << GTLS_STATE_WAIT_SKE) | (1u << GTLS_STATE_WAIT_SHD);
+  EXPECT_EQ(gtlsfuzz::visited(), kAllStates & ~pump_not)
+      << "two real endpoints with a few flipped bytes visit every state of both roles and both versions "
+         "but the three a record-fed TLS 1.3 client passes through inside one call, the three a TLS 1.2 "
+         "client passes through inside the one record this library's server sends its first flight in, "
+         "and the one a server waits in for early data, which only a resumption reaches (the resume "
+         "harness does); missing "
+      << missing_states(gtlsfuzz::visited(), kAllStates & ~pump_not) << ", extra "
+      << missing_states(kAllStates & ~pump_not, gtlsfuzz::visited());
   gtlsfuzz::visited() = 0;
   for (const std::string & p : seeds("resume")) {
     gtlsfuzz::Bytes b = read(p);
@@ -166,8 +237,16 @@ TEST(FuzzSeeds, ByteFlipsAndTruncationsAtAStrideOfEveryStreamSeed) {
       continue;
     }
     for (const std::string & p : seeds(h.kind)) {
+      /* The TLS 1.2 conversations are longer, and each carries a signature to
+       * verify or make: a wider stride, and none of the variants, which carry
+       * their conversation's bytes behind another options byte. */
+      const bool tls12 = p.find("/seed-tls12-") != std::string::npos;
+      if (tls12 && is_variant12(p)) {
+        continue;
+      }
       gtlsfuzz::Bytes b = read(p);
-      for (size_t i = 0; i < b.size(); i += kind == "client" ? 9 : 23) {
+      const size_t stride = kind == "client" ? (tls12 ? 29 : 9) : (tls12 ? 59 : 23);
+      for (size_t i = 0; i < b.size(); i += stride) {
         gtlsfuzz::Bytes m = b;
         m[i] ^= 0x01u << (i % 8);
         h.run(m.data(), m.size());

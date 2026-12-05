@@ -1,0 +1,7 @@
+# A hello without extended_master_secret: handshake_failure (RFC 7627).
+# Written by testFuzzseeds12 (GTLS_FUZZ12_RECORD=1); tools/make-fuzz-seeds.py makes the seeds.
+role server
+options 04
+deterministic 1
+end connected=0 resumed=0 alert=40
+r 160301005a0100005603034242424242424242424242424242424242424242424242424242424242424242000002c02b0100002b000a00080006001d00170018000d0010000e0807040305030603040105010601ff01000100000b00020100

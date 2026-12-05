@@ -23,6 +23,17 @@ down each of its refusals, and a few seven-byte plaintext records (a
 change_cipher_spec, an alert) that need no key.
 `--check` fails if a committed seed differs from what this writes.
 
+The TLS 1.2 seeds come from tests/data/fuzz12: conversations held between
+each harness's own endpoint and a peer (the scripted peers in tests/sim.h, or
+this library's other role), recorded by testFuzzseeds12, which also checks
+that they are still what those endpoints say. A seed is the options byte the
+recording names (with a feed size, an action or the end of the stream added
+for a few), then what the peer said: as it was for the record harnesses, and
+for fuzz_client as segments, a message to a segment, framed as that harness's
+TLS 1.2 mode says. The pump and the resuming pump get TLS 1.2 option bytes.
+
+A seed this does not write is stale: --check reports it, and a run removes it.
+
 The ticket seeds are the one place content is written here that no vector
 holds: a ticket is sealed with a key the fuzz harness holds (session_one's, and
 server_one's), because no mutation of a byte can make an authentic one, and a
@@ -38,6 +49,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "tests" / "data" / "rfc8448"
+FUZZ12 = ROOT / "tests" / "data" / "fuzz12"
 CORPUS = ROOT / "tests" / "fuzz" / "corpus"
 
 
@@ -207,6 +219,47 @@ def split_messages(flight):
     return out
 
 
+def load12():
+    """The recorded TLS 1.2 conversations: their fields, and the records the peer sent."""
+    out = []
+    for path in sorted(FUZZ12.glob("*.rec")):
+        rec = {"name": path.stem, "records": []}
+        for line in path.read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            key, value = line.split(" ", 1)
+            if key == "r":
+                rec["records"].append(bytes.fromhex(value))
+            else:
+                rec[key] = value
+        out.append(rec)
+    return out
+
+
+def segments12(records):
+    """fuzz_client's TLS 1.2 framing: epoch 0 a handshake message (one per
+    segment), 1 a change_cipher_spec's body, 2 an alert's body, 3 a record as
+    it is, which is every record after the first change_cipher_spec and any
+    whose version is not 1.2's."""
+    out = b""
+    keyed = False
+    for r in records:
+        body = r[5:]
+        if keyed or r[1:3] != b"\x03\x03":
+            out += segment(3, r)
+        elif r[0] == 22:
+            for m in split_messages(body):
+                out += segment(0, m)
+        elif r[0] == 20:
+            out += segment(1, body)
+            keyed = True
+        elif r[0] == 21:
+            out += segment(2, body)
+        else:
+            out += segment(3, r)
+    return out
+
+
 def main():
     check = "--check" in sys.argv
     simple = load("simple-1rtt")
@@ -304,7 +357,6 @@ def main():
     srv["whole-act-eof"] = bytes([0xa0]) + c_ch + c_fin + c_app
     srv["whole-small-limits"] = bytes([0x40]) + c_ch + c_fin + c_app
     srv["whole-bytewise"] = bytes([0x02]) + c_ch + c_fin + c_app + c_alert
-    srv["whole-in-threes"] = bytes([0x06]) + c_ch + c_fin + c_app + c_alert
     srv["truncated-hello"] = bytes([0x80]) + c_ch[:len(c_ch) // 2]
     srv["eof-before-anything"] = bytes([0x80])
     srv["retry-from-simple-hello"] = bytes([0x10]) + c_ch
@@ -802,6 +854,79 @@ def main():
     se["serialise"] = bytes([0x73]) + bytes(range(1, 150))
     se["serialise-sha384"] = bytes([0x77]) + bytes(range(1, 30))
 
+    # TLS 1.2: the recorded conversations. server_one reads bit 2 as a TLS 1.2
+    # server (bit 1 a byte at a time, bit 5 act, bit 6 small limits, bit 7 the
+    # end of the stream); client_one bit 5 as a TLS 1.2 client (bit 0 offering
+    # 1.3 too, bits 1-3 the feed size, bit 4 small limits, bit 6 a session,
+    # bit 7 by id); client_stream_one bit 4 (bit 0 offering 1.3 too, bits 1-3
+    # the feed size, bit 5 act, bit 6 small limits, bit 7 the end).
+    main12 = {"full-ecdsa-aes128-ed25519", "ticket", "resume-ticket", "loopback"}
+    for rec in load12():
+        stem = rec["name"].split("-", 1)[1]
+        whole = b"".join(rec["records"])
+        if rec["role"] == "server":
+            opt = int(rec["options"], 16)
+            sv = seeds["server"]
+            sv["tls12-" + stem] = bytes([opt]) + whole
+            if stem in main12 or stem.startswith("cke-"):
+                # a byte at a time: the server stops between the client's records
+                sv["tls12-" + stem + "-bytewise"] = bytes([opt | 0x02]) + whole
+            if stem in main12:
+                sv["tls12-" + stem + "-act"] = bytes([opt | 0x20]) + whole
+                sv["tls12-" + stem + "-small-limits"] = bytes([opt | 0x40]) + whole
+                sv["tls12-" + stem + "-truncated"] = bytes([opt | 0x80]) + whole[:len(whole) // 2]
+                sv["tls12-" + stem + "-server-enables-13"] = bytes([opt | 0x01]) + whole
+        else:
+            dual = int(rec["dual"])
+            session = int(rec["session"])
+            copt = 0x20 | dual | ((0x40 | (0x80 if session == 2 else 0)) if session else 0)
+            cl = seeds["client"]
+            cl["tls12-" + stem] = bytes([copt]) + segments12(rec["records"])
+            if stem in main12:
+                cl["tls12-" + stem + "-bytewise"] = bytes([copt | 0x02]) + segments12(rec["records"])
+                cl["tls12-" + stem + "-tight-limits"] = bytes([copt | 0x10]) + segments12(rec["records"])
+            if session == 0:
+                sopt = 0x10 | dual
+                st = seeds["stream"]
+                st["tls12-" + stem] = bytes([sopt]) + whole
+                if stem == "separate-records":
+                    # a record per message, a byte at a time: the client stops between them
+                    st["tls12-" + stem + "-bytewise"] = bytes([sopt | 0x02]) + whole
+                if stem in main12:
+                    st["tls12-" + stem + "-bytewise"] = bytes([sopt | 0x02]) + whole
+                    st["tls12-" + stem + "-in-fives"] = bytes([sopt | 0x08]) + whole
+                    st["tls12-" + stem + "-act"] = bytes([sopt | 0x20]) + whole
+                    st["tls12-" + stem + "-act-eof"] = bytes([sopt | 0xa0]) + whole
+                    st["tls12-" + stem + "-small-limits"] = bytes([sopt | 0x40]) + whole
+                    st["tls12-" + stem + "-truncated"] = bytes([sopt | 0x80]) + whole[:len(whole) // 2]
+
+    # The two-endpoint harnesses under TLS 1.2: a last byte with bit 6 set, in
+    # an input whose size is 2 more than a multiple of 3 (a stray byte, then
+    # that byte); its bits 0-1 the key kind (Ed25519, P-256, P-384, RSA), bit 7
+    # a server that enables 1.3 as well. The suite bits of the options byte
+    # pick AES-128-GCM, AES-256-GCM or ChaCha20-Poly1305 of that key's suites.
+    def tls12(opt, mode, *flips):
+        return bytes([opt]) + b"".join(flips) + bytes([0, mode])
+
+    for kind, rs_or_pm in (("pump", seeds["pump"]), ("resume", seeds["resume"])):
+        rs_or_pm["tls12-clean"] = tls12(0x0f, 0x40)
+        rs_or_pm["tls12-p256-aes128"] = tls12(0x0c, 0x41)
+        rs_or_pm["tls12-p384-aes256-p384"] = tls12(0x09, 0x42)
+        rs_or_pm["tls12-rsa-chacha-p256"] = tls12(0x06, 0x43)
+        rs_or_pm["tls12-rsa-aes128"] = tls12(0x0c, 0x43)
+        rs_or_pm["tls12-rsa-aes256"] = tls12(0x0d, 0x43)
+        rs_or_pm["tls12-ed25519-chacha"] = tls12(0x0e, 0x40)
+        rs_or_pm["tls12-p256-only-server"] = tls12(0x1f, 0x40)
+        rs_or_pm["tls12-bytewise"] = tls12(0x2f, 0x40)
+        rs_or_pm["tls12-threes"] = tls12(0x4f, 0x41)
+        rs_or_pm["tls12-server-enables-13"] = tls12(0x0f, 0xc0)
+        rs_or_pm["tls12-flip-client-hello"] = tls12(0x0f, 0x40, flip(0, 20, 1))
+        rs_or_pm["tls12-flip-server-hello"] = tls12(0x0f, 0x40, flip(1, 20, 0x80))
+        rs_or_pm["tls12-flip-server-flight"] = tls12(0x0f, 0x40, flip(1, 300, 1))
+        rs_or_pm["tls12-flip-client-second-flight"] = tls12(0x0f, 0x40, flip(0, 260, 1))
+        rs_or_pm["tls12-flip-late"] = tls12(0x0f, 0x40, flip(1, 700, 1))
+        rs_or_pm["tls12-flip-two"] = tls12(0x0f, 0x43, flip(0, 30, 1), flip(1, 500, 2))
+
     bad = 0
     for kind, files in seeds.items():
         directory = CORPUS / kind
@@ -815,6 +940,15 @@ def main():
                     bad = 1
             else:
                 path.write_bytes(data)
+        wanted = {"seed-" + name for name in files}
+        for path in sorted(directory.glob("seed-*")):
+            if path.name not in wanted:
+                if check:
+                    print("make-fuzz-seeds: %s is stale (nothing here writes it)" % path.relative_to(ROOT),
+                          file=sys.stderr)
+                    bad = 1
+                else:
+                    path.unlink()
     return bad
 
 
