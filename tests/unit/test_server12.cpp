@@ -1246,6 +1246,37 @@ TEST(Server12After, AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap) {
   EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
+TEST(Server12After, DataAndAlertsMayComeBetweenThePiecesOfARenegotiatingHello) {
+  /* RFC 5246 section 6.2.1: "Data of different TLS record layer content
+   * types MAY be interleaved." TLS 1.3 forbids it (RFC 8446 section 5.1);
+   * TLS 1.2 does not, so application data and an ignored warning between
+   * the two halves of a renegotiating ClientHello are taken, and the hello
+   * is refused, with the warning, once it is whole. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  Bytes ch = Hello12().build12();
+  size_t half = ch.size() / 2;
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, Bytes(ch.begin(), ch.begin() + half))), GTLS_OK);
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_APPLICATION_DATA, Bytes{'h', 'i'})), GTLS_OK);
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_ALERT, Bytes{1, 90})), GTLS_OK);
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, Bytes(ch.begin() + half, ch.end()))), GTLS_OK);
+  EXPECT_TRUE(gtls_conn_is_connected(p.s.conn));
+  Bytes out = stream_out(p.s.conn);
+  EXPECT_EQ(gtls_conn_stream_consume(p.s.conn, out.size()), GTLS_OK);
+  std::vector<Record12> recs = split_records(out);
+  ASSERT_EQ(recs.size(), 1u);
+  EXPECT_EQ(recs[0].type, GTLS_CT_ALERT);
+  unsigned char buf[8];
+  size_t n = 0;
+  ASSERT_EQ(gtls_conn_read(p.s.conn, buf, sizeof buf, &n), GTLS_OK);
+  EXPECT_EQ(Bytes(buf, buf + n), (Bytes{'h', 'i'}));
+}
+
 TEST(Server12After, ARenegotiationInTheFeedThatFinishesWaitsForTheServersFlight) {
   /* The client's Finished and a renegotiating ClientHello in one feed: the
    * server's ChangeCipherSpec and Finished go out first, and the warning

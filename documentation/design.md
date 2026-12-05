@@ -521,10 +521,15 @@ header as additional data, and the outer type says application data
   `record_overflow` once the record has authenticated, before its bytes
   are looked at (one too long is `record_overflow` even when it is all
   zeros and so has no content type). A handshake message
-  may be split across records, but nothing else may come between its pieces
-  (no dummy change_cipher_spec, no alert, no application data: `unexpected_message`)
-  and it may not span a key change; a KeyUpdate must be the last message of
-  its record (RFC 8446 section 5.1).
+  may be split across records, but under TLS 1.3 nothing else may come
+  between its pieces (no dummy change_cipher_spec, no alert, no application
+  data: `unexpected_message`) and it may not span a key change; a KeyUpdate
+  must be the last message of its record (RFC 8446 section 5.1). TLS 1.2
+  lets record types interleave (RFC 5246 section 6.2.1), so there an alert,
+  and once connected application data, may come between the pieces of a
+  handshake message (a renegotiating ClientHello, or a HelloRequest), which
+  is answered once it is whole; a ChangeCipherSpec may not, since it is read
+  only where it is due.
 - **Padding** is never sent. It is accepted up to `max_record_padding` and a
   record that is nothing but padding has no content type: `unexpected_message`.
 - **Keys follow the handshake.** The read keys are for the epoch the handshake

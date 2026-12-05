@@ -521,6 +521,25 @@ TEST(Records12, AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap) 
   EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
+TEST(Records12, DataAndAlertsMayComeBetweenThePiecesOfAHelloRequest) {
+  /* RFC 5246 section 6.2.1: "Data of different TLS record layer content
+   * types MAY be interleaved." TLS 1.3 forbids it (RFC 8446 section 5.1);
+   * TLS 1.2 does not, so application data and an ignored warning between
+   * the two halves of a HelloRequest are taken, and the HelloRequest is
+   * answered once it is whole. */
+  Run12 t("ed");
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, Bytes{GTLS_HS_HELLO_REQUEST, 0})), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_APPLICATION_DATA, Bytes{'h', 'i'})), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{1, 90})), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, Bytes{0, 0})), GTLS_OK);
+  std::vector<Record12> recs;
+  ASSERT_TRUE(t.server->open(t.c.take(), &recs));
+  ASSERT_EQ(recs.size(), 1u);
+  EXPECT_EQ(recs[0].body, (Bytes{1, GTLS_ALERT_NO_RENEGOTIATION}));
+  EXPECT_EQ(t.c.got, (Bytes{'h', 'i'}));
+}
+
 TEST(Records12, AHelloRequestWithABodyIsADecodeError) {
   Run12 t("ed");
   ASSERT_EQ(t.go(), GTLS_OK);

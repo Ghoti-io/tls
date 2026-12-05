@@ -606,7 +606,11 @@ static GTLS_Result on_early_data(GTLS_Conn * c, const unsigned char * pt, size_t
 static GTLS_Result on_app_data(GTLS_Conn * c, const unsigned char * pt, size_t pt_len) {
   GTLS_Result result;
 
-  if (c->state != GTLS_STATE_CONNECTED || c->in.len != 0) {
+  /* Under TLS 1.3 nothing may come between the pieces of a handshake
+   * message (RFC 8446 section 5.1); TLS 1.2 lets record types interleave
+   * (RFC 5246 section 6.2.1). */
+  if (c->state != GTLS_STATE_CONNECTED ||
+      (c->in.len != 0 && c->version != 0x0303u)) {
     return gtls_conn_unexpected(c);
   }
   if (pt_len == 0) {
@@ -677,10 +681,9 @@ static GTLS_Result process_record12(GTLS_Conn * c, int64_t now) {
       }
       return gtls_conn_feed_stream(c, gtls_conn_expected_epoch(c->state), pt, pt_len, now);
     case GTLS_CT_ALERT:
-      if (c->in.len != 0) {
-        return gtls_conn_unexpected(c);
-      }
-      /* Before the ChangeCipherSpec nothing is authenticated, alerts included. */
+      /* An alert may come between the pieces of a handshake message (RFC
+       * 5246 section 6.2.1: record types may interleave). Before the
+       * ChangeCipherSpec nothing is authenticated, alerts included. */
       return on_alert(c, pt, pt_len, keyed);
     case GTLS_CT_APPLICATION_DATA:
       return on_app_data(c, pt, pt_len);

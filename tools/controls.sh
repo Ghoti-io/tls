@@ -102,7 +102,7 @@ plain-alert-length	src/client/stream.c	c->state != GTLS_STATE_CONNECTED \&\& len
 plain-alert-clean-close	src/client/stream.c	if (!authenticated) {	if (!authenticated \&\& 0) {	testEdges
 fragment-interleave	src/client/stream.c	if (c->in.len != 0 \&\& (type == GTLS_CT_CHANGE_CIPHER_SPEC \|\| type == GTLS_CT_ALERT)) {	if (0) {	testEdges
 fragment-alert-inner	src/client/stream.c	      if (c->in.len != 0) {\n        result = gtls_conn_unexpected(c);	      if (0) {\n        result = gtls_conn_unexpected(c);	testEdges
-fragment-app-data	src/client/stream.c	if (c->state != GTLS_STATE_CONNECTED \|\| c->in.len != 0) {	if (c->state != GTLS_STATE_CONNECTED) {	testEdges
+fragment-app-data	src/client/stream.c	(c->in.len != 0 \&\& c->version != 0x0303u)) {	(c->in.len != 0 \&\& 0)) {	testEdges
 key-update-last	src/client/client.c	        (was_key_update \&\& c->mode == GTLS_MODE_STREAM))) {	(was_key_update \&\& 0))) {	testEdges
 key-update-after-close	src/client/stream.c	c->ku_queued == 0 \&\& !c->local_closed) {	c->ku_queued == 0) {	testEdges
 key-update-run-reset	src/client/stream.c	c->ku_run = 0; /* data between updates: they are not a flood */	(void)0;	testEdges
@@ -349,6 +349,10 @@ early-resend-wipe	src/client/stream.c	    (void)gsec_wipe(c->early_sent.data + k
 alert-empty	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testStream	Stream.AnEmpty*
 alert-empty-tls12-server	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testServer12	Server12After.AnEmptyAlertIsUnexpectedAndOneOfTheWrongSizeMalformed
 alert-empty-tls12-client	src/client/stream.c	  if (n == 0) {\n    /* An empty alert record is unexpected_message	  if (0) {\n    /* An empty alert record is unexpected_message	testClient12	Records12.AlertsUnderKeysFollowTheLevelRules
+interleave12-data-server	src/client/stream.c	(c->in.len != 0 \&\& c->version != 0x0303u)) {	c->in.len != 0) {	testServer12	Server12After.DataAndAlerts*
+interleave12-data-client	src/client/stream.c	(c->in.len != 0 \&\& c->version != 0x0303u)) {	c->in.len != 0) {	testClient12	Records12.DataAndAlerts*
+interleave12-alert-server	src/client/stream.c	      return on_alert(c, pt, pt_len, keyed);	      if (c->in.len != 0) {\n        return gtls_conn_unexpected(c);\n      }\n      return on_alert(c, pt, pt_len, keyed);	testServer12	Server12After.DataAndAlerts*
+interleave12-alert-client	src/client/stream.c	      return on_alert(c, pt, pt_len, keyed);	      if (c->in.len != 0) {\n        return gtls_conn_unexpected(c);\n      }\n      return on_alert(c, pt, pt_len, keyed);	testClient12	Records12.DataAndAlerts*
 early-write-zero	src/client/stream.c	  if (len == 0) {\n    return GTLS_OK;\n  }\n  /* The ClientHello goes first, and the dummy record after it. */	  /* The ClientHello goes first, and the dummy record after it. */	testEarly	Early.*
 early-eoed-in-handshake	src/server/server.c	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED) {	    case GTLS_STATE_S_WAIT_FIN:\n      if (type != GTLS_HS_FINISHED \&\& type != GTLS_HS_END_OF_EARLY_DATA) {	testEarly	EarlyEnd.*
 early-feed-ends-epoch	src/client/client.c	if (len > 0 \&\& (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) \|\|	if (len > 0 \&\& (0 \|\|	testEarly	EarlyEnd.EndOfEarlyDataAndFinishedInOneEarlyRecord*
