@@ -253,6 +253,44 @@ TEST(FuzzSeeds, AServerFeedByteGivesTheClientsFeedSizes) {
   }
 }
 
+/* A TLS 1.2 seed fed in other steps is the same conversation: it ends where
+ * the seed it was made from ends (connected, resumed, the alert sent). */
+TEST(FuzzSeeds, ATls12SeedFedInOtherStepsEndsWhereItsBaseEnds) {
+  size_t checked = 0;
+  for (const char * kind : {"client", "server", "stream"}) {
+    for (const Harness & h : kHarnesses) {
+      if (std::string(h.kind) != kind) {
+        continue;
+      }
+      for (const std::string & p : seeds(h.kind)) {
+        std::string base;
+        for (const char * v : {"-bytewise", "-in-fives"}) {
+          const std::string suffix = v;
+          if (p.find("/seed-tls12-") != std::string::npos && p.size() > suffix.size() &&
+              p.compare(p.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            base = p.substr(0, p.size() - suffix.size());
+          }
+        }
+        if (base.empty()) {
+          continue;
+        }
+        const gtlsfuzz::Bytes b = read(base);
+        ASSERT_FALSE(b.empty()) << base << ", the seed " << p << " was made from";
+        h.run(b.data(), b.size());
+        const gtlsfuzz::End12 want = gtlsfuzz::last_end12();
+        const gtlsfuzz::Bytes v = read(p);
+        h.run(v.data(), v.size());
+        const gtlsfuzz::End12 got = gtlsfuzz::last_end12();
+        EXPECT_EQ(got.connected, want.connected) << p;
+        EXPECT_EQ(got.resumed, want.resumed) << p;
+        EXPECT_EQ(got.alert, want.alert) << p;
+        checked++;
+      }
+    }
+  }
+  EXPECT_GE(checked, 22u) << "the variants of the main recordings, in three harnesses";
+}
+
 TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
   const unsigned client_states = (1u << GTLS_STATE_NEW) | (1u << GTLS_STATE_WAIT_SH) |
       (1u << GTLS_STATE_WAIT_SH2) | (1u << GTLS_STATE_WAIT_EE) | (1u << GTLS_STATE_WAIT_CERT) |
