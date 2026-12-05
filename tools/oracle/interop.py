@@ -947,15 +947,23 @@ def check_resumption(case, outcome, errors):
         if case.no_session and getattr(outcome, "saved_first", True):
             errors.append("s_client saved a session from a server that sent no ticket and an empty session id")
         if case.tls12:
-            # The session_ticket extension in s_client's trace: the ClientHello's, carrying the ticket,
-            # and the ServerHello's acknowledgement of a full handshake that issues a new one. A
-            # resumption renews nothing, so it has the ClientHello's alone; a client that asks for no
-            # tickets (-no_ticket) has none at all.
-            asked = "-no_ticket" not in case.theirs_extra
-            tickets = outcome.theirs.count("extension_type=session_ticket(35)")
-            wanted = 0 if not asked else (1 if want else 2)
-            if tickets != wanted:
-                errors.append("session_ticket was in %d messages of s_client's trace, wanted %d" % (tickets, wanted))
+            # The session_ticket extensions in s_client's trace, by length: the second ClientHello's
+            # must carry the ticket (not empty, which would only ask for one), and the ServerHello
+            # acknowledges the extension, empty, only in a full handshake that issues a new ticket (a
+            # resumption renews nothing). A client that asks for no tickets (-no_ticket) has none.
+            lens = [int(n) for n in re.findall(r"extension_type=session_ticket\(35\), length=(\d+)", outcome.theirs)]
+            if "-no_ticket" in case.theirs_extra:
+                if lens:
+                    errors.append("s_client's trace has session_ticket %d times, wanted none" % len(lens))
+                return
+            carrying = [n for n in lens if n > 0]
+            acks = [n for n in lens if n == 0]
+            if len(carrying) != 1:
+                errors.append("%d session_ticket extensions in s_client's trace carried a ticket, wanted the "
+                              "second ClientHello's alone" % len(carrying))
+            if len(acks) != (0 if want else 1):
+                errors.append("the ServerHello acknowledged session_ticket %d times, wanted %d"
+                              % (len(acks), 0 if want else 1))
             return
         psks = outcome.theirs.count("extension_type=psk(41)")
         if want and psks < 2:
