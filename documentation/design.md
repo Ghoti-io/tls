@@ -1940,6 +1940,14 @@ never branch on one, and which the review of the source (no branch or index on
 secret data, enforced for nothing but `memcmp` by `check-secret`) is all that
 covers here. The tag comparison is `security`'s, with its own gate there.
 
+The gate's own control (`tools/ct/leak.c`) shows that memcheck reports a
+branch on a byte marked undefined; it does not show that each check is
+watched. `make ct-plants` does: it makes each of the three checks (the 1.3
+`Finished`, the binder, the 1.2 `Finished`) compare with an early-exit loop
+ahead of the point where tracking stops, one at a time in a scratch copy, and
+requires `check-ct` to report the branch. Their anchors are checked in
+`make test`.
+
 ## Known TLS 1.2 attacks
 
 One row per published attack on TLS 1.2 or the versions before it: what it

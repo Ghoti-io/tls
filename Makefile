@@ -389,7 +389,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles
 .PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
-.PHONY: check-bogo bogo-plants
+.PHONY: check-bogo bogo-plants ct-plants
 .PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean
@@ -514,8 +514,9 @@ check-fuzz-ub: ## Fail unless the fuzz flags make undefined behaviour a failing 
 	fi
 	@printf 'check-fuzz-ub: planted undefined behaviour fails the run, and the control does not\n'
 
-check-controls-anchors: ## Fail if a planted defect in tools/controls.sh no longer applies exactly once
+check-controls-anchors: ## Fail if a planted defect in tools/controls.sh or tools/ct/plants.sh no longer applies exactly once
 	@sh tools/controls.sh --anchors
+	@sh tools/ct/plants.sh --anchors
 
 check-interop-anchors: ## Fail if a planted defect in the interop, tlsfuzzer or bogo harnesses no longer applies exactly once, or the bogo pins disagree
 	@python3 tools/oracle/interop.py --anchors
@@ -726,6 +727,9 @@ ifeq ($(OS_NAME), Linux)
 else
 	@printf 'check-ct: skipped (Linux only)\n'
 endif
+
+ct-plants: ## Plant a variable-time compare in each check check-ct watches, one at a time, and require check-ct to report it (needs PREFIX)
+	@PREFIX="$(PREFIX)" sh tools/ct/plants.sh
 
 ####################################################################
 # Symbols
