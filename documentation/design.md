@@ -1779,11 +1779,20 @@ glob that matches a pinned pass is an error.
 
 **The configuration.** `tests/bogo/config.json` gives the runner three
 things. `ErrorMap` maps each BoringSSL error the runner expects to the
-alert this library sends or receives in that case, because the shim prints
-the library's alert (`sent=decode_error`), not BoringSSL's error names; each
-mapping has a `map` line in `reasons.txt` citing the RFC section that names
-that alert. `HalfRTTTickets` is 0: this server sends its NewSessionTicket
-messages after the client's Finished, not with its first flight.
+library's result and the alert it sends or receives in that case
+(`result=GTLS_ERR_CORRUPT sent=decode_error`), because the shim prints
+those, not BoringSSL's error names; each entry lists exactly the pairs the
+library gives in the tests that expect that error, so a refusal for another
+reason that happens to send the same alert does not pass, and each has a
+`map` line in `reasons.txt` citing the RFC section that names that alert.
+Where several of the runner's errors share one pair the library does not
+tell them apart, since its results name classes of failure rather than
+BoringSSL's individual checks: `GTLS_ERR_PROTOCOL` with `illegal_parameter`
+stands for twenty-one of them, with `unexpected_message` for nine and with
+`missing_extension` for three, `GTLS_ERR_CORRUPT` with `decode_error` for
+five, and six more pairs for two or three each; `reasons.txt` lists them.
+`HalfRTTTickets` is 0: this server sends its NewSessionTicket messages
+after the client's Finished, not with its first flight.
 `DisabledTests` holds one test, `KeyUpdate-Requested`: the library answers
 each requested KeyUpdate whose answer is not already waiting, so how many
 answers go out depends on how the runner's five KeyUpdate records are split

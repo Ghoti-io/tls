@@ -4,181 +4,186 @@
   },
   "ErrorMap": {
     ":ALPN_MISMATCH_ON_EARLY_DATA:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":BAD_ALERT:": [
-      "sent=decode_error"
+      "result=GTLS_ERR_CORRUPT sent=decode_error"
     ],
     ":BAD_CHANGE_CIPHER_SPEC:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":BAD_DECRYPT:": [
-      "sent=bad_record_mac"
+      "result=GTLS_ERR_MISMATCH sent=bad_record_mac"
     ],
     ":BAD_ECC_CERT:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":BAD_ECPOINT:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":BAD_SIGNATURE:": [
-      "sent=decrypt_error"
+      "result=GTLS_ERR_SIGNATURE sent=decrypt_error"
     ],
     ":CIPHER_MISMATCH_ON_EARLY_DATA:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":CLIENTHELLO_PARSE_FAILED:": [
-      "sent=decode_error"
+      "result=GTLS_ERR_CORRUPT sent=decode_error"
     ],
     ":DATA_LENGTH_TOO_LONG:": [
-      "sent=record_overflow"
+      "result=GTLS_ERR_LIMIT sent=record_overflow"
     ],
     ":DECODE_ERROR:": [
-      "sent=decode_error"
+      "result=GTLS_ERR_CORRUPT sent=decode_error"
     ],
     ":DECRYPTION_FAILED_OR_BAD_RECORD_MAC:": [
-      "sent=bad_record_mac"
+      "result=GTLS_ERR_MISMATCH sent=bad_record_mac"
     ],
     ":DIGEST_CHECK_FAILED:": [
-      "sent=decrypt_error"
+      "result=GTLS_ERR_FINISHED sent=decrypt_error",
+      "result=GTLS_ERR_MISMATCH sent=decrypt_error"
     ],
     ":DUPLICATE_EXTENSION:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":DUPLICATE_KEY_SHARE:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":EMPTY_HELLO_RETRY_REQUEST:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":ENCRYPTED_LENGTH_TOO_LONG:": [
-      "sent=record_overflow"
+      "result=GTLS_ERR_LIMIT sent=record_overflow"
     ],
     ":ERROR_PARSING_EXTENSION:": [
-      "sent=decode_error",
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_CORRUPT sent=decode_error",
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":EXCESS_HANDSHAKE_DATA:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":HANDSHAKE_FAILURE_ON_CLIENT_HELLO:": [
-      "received=handshake_failure"
+      "result=GTLS_ERR_ALERT sent=none received=handshake_failure"
     ],
     ":HTTPS_PROXY_REQUEST:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":HTTP_REQUEST:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":INVALID_ALPN_PROTOCOL:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":INVALID_COMPRESSION_LIST:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":INVALID_OUTER_RECORD_TYPE:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":KEY_USAGE_BIT_INCORRECT:": [
-      "sent=bad_certificate"
+      "result=GTLS_ERR_CERT_PURPOSE sent=bad_certificate"
     ],
     ":MISSING_EXTENSION:": [
-      "sent=missing_extension"
+      "result=GTLS_ERR_PROTOCOL sent=missing_extension"
     ],
     ":MISSING_KEY_SHARE:": [
-      "sent=missing_extension"
+      "result=GTLS_ERR_PROTOCOL sent=missing_extension"
     ],
     ":NO_COMMON_SIGNATURE_ALGORITHMS:": [
-      "sent=handshake_failure"
+      "result=GTLS_ERR_NO_COMMON sent=handshake_failure"
     ],
     ":NO_SHARED_CIPHER:": [
-      "sent=handshake_failure"
+      "result=GTLS_ERR_NO_COMMON sent=handshake_failure",
+      "result=GTLS_ERR_UNSUPPORTED sent=handshake_failure"
     ],
     ":NO_SHARED_GROUP:": [
-      "sent=handshake_failure",
-      "sent=missing_extension"
+      "result=GTLS_ERR_PROTOCOL sent=missing_extension"
     ],
     ":OLD_SESSION_PRF_HASH_MISMATCH:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":OLD_SESSION_VERSION_NOT_RETURNED:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":PARSE_TLSEXT:": [
-      "sent=decode_error"
+      "result=GTLS_ERR_CORRUPT sent=decode_error"
     ],
     ":PEER_DID_NOT_RETURN_A_CERTIFICATE:": [
-      "sent=decode_error"
+      "result=GTLS_ERR_CERT_INVALID sent=decode_error"
     ],
     ":PRE_SHARED_KEY_MUST_BE_LAST:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":PSK_IDENTITY_BINDER_COUNT_MISMATCH:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":PSK_IDENTITY_NOT_FOUND:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":RESUMED_EMS_SESSION_WITHOUT_EMS_EXTENSION:": [
-      "sent=handshake_failure"
+      "result=GTLS_ERR_UNSUPPORTED sent=handshake_failure"
     ],
     ":RESUMED_NON_EMS_SESSION_WITH_EMS_EXTENSION:": [
-      "sent=handshake_failure"
+      "result=GTLS_ERR_UNSUPPORTED sent=handshake_failure"
+    ],
+    ":SECOND_SERVERHELLO_VERSION_MISMATCH:": [
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":SERVER_ECHOED_INVALID_SESSION_ID:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":SSLV3_ALERT_DECOMPRESSION_FAILURE:": [
-      "received=decompression_failure"
+      "result=GTLS_ERR_ALERT sent=none received=decompression_failure"
     ],
     ":SSLV3_ALERT_HANDSHAKE_FAILURE:": [
-      "received=handshake_failure"
+      "result=GTLS_ERR_ALERT sent=none received=handshake_failure"
     ],
     ":TLS13_DOWNGRADE:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_DOWNGRADE sent=illegal_parameter"
     ],
     ":TLSV1_ALERT_RECORD_OVERFLOW:": [
-      "received=record_overflow"
+      "result=GTLS_ERR_ALERT sent=none received=record_overflow"
     ],
     ":TOO_MANY_EMPTY_FRAGMENTS:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_LIMIT sent=unexpected_message",
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":TOO_MANY_WARNING_ALERTS:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_LIMIT sent=unexpected_message"
     ],
     ":UNEXPECTED_EXTENSION:": [
-      "sent=unsupported_extension"
+      "result=GTLS_ERR_PROTOCOL sent=unsupported_extension"
     ],
     ":UNEXPECTED_MESSAGE:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":UNEXPECTED_RECORD:": [
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":UNSUPPORTED_ALGORITHM:": [
-      "sent=bad_certificate"
+      "result=GTLS_ERR_CERT_INVALID sent=bad_certificate"
     ],
     ":UNSUPPORTED_COMPRESSION_ALGORITHM:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":UNSUPPORTED_PROTOCOL:": [
-      "sent=protocol_version"
+      "result=GTLS_ERR_UNSUPPORTED sent=protocol_version"
     ],
     ":WRONG_CERTIFICATE_TYPE:": [
-      "sent=unsupported_certificate"
+      "result=GTLS_ERR_CERT_INVALID sent=unsupported_certificate"
     ],
     ":WRONG_CIPHER_RETURNED:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":WRONG_CURVE:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":WRONG_SIGNATURE_TYPE:": [
-      "sent=illegal_parameter"
+      "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
     ],
     ":WRONG_VERSION_NUMBER:": [
-      "sent=protocol_version",
-      "sent=unexpected_message"
+      "result=GTLS_ERR_PROTOCOL sent=protocol_version",
+      "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ]
   },
   "HalfRTTTickets": 0

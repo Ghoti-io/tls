@@ -5,6 +5,20 @@
 #   unimplemented<TAB>shim flag<TAB>the reason the shim gives when it refuses that flag (exit 89)
 #
 # Every reason the shim gives must appear here exactly as it gives it.
+#
+# Each ErrorMap entry names the library's result and the alert together
+# (`result=GTLS_ERR_PROTOCOL sent=illegal_parameter`), exactly the pairs the
+# shim prints in the tests that expect that error, so a refusal for another
+# reason with the same alert does not pass. Where several of the runner's
+# errors share one pair, the library does not tell them apart: its results
+# name classes of failure, not BoringSSL's individual checks. Those shared
+# pairs are: result=GTLS_ERR_PROTOCOL with illegal_parameter (twenty-one errors),
+# with unexpected_message (nine) and with missing_extension (three);
+# GTLS_ERR_CORRUPT with decode_error (five); GTLS_ERR_UNSUPPORTED with
+# handshake_failure (three); GTLS_ERR_MISMATCH with bad_record_mac,
+# GTLS_ERR_LIMIT with record_overflow, GTLS_ERR_NO_COMMON with
+# handshake_failure, GTLS_ERR_LIMIT with unexpected_message, and a received
+# handshake_failure (two each).
 
 map	:ALPN_MISMATCH_ON_EARLY_DATA:	RFC 8446 4.2.10: a server's accepted early data under a different ALPN is an illegal_parameter
 map	:BAD_ALERT:	a malformed alert record cannot be parsed: decode_error (RFC 8446 6.2)
@@ -46,6 +60,7 @@ map	:PSK_IDENTITY_BINDER_COUNT_MISMATCH:	RFC 8446 4.2.11: identities and binders
 map	:PSK_IDENTITY_NOT_FOUND:	RFC 8446 4.2.11: a selected_identity the client did not offer is an illegal_parameter
 map	:RESUMED_EMS_SESSION_WITHOUT_EMS_EXTENSION:	RFC 7627 5.3: resuming an EMS session without the extension aborts with handshake_failure
 map	:RESUMED_NON_EMS_SESSION_WITH_EMS_EXTENSION:	RFC 7627 5.3: resuming a non-EMS session with the extension aborts with handshake_failure
+map	:SECOND_SERVERHELLO_VERSION_MISMATCH:	RFC 8446 4.1.4: a ServerHello whose version is not the one its HelloRetryRequest chose is an illegal_parameter
 map	:SERVER_ECHOED_INVALID_SESSION_ID:	RFC 8446 4.1.3: a legacy_session_id_echo that is not the client's is an illegal_parameter
 map	:SSLV3_ALERT_DECOMPRESSION_FAILURE:	the peer's decompression_failure alert, received
 map	:SSLV3_ALERT_HANDSHAKE_FAILURE:	the peer's handshake_failure alert, received
@@ -53,7 +68,7 @@ map	:TLS13_DOWNGRADE:	RFC 8446 4.1.3: a downgrade sentinel in the server random 
 map	:TLSV1_ALERT_RECORD_OVERFLOW:	the peer's record_overflow alert, received
 map	:TOO_MANY_EMPTY_FRAGMENTS:	the library limits empty records and answers the excess with unexpected_message
 map	:TOO_MANY_WARNING_ALERTS:	the library treats a warning alert other than close_notify as a message it does not accept and answers unexpected_message
-map	:UNEXPECTED_EXTENSION:	RFC 8446 4.2: an extension the peer did not offer, or one not allowed in that message, is an unsupported_extension
+map	:UNEXPECTED_EXTENSION:	RFC 8446 4.2: an extension the peer did not offer is an unsupported_extension (one it offered, in a message not specified for it, is an illegal_parameter instead)
 map	:UNEXPECTED_MESSAGE:	RFC 8446 6.2: a message out of order is an unexpected_message
 map	:UNEXPECTED_RECORD:	RFC 8446 6.2: a record out of order is an unexpected_message
 map	:UNSUPPORTED_ALGORITHM:	a certificate signed under an algorithm the library does not verify is a bad_certificate (RFC 8446 4.4.2.4)
@@ -526,7 +541,7 @@ fail	Resume-Server-CipherNotPreferred-TLS13	the server resumes under the ticket'
 fail	Resume-Server-OmitAllPSKsOnSecondClientHello	a second ClientHello that drops the pre_shared_key the first offered is a changed hello, which RFC 8446 4.1.2 forbids and the library refuses with illegal_parameter; the runner wants missing_extension
 fail	Resume-Server-TLS12-TLS13-TLS	not diagnosed: a TLS 1.3 ClientHello carrying a TLS 1.2 ticket as both session_ticket and a PSK identity is refused with decode_error, where a full handshake is expected
 fail	SecondServerHelloNoVersion-TLS13	a ServerHello after a HelloRetryRequest without supported_versions changes the version the retry chose, which RFC 8446 4.1.4 makes illegal_parameter, the alert sent; before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
-fail	SecondServerHelloWrongVersion-TLS13	RFC 8446 4.1.4 has a client abort with illegal_parameter when the ServerHello's selected_version is not the HelloRetryRequest's, and the library does; the runner's error has no ErrorMap entry, and before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	SecondServerHelloWrongVersion-TLS13	RFC 8446 4.1.4 has a client abort with illegal_parameter when the ServerHello's selected_version is not the HelloRetryRequest's, the alert sent; before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
 fail	SendBogusAlertType	an alert with an unknown description ends the connection as a fatal alert (RFC 8446 6), with no alert sent back
 fail	SendHelloRetryRequest-2-TLS13	the server takes a key share the client predicted when it is for a group the server accepts, rather than asking for its first preference with a HelloRetryRequest; RFC 8446 4.2.8 permits either
 fail	Server-JDK11-NoWorkaround-3	the server sends its compatibility ChangeCipherSpec only when the client sent a session id, which signals middlebox compatibility mode (RFC 8446 appendix D.4); the runner expects one always
