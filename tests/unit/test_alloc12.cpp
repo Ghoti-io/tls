@@ -357,7 +357,10 @@ struct DrawFails {
  * Every draw one end makes from its random source, failed in turn: each
  * failure fails that end with the source's error, holding no secret, and
  * nothing connects; one past the last draw, the handshake completes. Returns
- * the number of draws.
+ * the number of draws. Not among them: the draws `certificate` makes inside
+ * an RSA signature (the PSS salt and the blinding), which come from the
+ * kernel and not from this hook, so their failure is not swept here (it is
+ * sign_cv's GCERT_ERR_IO, classified in design.md's Coverage section).
  */
 int sweep_draws(Pair & proto, bool server, const std::function<void(Pair &)> & setup) {
   int k = 0;

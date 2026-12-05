@@ -2010,7 +2010,10 @@ What brought the reachable lines in:
 - the failure of each random draw, in turn, in both roles, full and resumed,
   under both versions and after a HelloRetryRequest (`Random12Sweep`,
   `Random13Sweep`), and of each allocation of a client that keeps a session
-  id (`Alloc12SessionId`);
+  id (`Alloc12SessionId`). The draws `certificate` makes inside an RSA
+  signature (the PSS salt and the blinding) come from the kernel, not from
+  the connection's random hook, so they are not failed: that failure is
+  `sign_cv`'s `GCERT_ERR_IO`, in the table below;
 - the certificate-signature scheme table read directly, a leaf too large to
   parse, and a pool of certificates that exhausts the path search
   (`ChainPath`);
