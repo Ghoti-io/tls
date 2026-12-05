@@ -496,7 +496,15 @@ TEST(Stream, AnEmptyHandshakeRecordAndAnAlertOfTheWrongSizeAreRefused) {
     EXPECT_EQ(give(p.s.conn, craft(p.c.conn, GTLS_CT_HANDSHAKE, Bytes())), GTLS_ERR_PROTOCOL);
     EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
   }
-  for (const Bytes & a : {Bytes(), Bytes{1}, Bytes{1, 0, 0}}) {
+  {
+    /* RFC 8446 section 5.4: an empty alert is unexpected_message, like an
+     * empty handshake record, not a malformed alert. */
+    Pair p(*cred);
+    connected(p);
+    EXPECT_EQ(give(p.s.conn, craft(p.c.conn, GTLS_CT_ALERT, Bytes())), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  for (const Bytes & a : {Bytes{1}, Bytes{1, 0, 0}}) {
     Pair p(*cred);
     connected(p);
     EXPECT_EQ(give(p.s.conn, craft(p.c.conn, GTLS_CT_ALERT, a)), GTLS_ERR_CORRUPT) << a.size();

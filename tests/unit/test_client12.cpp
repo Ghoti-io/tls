@@ -351,7 +351,14 @@ TEST(Records12, AlertsUnderKeysFollowTheLevelRules) {
     EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, a)), GTLS_ERR_ALERT) << int(a[0]) << "," << int(a[1]);
     EXPECT_EQ(gtls_conn_peer_alert(t.c.conn), a[1]);
   }
-  for (const Bytes & a : {Bytes{}, Bytes{1}, Bytes{1, 0, 0}}) {
+  {
+    /* An empty alert is unexpected_message, as an empty handshake record is. */
+    Run12 t("ed");
+    ASSERT_EQ(t.go(), GTLS_OK);
+    EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, Bytes{})), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  }
+  for (const Bytes & a : {Bytes{1}, Bytes{1, 0, 0}}) {
     Run12 t("ed");
     ASSERT_EQ(t.go(), GTLS_OK);
     EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_ALERT, a)), GTLS_ERR_CORRUPT) << a.size();

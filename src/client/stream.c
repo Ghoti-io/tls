@@ -467,8 +467,14 @@ static int tls12_alert_levels(const GTLS_Conn * c) {
 
 static GTLS_Result on_alert(GTLS_Conn * c, const unsigned char * body, size_t n,
     int authenticated) {
+  if (n == 0) {
+    /* An empty alert record is unexpected_message (RFC 8446 section 5.4),
+     * as an empty handshake record is; under TLS 1.2 neither may be sent
+     * (RFC 5246 section 6.2.1), and the same answer serves. */
+    return gtls_conn_unexpected(c);
+  }
   if (n != 2u) {
-    /* An alert is one record of two bytes, never split and never empty. */
+    /* An alert is one record of two bytes, never split. */
     return gtls_conn_fail(c, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
   }
   if (tls12_alert_levels(c) && body[0] == GTLS_ALERT_WARNING &&

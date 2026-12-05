@@ -634,7 +634,8 @@ header as additional data, and the outer type says application data
 | (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future or one whose session had no extended master secret | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
-| a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| a record of nothing but padding, an unknown content type, application data before the handshake is done, an empty handshake or alert record (RFC 8446 section 5.4) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| an alert record that is not two bytes and not empty | `GTLS_ERR_CORRUPT` | `decode_error` |
 | a KeyUpdate that is not 0 or 1 | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | more KeyUpdates than `max_key_updates` with no application data of non-zero length between them | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | more than `max_empty_records` empty application-data records in a row | `GTLS_ERR_LIMIT` | `unexpected_message` |
