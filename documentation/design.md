@@ -915,9 +915,9 @@ every client that offers it, and 1.2 to one that offers only 1.2, with the
 downgrade sentinel of RFC 8446 section 4.1.3 in the last eight bytes of its
 random; a 1.2-only server writes none. `gtls_conn_version` reports 0x0303
 from the moment the ServerHello is built. Compression: a server without 1.2
-requires exactly the null method, as it always did; one with 1.2 requires
-null among the client's methods (RFC 5246 section 7.4.1.2) and, once the
-version is 1.3, exactly null again.
+requires exactly the null method before anything else, as it always did; one
+with 1.2 judges by the version the hello settles on: null among the client's
+methods for 1.2 (RFC 5246 section 7.4.1.2), exactly null for 1.3.
 
 **What the hello must carry.** `extended_master_secret` (RFC 7627 section
 5.3 lets a server abort a full handshake without it); the renegotiation

@@ -278,6 +278,9 @@ static GTLS_Result read_offer12(GTLS_Conn * c, Offer * o) {
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
+  if (!o->t12.null_compression) {
+    return gtls_conn_illegal(c); /* RFC 5246 section 7.4.1.2: null must be among them */
+  }
   if (!o->t12.ems) {
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
   }
@@ -329,11 +332,12 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail_parse(c, result);
   }
   /* TLS 1.3 wants exactly the null method (RFC 8446 section 4.1.2); TLS 1.2
-   * wants it among the client's (RFC 5246 section 7.4.1.2). A server without
-   * 1.2 judges every hello by 1.3's rule, as it always has. */
-  if ((c->context->versions & GTLS_VERSION_TLS12) == 0
-          ? ch->compression_len != 1u || ch->compression[0] != 0
-          : memchr(ch->compression, 0, ch->compression_len) == NULL) {
+   * wants it among the client's (RFC 5246 section 7.4.1.2), which
+   * read_offer12 judges. A server without 1.2 judges every hello by 1.3's
+   * rule before anything else, as it always has; one with 1.2 judges by the
+   * version the hello settles on. */
+  if ((c->context->versions & GTLS_VERSION_TLS12) == 0 &&
+      (ch->compression_len != 1u || ch->compression[0] != 0)) {
     return gtls_conn_illegal(c);
   }
   result = settle_version(c, ch, &o->version);

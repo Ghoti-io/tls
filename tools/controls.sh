@@ -563,7 +563,8 @@ server12-ems-required	src/server/server.c	  if (!o->t12.ems) {	  if (0) {	testSe
 server12-renegotiation-signal	src/server/server.c	if (!o->t12.renegotiation \&\& !o->t12.renegotiation_scsv) {	if (0) {	testServer12sim	Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient
 server12-renegotiation-empty	src/server/server.c	if (o->t12.renegotiation \&\& o->t12.renegotiation_len != 0) {	if (0) {	testServer12	Server12Hello.WhatA12HelloMustCarry
 server12-point-formats	src/server/server.c	if (o->t12.point_formats \&\& !o->t12.point_uncompressed) {	if (0) {	testServer12	Server12Hello.WhatA12HelloMustCarry
-server12-compression	src/server/server.c	          : memchr(ch->compression, 0, ch->compression_len) == NULL) {	          : 0) {	testServer12	Server12Hello.WhatA12HelloMustCarry
+server12-compression	src/server/server.c	  if (!o->t12.null_compression) {	  if (0) {	testServer12	Server12Hello.WhatA12HelloMustCarry
+server12-dual-13-compression	src/server/server.c	  if (ch->compression_len != 1u \|\| ch->compression[0] != 0) {\n    return gtls_conn_illegal(c);\n  }\n  /* A PSK offer	  if (0) {\n    return gtls_conn_illegal(c);\n  }\n  /* A PSK offer	testServer12	Server12Version.ADualServerHoldsATls13HelloToExactlyNullCompression
 server12-legacy-version	src/server/server.c	tls12 = ch->legacy_version >= 0x0303u;	tls12 = 1;	testServer12	Server12Version.WhatCannotSettleIsProtocolVersion
 server12-supported-versions-outrank	src/server/server.c	  } else {\n    tls12 = ch->legacy_version	  }\n  if (1) {\n    tls12 = ch->legacy_version	testServer12	Server12Version.SupportedVersionsOutranksLegacyVersion
 server12-no-tls12-after-retry	src/server/server.c	if (*version == 0x0303u \&\& c->state == GTLS_STATE_S_WAIT_CH2) {	if (0) {	testServer12	Server12Version.ASecondHelloAfterARetryCannotSettleOnTls12

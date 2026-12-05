@@ -316,6 +316,37 @@ TEST(Server12Version, WhatCannotSettleIsProtocolVersion) {
   }
 }
 
+TEST(Server12Version, ADualServerHoldsATls13HelloToExactlyNullCompression) {
+  /* Null among others is TLS 1.2's rule; a hello that settles on 1.3 at a
+   * server that also does 1.2 is still held to 1.3's (RFC 8446 section
+   * 4.1.2), and a 1.2 hello without null at all to 1.2's. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  {
+    StreamSrv s(*cred, GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    HelloSpec h;
+    h.compression = {1, 0};
+    EXPECT_EQ(s.hello(h.build()), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(s.alert(), GTLS_ALERT_ILLEGAL_PARAMETER);
+  }
+  {
+    StreamSrv s(*cred, GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.compression = {1, 0};
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    EXPECT_EQ(gtls_conn_version(s.conn), 0x0303u);
+  }
+  {
+    StreamSrv s(*cred, GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13);
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.compression = {1};
+    EXPECT_EQ(s.hello(h.build12()), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(s.alert(), GTLS_ALERT_ILLEGAL_PARAMETER);
+  }
+}
+
 TEST(Server12Version, SupportedVersionsOutranksLegacyVersion) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   StreamSrv s(*cred);
