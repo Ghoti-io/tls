@@ -169,7 +169,7 @@ ticket-key-name	src/session/ticket.c	gsec_equal(keys[i].name, ticket, GTLS_TICKE
 ticket-key-expiry	src/session/ticket.c	if (now < keys[i].not_after \&\&	if ((now < keys[i].not_after \|\| 1) \&\&	testTicket
 ticket-sealing-newest	src/session/ticket.c	(best == NULL \|\| keys[i].not_before > best->not_before)	(best == NULL)	testTicket
 ticket-sealing-window	src/session/ticket.c	if (keys[i].not_before <= now \&\& now < keys[i].not_after \&\&	if (now < keys[i].not_after \&\&	testTicket
-ticket-state-version	src/session/ticket.c	  if (version != GTLS_TICKET_STATE_VERSION \&\& version != GTLS_TICKET_STATE_VERSION_EARLY) {	  if (0) {	testTicket
+ticket-state-version	src/session/ticket.c	    if (want != 0x0304u \|\|\n        (version != GTLS_TICKET_STATE_VERSION \&\& version != GTLS_TICKET_STATE_VERSION_EARLY)) {	    if (want != 0x0304u) {	testTicket
 ticket-state-lifetime	src/session/ticket.c	  if (t->lifetime > GTLS_TICKET_LIFETIME_MAX) {	  if (0) {	testTicket
 ticket-state-exact	src/session/ticket.c	if (n - at != t->sni_len) {	if (n - at < t->sni_len) {	testTicket
 ticket-fresh-lifetime	src/session/ticket.c	if (elapsed_s >= p->lifetime) {	if (0) {	testTicket
@@ -211,10 +211,10 @@ session-expiry	src/session/session.c	(uint64_t)unix_time - (uint64_t)session->re
 session-digest	src/session/session.c	if (gsec_equal(digest, p + at + ticket_len, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {	if (0) {	testTicket
 session-version	src/session/session.c	if (p[0] != SESSION_VERSION) {	if (0) {	testTicket
 session-ticket-limit	src/session/session.c	if (ticket_len > l.max_ticket_bytes) {	if (0) {	testTicket
-session-psk-size	src/session/session.c	psk_len != gtls_hash_len(hash) \|\| host_len == 0 \|\|	host_len == 0 \|\|	testTicket
-session-lifetime	src/session/session.c	r32(p + 3) > GTLS_TICKET_LIFETIME_MAX	0	testTicket
+session-psk-size	src/session/session.c	hash != GTLS_HASH_NONE \&\& secret_len == gtls_hash_len(hash) \&\&	hash != GTLS_HASH_NONE \&\&	testTicket
+session-lifetime	src/session/session.c	r32(p + AT_LIFETIME) > GTLS_TICKET_LIFETIME_MAX	0	testTicket
 session-length-exact	src/session/session.c	if (len - at != ticket_len + GSEC_SHA256_DIGEST_LEN) {	if (len - at < ticket_len + GSEC_SHA256_DIGEST_LEN) {	testTicket
-session-blob-bound	src/session/session.c	(size_t)l.max_ticket_bytes + GSEC_SHA256_DIGEST_LEN) {	(size_t)l.max_ticket_bytes + GSEC_SHA256_DIGEST_LEN + 1000000u) {	testTicket
+session-blob-bound	src/session/session.c	          GSEC_SHA256_DIGEST_LEN) {\n    return GTLS_ERR_LIMIT;	          GSEC_SHA256_DIGEST_LEN + 1000000u) {\n    return GTLS_ERR_LIMIT;	testTicket
 context-ticket-window	src/client/context.c	config->ticket_keys[i].not_after <= config->ticket_keys[i].not_before	0	testTicket
 context-ticket-duplicate	src/client/context.c	GTLS_TICKET_KEY_NAME_LEN) == GSEC_OK) {	GTLS_TICKET_KEY_NAME_LEN) != GSEC_OK) {	testTicket
 context-ticket-lifetime	src/client/context.c	config->ticket_lifetime > GTLS_TICKET_LIFETIME_MAX \|\|	0 \|\|	testTicket
@@ -231,7 +231,7 @@ psk-identity-oversize-fallback	src/msg/msg.c	if (++n_ids > limits->max_tickets) 
 ticket-count-max	src/client/context.c	if (config->ticket_count > GTLS_TICKET_COUNT_MAX) {	if (0) {	testTicket
 ticket-nonce-byte	src/server/server.c	unsigned char nonce = (unsigned char)i;	unsigned char nonce = (unsigned char)(i \& 0x7f);	testResume
 session-expires-saturate	src/session/session.c	info->expires = s->received > INT64_MAX - (int64_t)s->lifetime\n      ? INT64_MAX : s->received + (int64_t)s->lifetime;	info->expires = s->received + (int64_t)s->lifetime;	testTicket
-session-parse-overflow	src/session/session.c	r32(p + 3) > GTLS_TICKET_LIFETIME_MAX \|\|\n      (int64_t)r > INT64_MAX - (int64_t)r32(p + 3)) {	r32(p + 3) > GTLS_TICKET_LIFETIME_MAX \|\|\n      0) {	testTicket
+session-parse-overflow	src/session/session.c	r32(p + AT_LIFETIME) > GTLS_TICKET_LIFETIME_MAX \|\|\n      (int64_t)r > INT64_MAX - (int64_t)r32(p + AT_LIFETIME)) {	r32(p + AT_LIFETIME) > GTLS_TICKET_LIFETIME_MAX \|\|\n      0) {	testTicket
 client-ticket-oversize-discard	src/client/client.c	if (t.ticket_len > c->limits.max_ticket_bytes) {	if (0) {	testNegative
 client-ticket-cap-edge	src/client/client.c	if (t.ticket_len > c->limits.max_ticket_bytes) {	if (t.ticket_len >= c->limits.max_ticket_bytes) {	testNegative
 client-keep-needs-res	src/client/client.c	if (!c->sec.schedule.has_res) {	if (0) {	testResume
@@ -248,14 +248,14 @@ ticket-fresh-lifetime-edge	src/session/ticket.c	if (p->lifetime > GTLS_TICKET_LI
 ticket-fresh-future-edge	src/session/ticket.c	if (elapsed_s > GTLS_TICKET_AGE_WINDOW_MAX) {	if (elapsed_s >= GTLS_TICKET_AGE_WINDOW_MAX) {	testTicket
 ticket-fresh-future-sign	src/session/ticket.c	server_ms = -(int64_t)(elapsed_s * 1000u);	server_ms = (int64_t)(elapsed_s * 1000u);	testTicket
 ticket-sealing-not-before-edge	src/session/ticket.c	if (keys[i].not_before <= now \&\& now < keys[i].not_after \&\&	if (keys[i].not_before < now \&\& now < keys[i].not_after \&\&	testTicket
-session-min-length	src/session/session.c	if (len < FIXED_PREFIX + 1u + 1u + 1u + 2u + GSEC_SHA256_DIGEST_LEN) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
+session-min-length	src/session/session.c	if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + GSEC_SHA256_DIGEST_LEN) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
 session-host-room	src/session/session.c	if (len - at < host_len + 1u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
 session-alpn-room	src/session/session.c	if (len - at < alpn_len + 1u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
-session-psk-room	src/session/session.c	if (len - at < psk_len + 2u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
-session-ticket-empty	src/session/session.c	ticket_len == 0 \|\| r32(p + 3)	r32(p + 3)	testTicket
-session-host-empty	src/session/session.c	host_len == 0 \|\|\n      ticket_len == 0	ticket_len == 0	testTicket
-session-suite-none	src/session/session.c	hash == GTLS_HASH_NONE \|\| psk_len	psk_len	testTicket
-session-lifetime-edge	src/session/session.c	r32(p + 3) > GTLS_TICKET_LIFETIME_MAX \|\|	r32(p + 3) >= GTLS_TICKET_LIFETIME_MAX \|\|	testTicket
+session-psk-room	src/session/session.c	if (len - at < secret_len + 1u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
+session-ticket-empty	src/session/session.c	sid_len == 0 \&\& ticket_len != 0;	sid_len == 0;	testTicket
+session-host-empty	src/session/session.c	!blob_fields_ok(p, secret_len, sid_len, ticket_len) \|\| host_len == 0 \|\|	!blob_fields_ok(p, secret_len, sid_len, ticket_len) \|\|	testTicket
+session-suite-none	src/session/session.c	return hash != GTLS_HASH_NONE \&\& secret_len	return secret_len	testTicket
+session-lifetime-edge	src/session/session.c	r32(p + AT_LIFETIME) > GTLS_TICKET_LIFETIME_MAX \|\|	r32(p + AT_LIFETIME) >= GTLS_TICKET_LIFETIME_MAX \|\|	testTicket
 session-blob-bound-edge	src/session/session.c	if (len > FIXED_PREFIX + 1u + 255u	if (len >= FIXED_PREFIX + 1u + 255u	testTicket
 session-name-fold-a	src/session/session.c	if (x >= 'A' \&\& x <= 'Z') {	if (0) {	testResume
 session-name-fold-b	src/session/session.c	if (y >= 'A' \&\& y <= 'Z') {	if (0) {	testResume
@@ -271,8 +271,8 @@ early-msg-retry-drop	src/msg/msg.c	    if (e->type == GTLS_EXT_EARLY_DATA) {\n  
 early-msg-ee-empty	src/msg/msg.c	    if (e->len != 0) {\n      return GTLS_ERR_CORRUPT;\n    }\n    ee.has_early_data = 1;	    ee.has_early_data = 1;	testEarly	EarlyKat.*
 early-msg-ee-build	src/msg/msg.c	  if (p->early_data) {\n    ext_begin(out, GTLS_EXT_EARLY_DATA, \&at);\n    gtls_buf_end(out, at, 2);\n  }\n  gtls_buf_end(out, ext_at, 2);\n  return finish_message(out, start);\n}\n\nGTLS_Result gtls_msg_build_certificate(	  gtls_buf_end(out, ext_at, 2);\n  return finish_message(out, start);\n}\n\nGTLS_Result gtls_msg_build_certificate(	testEarly	EarlyKat.*
 early-msg-eoed-body	src/msg/msg.c	  (void)body;\n  return len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;	  (void)body;\n  (void)len;\n  return GTLS_OK;	testEarly	EarlyKat.*
-ticket-v2-written	src/session/ticket.c	  plain[n++] = (unsigned char)(p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY\n                                                     : GTLS_TICKET_STATE_VERSION);	  plain[n++] = (unsigned char)GTLS_TICKET_STATE_VERSION;	testTicket	Ticket.*
-ticket-v2-allowance-read	src/session/ticket.c	    t->max_early_data = get32(plain + at);\n    at += 4;	    at += 4;	testTicket	Ticket.*
+ticket-v2-written	src/session/ticket.c	    plain[n++] = (unsigned char)(p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY\n                                                       : GTLS_TICKET_STATE_VERSION);	    plain[n++] = (unsigned char)GTLS_TICKET_STATE_VERSION;	testTicket	Ticket.*
+ticket-v2-allowance-read	src/session/ticket.c	      t->max_early_data = get32(plain + at);\n      at += 4;	      at += 4;	testTicket	Ticket.*
 context-early-pair	src/client/context.c	(config->max_early_data != 0) != (config->anti_replay != NULL))) {	0)) {	testEarly	EarlyContext.*
 context-early-limit	src/client/context.c	if (config->max_early_data > c->limits.max_early_data_bytes \|\|	if (config->max_early_data > c->limits.max_early_data_bytes + 1u \|\|	testEarly	EarlyContext.*
 context-client-replay	src/client/context.c	if (config->role == GTLS_ROLE_CLIENT \&\& config->anti_replay != NULL) {	if (0) {	testEarly	EarlyContext.*
@@ -558,7 +558,7 @@ tls12-suites-pair-schemes	src/client/context.c	    if (!pairs) {	    if (0 \&\& 
 tls12-suites-pair-only-alone	src/client/context.c	if (c->versions == GTLS_VERSION_TLS12) {\n    /* With 1.2 alone	if (c->versions \& GTLS_VERSION_TLS12) {\n    /* With 1.2 alone	testClient	Context12.ATls12OnlyContextNeedsASuiteAndASchemeThatPair
 tls12-suites-pair-each-suite	src/client/context.c	if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[i], kinds[k])) {	if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[0], kinds[k])) {	testClient	Context12.ATls12OnlyContextNeedsASuiteAndASchemeThatPair
 tls12-handshake-scheme-rule	src/client/context.c	if ((versions \& GTLS_VERSION_TLS13) != 0 \&\& gtls_cv_scheme_ok(scheme)) {	if (gtls_cv_scheme_ok(scheme) \|\| 1) {	testClient	Context12.AHandshakeSchemeMustBeUsableUnderAnEnabledVersion
-tls12-no-session-offer	src/session/session.c	if ((c->context->versions \& GTLS_VERSION_TLS13) == 0) {\n    return GTLS_ERR_INVALID; /* a session here	if (0) {\n    return GTLS_ERR_INVALID; /* a session here	testClient	Context12.AOneTwoOnlyConnectionTakesNoSession
+tls12-no-session-offer	src/session/session.c	  if (session->version == 0x0304u) {\n    if ((c->context->versions \& GTLS_VERSION_TLS13) == 0) {	  if (session->version == 0x0304u) {\n    if (0) {	testClient	Context12.AOneTwoOnlyConnectionTakesNoSession
 server12-ems-required	src/server/server.c	  if (!o->t12.ems) {	  if (0) {	testServer12sim	Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient
 server12-renegotiation-signal	src/server/server.c	if (!o->t12.renegotiation \&\& !o->t12.renegotiation_scsv) {	if (0) {	testServer12sim	Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient
 server12-renegotiation-empty	src/server/server.c	if (o->t12.renegotiation \&\& o->t12.renegotiation_len != 0) {	if (0) {	testServer12	Server12Hello.WhatA12HelloMustCarry
@@ -612,6 +612,26 @@ server12-no-tickets	src/server/server.c	  if (c->version == 0x0303u) {\n    retu
 server12-ccs-state	src/client/stream.c	(client ? GTLS_STATE_WAIT_CCS12 : GTLS_STATE_S_WAIT_CCS12)	(client ? GTLS_STATE_WAIT_CCS12 : c->state)	testServer12sim	Matrix12Server.AnEarlyOrSecondChangeCipherSpecIsUnexpected
 server12-alert-levels	src/client/stream.c	  return c->version == 0x0303u \|\|\n      (c->role	  return 0 \|\|\n      (c->role	testServer12	Server12ClientFlight.AWarningTheServerCanIgnoreIsIgnored
 server12-ccs-record-end	src/client/client.c	c->state == GTLS_STATE_S_WAIT_CCS12 \|\|	0 \|\|	testServer12	Server12ClientFlight.AChangeCipherSpecOutOfPlaceIsUnexpected
+session-sid-room	src/session/session.c	if (len - at < sid_len + 2u) {	if (0) {	testTicket	SessionBlob.EveryPrefixOfAGoodBlobWithAValidDigestIsRefused:SessionBlob.EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest	valgrind
+session-old-version	src/session/session.c	if (len >= 1u \&\& p[0] == SESSION_VERSION_OLD) {	if (0) {	testTicket	SessionBlob.AnyByteChangedAnyTruncationAndAnyExtensionIsRefused
+session13-no-ems	src/session/session.c	secret_len == gtls_hash_len(hash) \&\& p[AT_EMS] == 0 \&\&	secret_len == gtls_hash_len(hash) \&\&	testTicket	SessionBlob.AValidDigestOverAnImpossibleSessionIsStillRefused
+session13-no-sid	src/session/session.c	        sid_len == 0 \&\& ticket_len != 0;	        ticket_len != 0;	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-suite	src/session/session.c	return gtls_tls12_suite_params(suite, NULL, NULL, NULL, NULL) \&\&	return 1 \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-master-len	src/session/session.c	secret_len == GTLS_TLS12_MASTER_LEN \&\& p[AT_EMS] == 1 \&\&	secret_len <= GTLS_TLS12_MASTER_LEN \&\& p[AT_EMS] == 1 \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-ems	src/session/session.c	p[AT_EMS] == 1 \&\&	1 \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-no-age-add	src/session/session.c	r32(p + AT_AGE_ADD) == 0 \&\& r32(p + AT_EARLY) == 0 \&\&	1 \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-sid-max	src/session/session.c	sid_len <= 32u \&\&	sid_len <= 33u \&\&	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session12-ticket-or-id	src/session/session.c	(ticket_len != 0) != (sid_len != 0)	(ticket_len != 0 \|\| sid_len != 0)	testTicket	SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest
+session-copy-tls12	src/session/session.c	  memcpy(s->master12, from->master12, sizeof s->master12);	  (void)0;	testTicket	SessionBlob12.ATicketSessionAndAnIdSessionComeBackWithEveryField
+ticket12-binds-13	src/session/ticket.c	    if (want != 0x0304u \|\|	    if (0 \|\|	testTicket	Ticket12.EverySuitesStateComesBackExactlyAndOnlyAsTls12
+ticket12-binds-12	src/session/ticket.c	if (want != 0x0303u \|\| plain[at]	if (plain[at]	testTicket	Ticket12.EverySuitesStateComesBackExactlyAndOnlyAsTls12
+ticket12-protocol-version	src/session/ticket.c	plain[at] != 0x03u \|\| plain[at + 1u] != 0x03u) {	0) {	testTicket	Ticket12.AnAuthentic12StateTheSealerWouldNotHaveWrittenIsRefusedAtEveryLength
+ticket12-suite-read	src/session/ticket.c	    if (!gtls_tls12_suite_params(t->suite, NULL, NULL, NULL, NULL)) {	    if (0) {	testTicket	Ticket12.AnAuthentic12StateTheSealerWouldNotHaveWrittenIsRefusedAtEveryLength
+ticket12-ems-read	src/session/ticket.c	    if (t->ems > 1) {	    if (0) {	testTicket	Ticket12.AnAuthentic12StateTheSealerWouldNotHaveWrittenIsRefusedAtEveryLength
+ticket12-seal-suite	src/session/ticket.c	    if (!gtls_tls12_suite_params(p->suite, NULL, NULL, NULL, NULL) \|\|	    if (0 \|\|	testTicket	Ticket12.SealingRefusesA12StateItCannotEncode
+ticket12-seal-ems	src/session/ticket.c	(p->ems != 0 \&\& p->ems != 1)	0	testTicket	Ticket12.SealingRefusesA12StateItCannotEncode
+ticket12-seal-version	src/session/ticket.c	  } else if (p->version != 0x0304u \|\| gtls_suite_hash	  } else if (gtls_suite_hash	testTicket	Ticket12.SealingRefusesA12StateItCannotEncode
+session-blob-bound-id	src/session/session.c	(l.max_ticket_bytes > 32u ? (size_t)l.max_ticket_bytes : 32u)	(size_t)l.max_ticket_bytes	testTicket
 PLANTS
 }
 

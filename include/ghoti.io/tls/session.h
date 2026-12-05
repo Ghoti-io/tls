@@ -122,6 +122,14 @@ extern "C" {
 #define GTLS_TICKET_AGE_WINDOW_MAX 86400u
 
 /**
+ * How long a client keeps a TLS 1.2 session that came with no lifetime, in
+ * seconds: one resumed by session id, or a ticket whose lifetime hint was 0
+ * ("unspecified", RFC 5077 section 3.3). 24 hours, the upper bound RFC 5246
+ * appendix F.1.4 suggests for a session id.
+ */
+#define GTLS_SESSION12_ID_LIFETIME 86400u
+
+/**
  * @brief One key a server seals and opens tickets under.
  *
  * Supplied by the caller and copied into the context, which wipes its copy
@@ -140,15 +148,16 @@ typedef struct GTLS_Session GTLS_Session;
 
 /** @brief What a caller may ask of a session without opening it. */
 typedef struct GTLS_SessionInfo {
-  GTLS_Suite suite;               ///< The suite of the session it came from.
+  uint16_t version;               ///< The protocol version it resumes: 0x0304 or 0x0303. It is offered under that version only.
+  uint16_t suite;                 ///< The suite of the session it came from, as its IANA code point: one of ::GTLS_Suite for 0x0304, of ::GTLS_Tls12Suite for 0x0303.
   const unsigned char * host;     ///< The host name it is for, into the session.
   size_t host_len;                ///< Its length.
   const unsigned char * alpn;     ///< The ALPN protocol of the original session, or NULL.
   size_t alpn_len;                ///< Its length; 0 when there was none.
-  int64_t received;               ///< The Unix second the ticket arrived.
-  uint32_t lifetime;              ///< Seconds the server said it is good for, at most seven days.
+  int64_t received;               ///< The Unix second the ticket (or, for a TLS 1.2 session id, the handshake) arrived.
+  uint32_t lifetime;              ///< Seconds it is good for: what the server said, at most seven days; for a TLS 1.2 session without a lifetime (a session id, or a ticket whose hint was 0), ::GTLS_SESSION12_ID_LIFETIME.
   int64_t expires;                ///< ::received plus ::lifetime, saturating at INT64_MAX (a parsed session never needs it to).
-  uint32_t max_early_data;        ///< What the server would accept as early data, in bytes; 0 if the ticket permits none. A client sends it with ::gtls_conn_write_early.
+  uint32_t max_early_data;        ///< What the server would accept as early data, in bytes; 0 if the ticket permits none, and always 0 for TLS 1.2. A client sends it with ::gtls_conn_write_early.
 } GTLS_SessionInfo;
 
 /** @brief Wipe and free a session. NULL is allowed. */
@@ -167,10 +176,12 @@ GTLS_API GTLS_Result gtls_session_info(const GTLS_Session * session,
 /**
  * @brief Write the session as bytes a later process can hand to ::gtls_session_parse.
  *
- * Version 1: a version byte, the fields, the ticket and the PSK, and a
- * SHA-256 digest of all of it that catches damage (it is not a MAC: whoever
- * can write the blob can write the digest, and whoever can read it has the
- * PSK). The caller protects the blob.
+ * Version 2: a version byte, the fields (the protocol version among them),
+ * the secret (a TLS 1.3 session's PSK, a TLS 1.2 session's master secret), a
+ * TLS 1.2 session's id, the ticket, and a SHA-256 digest of all of it that
+ * catches damage (it is not a MAC: whoever can write the blob can write the
+ * digest, and whoever can read it has the secret). The caller protects the
+ * blob.
  *
  * @param out Receives the bytes; NULL to ask only for the length.
  * @param cap Room in @p out.
@@ -193,9 +204,13 @@ GTLS_API GTLS_Result gtls_session_serialize(const GTLS_Session * session,
  * @param limits NULL for the defaults.
  * @param out Receives the session. Not NULL; written only on success.
  * @return ::GTLS_OK; ::GTLS_ERR_CORRUPT (truncated, extended, a length that
- *   does not fit, a digest that differs, a PSK of the wrong size for the
- *   suite, a received time so late that adding the lifetime would overflow); ::GTLS_ERR_UNSUPPORTED (another version); ::GTLS_ERR_LIMIT;
- *   ::GTLS_ERR_INVALID; ::GTLS_ERR_OOM.
+ *   does not fit, a digest that differs, a suite not of the protocol version,
+ *   a secret of the wrong size for the suite, a TLS 1.2 session with both a
+ *   ticket and a session id or neither, a received time so late that adding
+ *   the lifetime would overflow); ::GTLS_ERR_UNSUPPORTED (a blob version
+ *   this library never wrote); ::GTLS_ERR_LIMIT; ::GTLS_ERR_INVALID (also a
+ *   blob of version 1, the layout before TLS 1.2 sessions, which is not
+ *   read); ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
     const GTLS_Limits * limits, const void * data, size_t len,

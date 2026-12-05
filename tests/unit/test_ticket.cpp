@@ -625,6 +625,7 @@ GTLS_TicketKey key_named(unsigned seed, int64_t from, int64_t to) {
 GTLS_TicketPlain plain_for(uint32_t suite) {
   GTLS_TicketPlain p;
   std::memset(&p, 0, sizeof p);
+  p.version = 0x0304;
   p.suite = suite;
   p.psk_len = gtls_hash_len(gtls_suite_hash(suite));
   for (size_t i = 0; i < p.psk_len; i++) {
@@ -791,9 +792,10 @@ TEST(Ticket, AStateTheSealerWouldNotHaveWrittenIsNotOpened) {
   std::vector<Case> cases;
   cases.push_back({"the good one", good});
   { Bytes b = good; b[0] = 2; cases.push_back({"version 2 with the body of version 1", b}); }
-  /* Versions this code never wrote. The body is exactly version 1's, so only
-   * the version byte can be what refuses them (the case above is refused by
-   * its length, which is why it never measured the version check). */
+  /* Versions this code never wrote, and 3, the TLS 1.2 state, which is not
+   * opened where a 1.3 PSK is expected. The body is exactly version 1's, so
+   * only the version byte can be what refuses them (the case above is refused
+   * by its length, which is why it never measured the version check). */
   for (unsigned v : {0u, 3u, 4u, 0x80u, 0xffu}) {
     Bytes b = good;
     b[0] = static_cast<unsigned char>(v);
@@ -1222,6 +1224,7 @@ namespace {
 
 GTLS_Session * make_session(size_t ticket_len = 130, uint32_t suite = 0x1302) {
   GTLS_Session * s = gtls_session_alloc(gtls_allocator_default(), ticket_len);
+  s->version = 0x0304;
   s->suite = suite;
   s->psk_len = gtls_hash_len(gtls_suite_hash(suite));
   for (size_t i = 0; i < s->psk_len; i++) {
@@ -1302,8 +1305,12 @@ TEST(SessionBlob, AnyByteChangedAnyTruncationAndAnyExtensionIsRefused) {
   doubled.insert(doubled.end(), b.begin(), b.end());
   EXPECT_NE(gtls_session_parse(nullptr, nullptr, doubled.data(), doubled.size(), &out), GTLS_OK);
   Bytes version = b;
-  version[0] = 2;
-  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED);
+  version[0] = 3;
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
+      << "a blob version this library never wrote";
+  version[0] = 1;
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_INVALID)
+      << "the layout before TLS 1.2 sessions is refused, not read";
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, nullptr, 5, &out), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, b.data(), b.size(), nullptr), GTLS_ERR_INVALID);
   gtls_session_free(s);
@@ -1319,11 +1326,23 @@ TEST(SessionBlob, AValidDigestOverAnImpossibleSessionIsStillRefused) {
   GTLS_Session * out = nullptr;
 
   Bytes bad = b;
-  bad[1] = 0x99;   /* a suite that is none */
+  bad[3] = 0x99;   /* a suite that is none */
   resign(bad);
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, bad.data(), bad.size(), &out), GTLS_ERR_CORRUPT);
   bad = b;
-  bad[3] = 0xff;   /* a lifetime above seven days */
+  bad[2] = 0x03;   /* a 1.3 session that says it is 1.2 */
+  resign(bad);
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, bad.data(), bad.size(), &out), GTLS_ERR_CORRUPT);
+  bad = b;
+  bad[2] = 0x02;   /* a protocol version that is neither */
+  resign(bad);
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, bad.data(), bad.size(), &out), GTLS_ERR_CORRUPT);
+  bad = b;
+  bad[25] = 1;     /* a 1.3 session with the EMS flag */
+  resign(bad);
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, bad.data(), bad.size(), &out), GTLS_ERR_CORRUPT);
+  bad = b;
+  bad[5] = 0xff;   /* a lifetime above seven days */
   resign(bad);
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, bad.data(), bad.size(), &out), GTLS_ERR_CORRUPT);
   s->host_len = 0;   /* a session for nobody */
@@ -1390,17 +1409,19 @@ TEST(SessionBlob, EachLengthAndEachFieldIsCheckedOnItsOwnUnderAValidDigest) {
   GTLS_Session * s = make_session(130, 0x1302);   /* host 16, ALPN 2, PSK 48 */
   const Bytes good = blob_of(s);
   const Bytes body(good.begin(), good.end() - 32);
-  const size_t host_at = 23;   // the fixed prefix: version, suite, three u32, received
+  const size_t host_at = 26;   // the fixed prefix: version, protocol version, suite, three u32, received, ems
   const size_t alpn_at = host_at + 1 + 16;
   const size_t psk_at = alpn_at + 1 + 2;
-  const size_t ticket_at = psk_at + 1 + 48;
+  const size_t sid_at = psk_at + 1 + 48;
+  const size_t ticket_at = sid_at + 1;
 
-  /* The three one-byte lengths, over their whole range. */
+  /* The four one-byte lengths, over their whole range. */
   for (unsigned v = 0; v < 256; v++) {
-    for (size_t at : {host_at, alpn_at, psk_at}) {
+    for (size_t at : {host_at, alpn_at, psk_at, sid_at}) {
       Bytes b = body;
       b[at] = static_cast<unsigned char>(v);
-      const bool same = (at == host_at && v == 16) || (at == alpn_at && v == 2) || (at == psk_at && v == 48);
+      const bool same = (at == host_at && v == 16) || (at == alpn_at && v == 2) || (at == psk_at && v == 48) ||
+          (at == sid_at && v == 0);
       EXPECT_EQ(parse_exact(signed_blob(b)) == GTLS_OK, same) << "length byte at " << at << " = " << v;
     }
   }
@@ -1565,6 +1586,342 @@ TEST(SessionBlob, AFreedSessionIsWipedAndNullIsAllowed) {
   gtls_session_free(s);
   (void)ticket;   /* the memory is gone; the wipe is observed with a counting allocator in test_wipe */
   SUCCEED();
+}
+
+/* ------------------------------------------------------- TLS 1.2 tickets */
+
+namespace {
+
+const uint32_t kSuites12[] = {0xc02bu, 0xc02cu, 0xc02fu, 0xc030u, 0xcca8u, 0xcca9u};
+
+GTLS_TicketPlain plain12_for(uint32_t suite) {
+  GTLS_TicketPlain p;
+  std::memset(&p, 0, sizeof p);
+  p.version = 0x0303;
+  p.suite = suite;
+  for (size_t i = 0; i < sizeof p.master; i++) {
+    p.master[i] = static_cast<unsigned char>(0x90 + i);
+  }
+  p.ems = 1;
+  p.issued = 1700000000;
+  p.lifetime = 3600;
+  std::memcpy(p.alpn, "h2", 2);
+  p.alpn_len = 2;
+  std::memcpy(p.sni, "example.test", 12);
+  p.sni_len = 12;
+  return p;
+}
+
+/** The 1.2 state the sealer writes. */
+Bytes state12_of(uint32_t suite, const std::string & alpn, const std::string & sni,
+    uint32_t lifetime = 3600, unsigned ems = 1) {
+  Bytes b = {3, 0x03, 0x03, static_cast<unsigned char>(suite >> 8), static_cast<unsigned char>(suite)};
+  for (size_t i = 0; i < 48; i++) {
+    b.push_back(static_cast<unsigned char>(0x60 + i));
+  }
+  b.push_back(static_cast<unsigned char>(ems));
+  for (int i = 0; i < 8; i++) b.push_back(i < 4 ? 0 : static_cast<unsigned char>(0x20 + i)); /* issued */
+  for (int i = 3; i >= 0; i--) b.push_back(static_cast<unsigned char>(lifetime >> (8 * i)));
+  b.push_back(static_cast<unsigned char>(alpn.size()));
+  b.insert(b.end(), alpn.begin(), alpn.end());
+  b.push_back(static_cast<unsigned char>(sni.size()));
+  b.insert(b.end(), sni.begin(), sni.end());
+  return b;
+}
+
+GTLS_Result open12_bytes(const GTLS_TicketKey & key, const Bytes & ticket, uint16_t version = 0x0303) {
+  GTLS_TicketPlain back;
+  std::unique_ptr<unsigned char[]> copy(new unsigned char[ticket.size() == 0 ? 1 : ticket.size()]);
+  if (!ticket.empty()) {
+    std::memcpy(copy.get(), ticket.data(), ticket.size());
+  }
+  return t_ticket_open(&key, 1, 500, copy.get(), ticket.size(), &back, version);
+}
+
+}  // namespace
+
+TEST(Ticket12, EverySuitesStateComesBackExactlyAndOnlyAsTls12) {
+  const GTLS_TicketKey keys[] = {key_named(1, 100, 1000)};
+  for (uint32_t suite : kSuites12) {
+    for (int ems : {0, 1}) {
+      GTLS_TicketPlain p = plain12_for(suite);
+      p.ems = ems;
+      unsigned char ticket[GTLS_TICKET_MAX];
+      size_t n = 0;
+      GTLS_TicketPlain back;
+
+      ASSERT_EQ(t_ticket_seal(keys, 1, 500, nonce12(9).data(), &p, ticket, sizeof ticket, &n), GTLS_OK);
+      EXPECT_EQ(n, 16u + 12u + (1u + 2u + 2u + 48u + 1u + 8u + 4u + 1u + 2u + 1u + 12u) + 16u);
+      ASSERT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0303), GTLS_OK);
+      EXPECT_EQ(back.version, 0x0303);
+      EXPECT_EQ(back.suite, suite);
+      EXPECT_EQ(Bytes(back.master, back.master + 48), Bytes(p.master, p.master + 48));
+      EXPECT_EQ(back.ems, ems);
+      EXPECT_EQ(back.psk_len, 0u);
+      EXPECT_EQ(back.age_add, 0u);
+      EXPECT_EQ(back.max_early_data, 0u);
+      EXPECT_EQ(back.issued, p.issued);
+      EXPECT_EQ(back.lifetime, p.lifetime);
+      EXPECT_EQ(Bytes(back.alpn, back.alpn + back.alpn_len), Bytes(p.alpn, p.alpn + p.alpn_len));
+      EXPECT_EQ(Bytes(back.sni, back.sni + back.sni_len), Bytes(p.sni, p.sni + p.sni_len));
+      EXPECT_TRUE(std::search(ticket, ticket + n, p.master, p.master + 8) == ticket + n)
+          << "nothing of the master secret is visible";
+      /* Never opened where a 1.3 PSK is expected, or as any other version. */
+      EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0304), GTLS_ERR_MISMATCH);
+      EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0302), GTLS_ERR_MISMATCH);
+      EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0), GTLS_ERR_MISMATCH);
+    }
+  }
+  /* And a 1.3 ticket is never opened where a 1.2 one is expected. */
+  GTLS_TicketPlain p13 = plain_for(0x1301);
+  unsigned char ticket[GTLS_TICKET_MAX];
+  size_t n = 0;
+  GTLS_TicketPlain back;
+  ASSERT_EQ(t_ticket_seal(keys, 1, 500, nonce12(9).data(), &p13, ticket, sizeof ticket, &n), GTLS_OK);
+  EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0303), GTLS_ERR_MISMATCH);
+  EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0304), GTLS_OK);
+  p13.max_early_data = 100;
+  ASSERT_EQ(t_ticket_seal(keys, 1, 500, nonce12(9).data(), &p13, ticket, sizeof ticket, &n), GTLS_OK);
+  EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, n, &back, 0x0303), GTLS_ERR_MISMATCH) << "nor a version 2 state";
+}
+
+TEST(Ticket12, SealingRefusesA12StateItCannotEncode) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  unsigned char ticket[GTLS_TICKET_MAX];
+  size_t n = 0;
+  GTLS_TicketPlain p = plain12_for(0xc02f);
+  ASSERT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_OK);
+  p.suite = 0x1301;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_ERR_INVALID)
+      << "a 1.3 suite in a 1.2 state";
+  p = plain12_for(0xc02f);
+  p.ems = 2;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_ERR_INVALID);
+  p = plain12_for(0xc02f);
+  p.version = 0x0302;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_ERR_INVALID);
+  p.version = 0;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_ERR_INVALID);
+  GTLS_TicketPlain r = plain_for(0x1301);
+  r.version = 0;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &r, ticket, sizeof ticket, &n), GTLS_ERR_INVALID)
+      << "a 1.3 state that names no version";
+  r.version = 0x0304;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &r, ticket, sizeof ticket, &n), GTLS_OK);
+  GTLS_TicketPlain q = plain_for(0xc02f);
+  q.version = 0x0304;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &q, ticket, sizeof ticket, &n), GTLS_ERR_INVALID)
+      << "a 1.2 suite in a 1.3 state";
+  p = plain12_for(0xc02f);
+  p.lifetime = GTLS_TICKET_LIFETIME_MAX + 1;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_ERR_INVALID);
+  p = plain12_for(0xc02f);
+  ASSERT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, sizeof ticket, &n), GTLS_OK);
+  const size_t need = n;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, need - 1, &n), GTLS_ERR_LIMIT)
+      << "a byte short of room";
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(1).data(), &p, ticket, need, &n), GTLS_OK);
+}
+
+TEST(Ticket12, AnAuthentic12StateTheSealerWouldNotHaveWrittenIsRefusedAtEveryLength) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  const Bytes good = state12_of(0xc030, "h2", "example.test");
+  ASSERT_EQ(open12_bytes(key, forge(key, good)), GTLS_OK);
+  EXPECT_EQ(open12_bytes(key, forge(key, good), 0x0304), GTLS_ERR_MISMATCH);
+  for (size_t n = 0; n < good.size(); n++) {
+    ASSERT_EQ(open12_bytes(key, forge(key, Bytes(good.begin(), good.begin() + static_cast<long>(n)))),
+        GTLS_ERR_MISMATCH) << "the first " << n << " bytes";
+  }
+  { Bytes b = good; b.push_back(0); EXPECT_EQ(open12_bytes(key, forge(key, b)), GTLS_ERR_MISMATCH); }
+  /* The protocol version inside the state must be 1.2's. */
+  for (unsigned v : {0x0304u, 0x0302u, 0x0003u, 0x0300u, 0u}) {
+    Bytes b = good;
+    b[1] = static_cast<unsigned char>(v >> 8);
+    b[2] = static_cast<unsigned char>(v);
+    EXPECT_EQ(open12_bytes(key, forge(key, b)), GTLS_ERR_MISMATCH) << std::hex << v;
+  }
+  /* A suite that is not one of 1.2's six, including 1.3's. */
+  for (unsigned v : {0x1301u, 0xc009u, 0xc031u, 0u, 0xffffu}) {
+    Bytes b = good;
+    b[3] = static_cast<unsigned char>(v >> 8);
+    b[4] = static_cast<unsigned char>(v);
+    EXPECT_EQ(open12_bytes(key, forge(key, b)), GTLS_ERR_MISMATCH) << std::hex << v;
+  }
+  /* The EMS flag is 0 or 1. */
+  for (unsigned v = 0; v < 256; v++) {
+    EXPECT_EQ(open12_bytes(key, forge(key, state12_of(0xc030, "h2", "example.test", 3600, v))),
+        v <= 1 ? GTLS_OK : GTLS_ERR_MISMATCH) << v;
+  }
+  EXPECT_EQ(open12_bytes(key, forge(key, state12_of(0xc030, "", "", GTLS_TICKET_LIFETIME_MAX))), GTLS_OK);
+  EXPECT_EQ(open12_bytes(key, forge(key, state12_of(0xc030, "", "", GTLS_TICKET_LIFETIME_MAX + 1))),
+      GTLS_ERR_MISMATCH);
+  /* The two string lengths over their whole range. */
+  const size_t alpn_at = 1 + 2 + 2 + 48 + 1 + 8 + 4;
+  for (unsigned v = 0; v < 256; v++) {
+    Bytes b = good;
+    b[alpn_at] = static_cast<unsigned char>(v);
+    ASSERT_EQ(open12_bytes(key, forge(key, b)), v == 2 ? GTLS_OK : GTLS_ERR_MISMATCH) << "alpn_len " << v;
+    b = good;
+    b[alpn_at + 3] = static_cast<unsigned char>(v);
+    ASSERT_EQ(open12_bytes(key, forge(key, b)), v == 12 ? GTLS_OK : GTLS_ERR_MISMATCH) << "sni_len " << v;
+  }
+  /* The longest and shortest 1.2 states lie inside the bounds 1.3 set. */
+  const Bytes longest = state12_of(0xc030, std::string(255, 'a'), std::string(255, 'b'));
+  EXPECT_LE(longest.size() + 44, GTLS_TICKET_MAX);
+  EXPECT_EQ(open12_bytes(key, forge(key, longest)), GTLS_OK);
+  const Bytes shortest = state12_of(0xc030, "", "");
+  EXPECT_GE(shortest.size() + 44, GTLS_TICKET_MIN);
+  EXPECT_EQ(open12_bytes(key, forge(key, shortest)), GTLS_OK);
+  /* A 1.3 layout under the 1.2 version byte, and the reverse. */
+  { Bytes b = state_of(0x1301, "h2", "example.test"); b[0] = 3; EXPECT_EQ(open12_bytes(key, forge(key, b)), GTLS_ERR_MISMATCH); }
+  { Bytes b = good; b[0] = 1; EXPECT_EQ(open12_bytes(key, forge(key, b), 0x0304), GTLS_ERR_MISMATCH); }
+}
+
+/* -------------------------------------------------------- TLS 1.2 sessions */
+
+namespace {
+
+GTLS_Session * make_session12(size_t ticket_len, size_t sid_len, uint32_t suite = 0xc02c) {
+  GTLS_Session * s = gtls_session_alloc(gtls_allocator_default(), ticket_len);
+  s->version = 0x0303;
+  s->suite = suite;
+  for (size_t i = 0; i < sizeof s->master12; i++) {
+    s->master12[i] = static_cast<unsigned char>(0x70 + i);
+  }
+  s->ems = 1;
+  for (size_t i = 0; i < ticket_len; i++) {
+    s->ticket[i] = static_cast<unsigned char>(i * 3 + 2);
+  }
+  for (size_t i = 0; i < sid_len; i++) {
+    s->sid[i] = static_cast<unsigned char>(0xe0 + i);
+  }
+  s->sid_len = sid_len;
+  s->lifetime = GTLS_SESSION12_ID_LIFETIME;
+  s->received = 1700000123;
+  std::memcpy(s->host, "www.example.test", 16);
+  s->host_len = 16;
+  std::memcpy(s->alpn, "h2", 2);
+  s->alpn_len = 2;
+  return s;
+}
+
+}  // namespace
+
+TEST(SessionBlob12, ATicketSessionAndAnIdSessionComeBackWithEveryField) {
+  for (uint32_t suite : kSuites12) {
+    for (int by_id = 0; by_id < 2; by_id++) {
+      GTLS_Session * s = by_id ? make_session12(0, 32, suite) : make_session12(200, 0, suite);
+      const Bytes b = blob_of(s);
+      GTLS_Session * back = nullptr;
+
+      ASSERT_EQ(parse_exact(b, nullptr, &back), GTLS_OK) << suite << " " << by_id;
+      EXPECT_EQ(back->version, 0x0303);
+      EXPECT_EQ(back->suite, suite);
+      EXPECT_EQ(Bytes(back->master12, back->master12 + 48), Bytes(s->master12, s->master12 + 48));
+      EXPECT_EQ(back->ems, 1);
+      EXPECT_EQ(back->psk_len, 0u);
+      EXPECT_EQ(Bytes(back->sid, back->sid + back->sid_len), Bytes(s->sid, s->sid + s->sid_len));
+      EXPECT_EQ(Bytes(back->ticket, back->ticket + back->ticket_len), Bytes(s->ticket, s->ticket + s->ticket_len));
+      EXPECT_EQ(back->lifetime, s->lifetime);
+      EXPECT_EQ(back->received, s->received);
+      EXPECT_EQ(Bytes(back->host, back->host + back->host_len), Bytes(s->host, s->host + s->host_len));
+      EXPECT_EQ(Bytes(back->alpn, back->alpn + back->alpn_len), Bytes(s->alpn, s->alpn + s->alpn_len));
+      EXPECT_EQ(blob_of(back), b) << "and it serialises to the same bytes";
+      EXPECT_TRUE(std::search(b.begin(), b.end(), s->master12, s->master12 + 48) != b.end())
+          << "the blob holds the master secret in the clear, as session.h says";
+      GTLS_SessionInfo info;
+      ASSERT_EQ(gtls_session_info(back, &info), GTLS_OK);
+      EXPECT_EQ(info.version, 0x0303);
+      EXPECT_EQ(info.suite, suite);
+      EXPECT_EQ(info.max_early_data, 0u);
+      EXPECT_EQ(info.expires, 1700000123 + static_cast<int64_t>(GTLS_SESSION12_ID_LIFETIME));
+      /* A copy carries the 1.2 fields too. */
+      GTLS_Session * copy = gtls_session_copy(gtls_allocator_default(), back);
+      ASSERT_NE(copy, nullptr);
+      EXPECT_EQ(blob_of(copy), b);
+      gtls_session_free(copy);
+      gtls_session_free(back);
+      gtls_session_free(s);
+    }
+  }
+  GTLS_Session * s13 = make_session(130, 0x1301);
+  GTLS_SessionInfo info;
+  ASSERT_EQ(gtls_session_info(s13, &info), GTLS_OK);
+  EXPECT_EQ(info.version, 0x0304);
+  EXPECT_EQ(info.suite, 0x1301);
+  gtls_session_free(s13);
+}
+
+TEST(SessionBlob12, EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest) {
+  auto check = [](GTLS_Session * s, GTLS_Result want, const char * what) {
+    EXPECT_EQ(parse_exact(blob_of(s)), want) << what;
+    gtls_session_free(s);
+  };
+  check(make_session12(100, 0), GTLS_OK, "a ticket");
+  check(make_session12(0, 1), GTLS_OK, "an id of one byte");
+  check(make_session12(0, 32), GTLS_OK, "an id of 32 bytes");
+  check(make_session12(100, 32), GTLS_ERR_CORRUPT, "both a ticket and an id");
+  check(make_session12(0, 0), GTLS_ERR_CORRUPT, "neither a ticket nor an id");
+  check(make_session12(0, 33), GTLS_ERR_CORRUPT, "an id of 33 bytes");
+  { GTLS_Session * s = make_session12(100, 0); s->ems = 0; check(s, GTLS_ERR_CORRUPT, "no EMS"); }
+  { GTLS_Session * s = make_session12(100, 0); s->ems = 2; check(s, GTLS_ERR_CORRUPT, "an EMS flag of 2"); }
+  { GTLS_Session * s = make_session12(100, 0); s->age_add = 1; check(s, GTLS_ERR_CORRUPT, "an age_add"); }
+  { GTLS_Session * s = make_session12(100, 0); s->max_early_data = 1; check(s, GTLS_ERR_CORRUPT, "an early-data allowance"); }
+  { GTLS_Session * s = make_session12(100, 0); s->suite = 0x1301; check(s, GTLS_ERR_CORRUPT, "a 1.3 suite"); }
+  { GTLS_Session * s = make_session12(100, 0); s->suite = 0xc009; check(s, GTLS_ERR_CORRUPT, "a 1.2 suite not built"); }
+  { GTLS_Session * s = make_session12(100, 0); s->lifetime = GTLS_TICKET_LIFETIME_MAX; check(s, GTLS_OK, "seven days"); }
+  { GTLS_Session * s = make_session12(100, 0); s->lifetime = GTLS_TICKET_LIFETIME_MAX + 1; check(s, GTLS_ERR_CORRUPT, "more"); }
+  { GTLS_Session * s = make_session12(100, 0); s->host_len = 0; check(s, GTLS_ERR_CORRUPT, "no host"); }
+  /* The secret's length byte: only 48 parses under 1.2. */
+  {
+    GTLS_Session * s = make_session12(100, 0);
+    const Bytes good = blob_of(s);
+    const Bytes body(good.begin(), good.end() - 32);
+    const size_t secret_at = 26 + 1 + 16 + 1 + 2;
+    for (unsigned v = 0; v < 256; v++) {
+      Bytes b = body;
+      b[secret_at] = static_cast<unsigned char>(v);
+      EXPECT_EQ(parse_exact(signed_blob(b)) == GTLS_OK, v == 48) << v;
+    }
+    gtls_session_free(s);
+  }
+  /* A secret of a 1.3 hash's length under 1.2, in a blob whose structure is
+   * otherwise sound: only the master secret's length is wrong. */
+  for (uint32_t suite13 : {0x1301u, 0x1302u}) {
+    GTLS_Session * s = make_session(130, suite13);
+    s->age_add = 0;
+    s->max_early_data = 0;
+    Bytes body = blob_of(s);
+    body.resize(body.size() - 32);
+    body[1] = 0x03;
+    body[2] = 0x03;
+    body[3] = 0xc0;
+    body[4] = 0x2f;
+    body[25] = 1;
+    EXPECT_EQ(parse_exact(signed_blob(body)), suite13 == 0x1302u ? GTLS_OK : GTLS_ERR_CORRUPT)
+        << "a secret of " << (suite13 == 0x1302u ? 48 : 32) << " bytes under 1.2";
+    gtls_session_free(s);
+  }
+  /* An id session is bounded by its id, not the ticket limit: the largest
+   * one parses under a ticket limit below 32 bytes, and a byte more does not. */
+  {
+    GTLS_Limits l;
+    gtls_limits_default(&l);
+    l.max_ticket_bytes = 1;
+    GTLS_Session * s = make_session12(0, 32);
+    s->host_len = 255;
+    std::memset(s->host, 'h', 255);
+    s->alpn_len = 255;
+    std::memset(s->alpn, 'a', 255);
+    const Bytes biggest = blob_of(s);
+    EXPECT_EQ(parse_exact(biggest, &l), GTLS_OK) << "the largest id session";
+    Bytes more = biggest;
+    more.push_back(0);
+    EXPECT_EQ(parse_exact(more, &l), GTLS_ERR_LIMIT);
+    gtls_session_free(s);
+  }
+  /* A 1.3 session that claims an id is not one. */
+  { GTLS_Session * s = make_session(130, 0x1301); s->sid_len = 4; check(s, GTLS_ERR_CORRUPT, "a 1.3 session with an id"); }
 }
 
 /* ---------------------------------------------------- the context's config */

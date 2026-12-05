@@ -468,6 +468,7 @@ TEST(Context12, AOneTwoOnlyConnectionTakesNoSession) {
   w.build();
   GTLS_Session * s = gtls_session_alloc(nullptr, 16);
   ASSERT_NE(s, nullptr);
+  s->version = 0x0304;
   s->suite = GTLS_SUITE_AES_128_GCM_SHA256;
   s->psk_len = 32;
   s->lifetime = 3600;

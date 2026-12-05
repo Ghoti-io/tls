@@ -654,7 +654,7 @@ static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume 
     const GTLS_PskEntry * en = &o->psk_offer.entries[i];
     int good;
 
-    if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, en->identity,
+    if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, en->identity,
             en->identity_len, t, &c->scratch.ticket) != GTLS_OK) {
       continue;
     }
@@ -1635,6 +1635,7 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
 
     memset(p, 0, sizeof *p);
     memset(&t, 0, sizeof t);
+    p->version = 0x0304u;
     p->suite = (uint32_t)c->suite;
     p->psk_len = hlen;
     result = gtls_resumption_psk(hash, c->sec.schedule.res, &nonce, 1, p->psk);

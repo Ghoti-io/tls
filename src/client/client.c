@@ -1776,6 +1776,7 @@ static GTLS_Result keep_ticket(GTLS_Conn * c, const GTLS_NewSessionTicket * t, i
   if (s == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
   }
+  s->version = 0x0304u;
   s->suite = (uint32_t)c->suite;
   s->psk_len = gtls_hash_len(hash);
   result = gtls_resumption_psk(hash, c->sec.schedule.res, t->nonce, t->nonce_len, s->psk);

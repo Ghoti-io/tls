@@ -69,10 +69,10 @@ inline bool zero_bytes(const void * p, size_t n) {
 }
 
 inline GTLS_Result f_ticket_open(const GTLS_TicketKey * keys, size_t count, int64_t now,
-    const unsigned char * ticket, size_t len, GTLS_TicketPlain * out) {
+    const unsigned char * ticket, size_t len, GTLS_TicketPlain * out, uint16_t version = 0x0304) {
   GTLS_TicketScratch w;
   std::memset(&w, 0, sizeof w);
-  GTLS_Result r = gtls_ticket_open(keys, count, now, ticket, len, out, &w);
+  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w);
   if (!zero_bytes(&w, sizeof w)) {
     die("gtls_ticket_open left its work area");
   }
@@ -1505,8 +1505,9 @@ inline int resume_one(const uint8_t * data, size_t size) {
  * The session blob and the ticket. Input: an options byte (bits 0-1 which:
  * 0 a blob to parse, 1 bytes to open as a ticket, 2 a state to seal and open,
  * 3 a session to serialise and parse; bits 2-3 the suite; bits 4-6 the cap on
- * a ticket; bit 7, with 2, the clocks of a freshness check taken from the
- * input), then bytes. The tickets of 1 are opened under a key whose name is
+ * a ticket, which only 0 reads; bit 6, with 2 and 3, a TLS 1.2 state or
+ * session instead of a 1.3 one; bit 7, with 2, the clocks of a freshness
+ * check taken from the input), then bytes. The tickets of 1 are opened under a key whose name is
  * 0x42 and whose bytes are 0x24; the seeds hold tickets sealed under it with
  * states the sealer would not write.
  */
@@ -1558,7 +1559,8 @@ inline int session_one(const uint8_t * data, size_t size) {
     }
     case 1: {
       GTLS_TicketPlain p;
-      if (f_ticket_open(&key, 1, 100, body, len, &p) == GTLS_OK) {
+      if (f_ticket_open(&key, 1, 100, body, len, &p) == GTLS_OK ||
+          f_ticket_open(&key, 1, 100, body, len, &p, 0x0303) == GTLS_OK) {
         die("arbitrary bytes opened as a ticket");
       }
       /* The same bytes behind the key's own name, which is the one thing a forger has. */
@@ -1570,23 +1572,34 @@ inline int session_one(const uint8_t * data, size_t size) {
             static_cast<std::ptrdiff_t>(named.size()));
         named.swap(joined);
       }
-      if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p) == GTLS_OK) {
+      if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p) == GTLS_OK ||
+          f_ticket_open(&key, 1, 100, named.data(), named.size(), &p, 0x0303) == GTLS_OK) {
         die("bytes behind a key's name opened as a ticket");
       }
       break;
     }
     case 2: {
       GTLS_TicketPlain p;
+      /* With bit 6, a TLS 1.2 state (3); without it, a 1.3 one (1 or 2). */
+      const bool tls12 = (opt & 0x40u) != 0;
+      const uint16_t version = tls12 ? 0x0303 : 0x0304;
       std::memset(&p, 0, sizeof p);
-      p.suite = suite;
-      p.psk_len = gtls_hash_len(gtls_suite_hash(suite));
-      for (size_t i = 0; i < p.psk_len && i < len; i++) p.psk[i] = body[i];
-      p.age_add = len >= 4 ? (static_cast<uint32_t>(body[0]) << 24) | (static_cast<uint32_t>(body[1]) << 16) |
-                                 (static_cast<uint32_t>(body[2]) << 8) | body[3]
-                           : 7u;
+      p.version = version;
+      if (tls12) {
+        p.suite = 0xc02bu + static_cast<uint32_t>(len % 2u);   /* ECDHE_ECDSA_AES_128/256_GCM */
+        for (size_t i = 0; i < sizeof p.master; i++) p.master[i] = i < len ? body[i] : static_cast<unsigned char>(i);
+        p.ems = static_cast<int>(len % 2u);
+      } else {
+        p.suite = suite;
+        p.psk_len = gtls_hash_len(gtls_suite_hash(suite));
+        for (size_t i = 0; i < p.psk_len && i < len; i++) p.psk[i] = body[i];
+        p.age_add = len >= 4 ? (static_cast<uint32_t>(body[0]) << 24) | (static_cast<uint32_t>(body[1]) << 16) |
+                                   (static_cast<uint32_t>(body[2]) << 8) | body[3]
+                             : 7u;
+        p.max_early_data = len % 3u == 0 ? 0u : static_cast<uint32_t>(len) * 100u;   /* sealed as state 1 or 2 */
+      }
       p.issued = 500;
       p.lifetime = 1u + static_cast<uint32_t>(len % 1000u);
-      p.max_early_data = len % 3u == 0 ? 0u : static_cast<uint32_t>(len) * 100u;   /* sealed as state 1 or 2 */
       p.alpn_len = len < 100 ? len : 100;
       std::memcpy(p.alpn, body, p.alpn_len);
       p.sni_len = len < 200 ? len / 2 : 100;
@@ -1600,7 +1613,9 @@ inline int session_one(const uint8_t * data, size_t size) {
           n > GTLS_TICKET_MAX || n < GTLS_TICKET_MIN) {
         die("a state could not be sealed");
       }
-      if (f_ticket_open(&key, 1, 500, ticket, n, &back) != GTLS_OK || back.suite != p.suite ||
+      if (f_ticket_open(&key, 1, 500, ticket, n, &back, version) != GTLS_OK || back.suite != p.suite ||
+          back.version != p.version || back.ems != p.ems ||
+          std::memcmp(back.master, p.master, sizeof p.master) != 0 ||
           back.psk_len != p.psk_len || std::memcmp(back.psk, p.psk, p.psk_len) != 0 ||
           back.age_add != p.age_add || back.issued != p.issued || back.lifetime != p.lifetime ||
           back.max_early_data != p.max_early_data ||
@@ -1608,8 +1623,11 @@ inline int session_one(const uint8_t * data, size_t size) {
           back.sni_len != p.sni_len || std::memcmp(back.sni, p.sni, p.sni_len) != 0) {
         die("a sealed state does not open to itself");
       }
+      if (f_ticket_open(&key, 1, 500, ticket, n, &back, tls12 ? 0x0304 : 0x0303) == GTLS_OK) {
+        die("a ticket opened as the other protocol version's");
+      }
       ticket[(len * 7u) % n] ^= static_cast<unsigned char>(1u << (opt & 7u));
-      if (f_ticket_open(&key, 1, 500, ticket, n, &back) == GTLS_OK) {
+      if (f_ticket_open(&key, 1, 500, ticket, n, &back, version) == GTLS_OK) {
         die("a ticket with a bit changed opened");
       }
       /* Freshness never throws or loops, whatever the clocks. */
@@ -1636,12 +1654,21 @@ inline int session_one(const uint8_t * data, size_t size) {
     default: {
       GTLS_Session * s = gtls_session_alloc(gtls_allocator_default(), 1u + (len % 200u));
       if (s == nullptr) die("alloc");
-      s->suite = suite;
-      s->psk_len = gtls_hash_len(gtls_suite_hash(suite));
-      for (size_t i = 0; i < s->psk_len; i++) s->psk[i] = i < len ? body[i] : static_cast<unsigned char>(i);
+      if ((opt & 0x40u) != 0) {
+        /* A TLS 1.2 ticket session: a master secret, EMS, no age_add. */
+        s->version = 0x0303;
+        s->suite = 0xc02fu;
+        s->ems = 1;
+        for (size_t i = 0; i < sizeof s->master12; i++) s->master12[i] = i < len ? body[i] : static_cast<unsigned char>(i);
+      } else {
+        s->version = 0x0304;
+        s->suite = suite;
+        s->psk_len = gtls_hash_len(gtls_suite_hash(suite));
+        for (size_t i = 0; i < s->psk_len; i++) s->psk[i] = i < len ? body[i] : static_cast<unsigned char>(i);
+        s->age_add = static_cast<uint32_t>(len) * 2654435761u;
+      }
       for (size_t i = 0; i < s->ticket_len; i++) s->ticket[i] = i < len ? body[i] : 0;
       s->lifetime = static_cast<uint32_t>(len) % (GTLS_TICKET_LIFETIME_MAX + 1u);
-      s->age_add = static_cast<uint32_t>(len) * 2654435761u;
       s->received = static_cast<int64_t>(len) << 20;
       s->host_len = 1u + (len % 255u);
       for (size_t i = 0; i < s->host_len; i++) s->host[i] = static_cast<unsigned char>('a' + i % 26);
@@ -1654,7 +1681,8 @@ inline int session_one(const uint8_t * data, size_t size) {
       gtls_limits_default(&wide);
       GTLS_Session * back = nullptr;
       if (gtls_session_parse(nullptr, &wide, blob.data(), n, &back) != GTLS_OK) die("a serialised session does not parse");
-      if (back->suite != s->suite || back->psk_len != s->psk_len ||
+      if (back->suite != s->suite || back->version != s->version || back->ems != s->ems ||
+          std::memcmp(back->master12, s->master12, sizeof s->master12) != 0 || back->psk_len != s->psk_len ||
           std::memcmp(back->psk, s->psk, s->psk_len) != 0 || back->ticket_len != s->ticket_len ||
           std::memcmp(back->ticket, s->ticket, s->ticket_len) != 0 || back->host_len != s->host_len ||
           back->received != s->received || back->age_add != s->age_add) {

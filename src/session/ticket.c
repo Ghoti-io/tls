@@ -47,6 +47,15 @@ _Static_assert(sizeof ticket_label - 1u + GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET
  * which the decoder reads before it checks anything else. */
 _Static_assert(GTLS_TICKET_MIN - GTLS_TICKET_KEY_NAME_LEN - GTLS_TICKET_NONCE_LEN - GTLS_TICKET_TAG_LEN >= 1u + 2u + 1u,
     "the shortest state holds the fixed head");
+/* The 1.2 state lies inside the 1.3 state's bounds, so adding it moved
+ * neither: a ticket of either kind is between the two lengths 1.3 set. */
+_Static_assert(GTLS_TICKET_PLAIN12_MAX <= GTLS_TICKET_PLAIN13_MAX && GTLS_TICKET_PLAIN12_MIN >= GTLS_TICKET_PLAIN13_MIN,
+    "the 1.2 state fits the 1.3 state's length bounds");
+/* The decoder reads a whole fixed head and then two length-prefixed strings
+ * of up to 255 bytes before it compares the cursor with the state's length;
+ * the work area's slack past the longest state covers that from the shortest. */
+_Static_assert(1u + 2u + 2u + GTLS_TLS12_MASTER_LEN + 1u + 8u + 4u + 1u + 255u + 1u + 255u <=
+        GTLS_TICKET_PLAIN_MAX + 256u, "a 1.2 decode never reads past the work area");
 
 static size_t build_aad(unsigned char * aad, const unsigned char * name,
     const unsigned char * nonce) {
@@ -114,29 +123,51 @@ GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
   GTLS_Result result;
 
   if (key == NULL || nonce == NULL || p == NULL || out == NULL || out_len == NULL ||
-      w == NULL || gtls_suite_hash(p->suite) == GTLS_HASH_NONE ||
-      p->psk_len != gtls_hash_len(gtls_suite_hash(p->suite)) ||
-      p->alpn_len > sizeof p->alpn || p->sni_len > sizeof p->sni ||
+      w == NULL || p->alpn_len > sizeof p->alpn || p->sni_len > sizeof p->sni ||
       p->lifetime > GTLS_TICKET_LIFETIME_MAX) {
     return GTLS_ERR_INVALID;
   }
+  if (p->version == 0x0303u) {
+    if (!gtls_tls12_suite_params(p->suite, NULL, NULL, NULL, NULL) ||
+        (p->ems != 0 && p->ems != 1)) {
+      return GTLS_ERR_INVALID;
+    }
+  } else if (p->version != 0x0304u || gtls_suite_hash(p->suite) == GTLS_HASH_NONE ||
+             p->psk_len != gtls_hash_len(gtls_suite_hash(p->suite))) {
+    return GTLS_ERR_INVALID;
+  }
   plain = w->plain;
-  plain[n++] = (unsigned char)(p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY
-                                                     : GTLS_TICKET_STATE_VERSION);
-  plain[n++] = (unsigned char)(p->suite >> 8);
-  plain[n++] = (unsigned char)p->suite;
-  plain[n++] = (unsigned char)p->psk_len;
-  memcpy(plain + n, p->psk, p->psk_len);
-  n += p->psk_len;
-  put32(plain + n, p->age_add);
-  n += 4;
-  put64(plain + n, p->issued);
-  n += 8;
-  put32(plain + n, p->lifetime);
-  n += 4;
-  if (p->max_early_data != 0) {
-    put32(plain + n, p->max_early_data);
+  if (p->version == 0x0303u) {
+    plain[n++] = (unsigned char)GTLS_TICKET_STATE_VERSION_TLS12;
+    plain[n++] = 0x03;
+    plain[n++] = 0x03;
+    plain[n++] = (unsigned char)(p->suite >> 8);
+    plain[n++] = (unsigned char)p->suite;
+    memcpy(plain + n, p->master, GTLS_TLS12_MASTER_LEN);
+    n += GTLS_TLS12_MASTER_LEN;
+    plain[n++] = (unsigned char)p->ems;
+    put64(plain + n, p->issued);
+    n += 8;
+    put32(plain + n, p->lifetime);
     n += 4;
+  } else {
+    plain[n++] = (unsigned char)(p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY
+                                                       : GTLS_TICKET_STATE_VERSION);
+    plain[n++] = (unsigned char)(p->suite >> 8);
+    plain[n++] = (unsigned char)p->suite;
+    plain[n++] = (unsigned char)p->psk_len;
+    memcpy(plain + n, p->psk, p->psk_len);
+    n += p->psk_len;
+    put32(plain + n, p->age_add);
+    n += 4;
+    put64(plain + n, p->issued);
+    n += 8;
+    put32(plain + n, p->lifetime);
+    n += 4;
+    if (p->max_early_data != 0) {
+      put32(plain + n, p->max_early_data);
+      n += 4;
+    }
   }
   plain[n++] = (unsigned char)p->alpn_len;
   memcpy(plain + n, p->alpn, p->alpn_len);
@@ -168,8 +199,8 @@ GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
 }
 
 GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
-    int64_t now, const unsigned char * ticket, size_t len, GTLS_TicketPlain * out,
-    GTLS_TicketScratch * w) {
+    int64_t now, uint16_t want, const unsigned char * ticket, size_t len,
+    GTLS_TicketPlain * out, GTLS_TicketScratch * w) {
   const GTLS_TicketKey * key = NULL;
   unsigned char * plain;
   GTLS_TicketPlain * t;
@@ -218,27 +249,54 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
    * twice, and no test could tell the first from the second). */
   memset(t, 0, sizeof *t);
   version = plain[at++];
-  if (version != GTLS_TICKET_STATE_VERSION && version != GTLS_TICKET_STATE_VERSION_EARLY) {
-    goto done;
-  }
-  t->suite = ((uint32_t)plain[at] << 8) | plain[at + 1u];
-  at += 2;
-  t->psk_len = plain[at++];
-  if (gtls_suite_hash(t->suite) == GTLS_HASH_NONE ||
-      t->psk_len != gtls_hash_len(gtls_suite_hash(t->suite))) {
-    goto done;
-  }
-  memcpy(t->psk, plain + at, t->psk_len);
-  at += t->psk_len;
-  t->age_add = get32(plain + at);
-  at += 4;
-  t->issued = get64(plain + at);
-  at += 8;
-  t->lifetime = get32(plain + at);
-  at += 4;
-  if (version == GTLS_TICKET_STATE_VERSION_EARLY) {
-    t->max_early_data = get32(plain + at);
+  if (version == GTLS_TICKET_STATE_VERSION_TLS12) {
+    /* A 1.2 state is opened only where a 1.2 ticket is expected. */
+    if (want != 0x0303u || plain[at] != 0x03u || plain[at + 1u] != 0x03u) {
+      goto done;
+    }
+    at += 2;
+    t->version = 0x0303u;
+    t->suite = ((uint32_t)plain[at] << 8) | plain[at + 1u];
+    at += 2;
+    if (!gtls_tls12_suite_params(t->suite, NULL, NULL, NULL, NULL)) {
+      goto done;
+    }
+    memcpy(t->master, plain + at, GTLS_TLS12_MASTER_LEN);
+    at += GTLS_TLS12_MASTER_LEN;
+    t->ems = plain[at++];
+    if (t->ems > 1) {
+      goto done;
+    }
+    t->issued = get64(plain + at);
+    at += 8;
+    t->lifetime = get32(plain + at);
     at += 4;
+  } else {
+    /* And a 1.3 one only where a 1.3 PSK is. */
+    if (want != 0x0304u ||
+        (version != GTLS_TICKET_STATE_VERSION && version != GTLS_TICKET_STATE_VERSION_EARLY)) {
+      goto done;
+    }
+    t->version = 0x0304u;
+    t->suite = ((uint32_t)plain[at] << 8) | plain[at + 1u];
+    at += 2;
+    t->psk_len = plain[at++];
+    if (gtls_suite_hash(t->suite) == GTLS_HASH_NONE ||
+        t->psk_len != gtls_hash_len(gtls_suite_hash(t->suite))) {
+      goto done;
+    }
+    memcpy(t->psk, plain + at, t->psk_len);
+    at += t->psk_len;
+    t->age_add = get32(plain + at);
+    at += 4;
+    t->issued = get64(plain + at);
+    at += 8;
+    t->lifetime = get32(plain + at);
+    at += 4;
+    if (version == GTLS_TICKET_STATE_VERSION_EARLY) {
+      t->max_early_data = get32(plain + at);
+      at += 4;
+    }
   }
   t->alpn_len = plain[at++];
   if (t->lifetime > GTLS_TICKET_LIFETIME_MAX) {

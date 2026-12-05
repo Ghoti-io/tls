@@ -1181,6 +1181,7 @@ namespace {
 /** A copy of @p from whose ticket is @p len bytes: the first bytes of the real one, then filler. */
 GTLS_Session * with_ticket_len(const GTLS_Session * from, size_t len) {
   GTLS_Session * s = gtls_session_alloc(gtls_allocator_default(), len);
+  s->version = from->version;
   s->suite = from->suite;
   s->lifetime = from->lifetime;
   s->age_add = from->age_add;

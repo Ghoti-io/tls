@@ -175,6 +175,14 @@ def ticket_state(suite=0x1301, psk_len=None, age_add=0, issued=1700000000 - 4, l
     return st + tail
 
 
+def ticket12_state(suite=0xc02f, protocol=0x0303, ems=1, issued=1700000000 - 4, lifetime=3600,
+                   alpn=b"", sni=b"server"):
+    """The state of a TLS 1.2 ticket (session/ticket.c, version 3)."""
+    st = bytes([3]) + struct.pack(">HH", protocol, suite) + bytes([0x56]) * 48 + bytes([ems])
+    st += struct.pack(">qI", issued, lifetime)
+    return st + bytes([len(alpn)]) + alpn + bytes([len(sni)]) + sni
+
+
 def seal_ticket(name_byte, key_byte, state, nonce_seed=1):
     """A ticket as the library writes it: name, nonce, ciphertext, tag."""
     name = bytes([name_byte]) * 16
@@ -716,14 +724,22 @@ def main():
     rs["retry-names-another-hash"] = bytes([0x1f]) + flip(1, 45, 0x03)
 
     # The session blob and the ticket. The blob is the format in session.h:
-    # version 1, the fields, the ticket and PSK, and a SHA-256 of all of it.
+    # version 2, the fields (the protocol version among them), the secret, a
+    # 1.2 session's id, the ticket, and a SHA-256 of all of it.
     def blob(suite=0x1301, psk=b"\x11" * 32, ticket=b"\x22" * 120, host=b"example.test",
-             alpn=b"h2", lifetime=7200, age_add=0xa1b2c3d4, early=0, received=1700000000):
-        body = bytes([1]) + struct.pack(">HIII", suite, lifetime, age_add, early)
-        body += struct.pack(">q", received)
+             alpn=b"h2", lifetime=7200, age_add=0xa1b2c3d4, early=0, received=1700000000,
+             version=0x0304, ems=0, sid=b""):
+        body = bytes([2]) + struct.pack(">HHIII", version, suite, lifetime, age_add, early)
+        body += struct.pack(">q", received) + bytes([ems])
         body += bytes([len(host)]) + host + bytes([len(alpn)]) + alpn
-        body += bytes([len(psk)]) + psk + struct.pack(">H", len(ticket)) + ticket
+        body += bytes([len(psk)]) + psk + bytes([len(sid)]) + sid
+        body += struct.pack(">H", len(ticket)) + ticket
         return body + hashlib.sha256(body).digest()
+
+    def blob12(**kw):
+        args = dict(suite=0xc02f, psk=b"\x66" * 48, version=0x0303, ems=1, age_add=0)
+        args.update(kw)
+        return blob(**args)
 
     se = seeds["session"]
     good = blob()
@@ -744,11 +760,24 @@ def main():
     se["blob-bigger-than-the-limit-allows"] = bytes([0x00]) + blob(ticket=b"\x22" * 700)
     se["blob-time-too-late"] = bytes([0x70]) + blob(received=2 ** 63 - 1)
     se["blob-last-time-that-fits"] = bytes([0x70]) + blob(received=2 ** 63 - 1 - 7200)
+    se["blob-old-version"] = bytes([0x70, 1]) + good[1:]
+    se["blob12-ticket"] = bytes([0x70]) + blob12()
+    se["blob12-id"] = bytes([0x70]) + blob12(ticket=b"", sid=b"\x77" * 32, lifetime=86400)
+    se["blob12-ticket-and-id"] = bytes([0x70]) + blob12(sid=b"\x77" * 32)
+    se["blob12-no-ems"] = bytes([0x70]) + blob12(ems=0)
+    se["blob12-short-secret"] = bytes([0x70]) + blob12(psk=b"\x66" * 32)
+    se["blob12-suite-of-13"] = bytes([0x70]) + blob12(suite=0x1301)
     # Tickets sealed under session_one's key (name 0x42, bytes 0x24) with a state
     # the sealer would not write: each fails a different check of the decode.
     def bad_ticket(state):
         return bytes([0x71]) + seal_ticket(0x42, 0x24, state)
-    se["ticket-state-version"] = bad_ticket(ticket_state(version=3))
+    se["ticket-state-version"] = bad_ticket(ticket_state(version=4))
+    se["ticket-state-tls12"] = bad_ticket(ticket12_state())
+    se["ticket-state-tls12-ems-2"] = bad_ticket(ticket12_state(ems=2))
+    se["ticket-state-tls12-version-13"] = bad_ticket(ticket12_state(protocol=0x0304))
+    se["ticket-state-tls12-suite-of-13"] = bad_ticket(ticket12_state(suite=0x1301))
+    se["seal-tls12"] = bytes([0x72 | 0x40]) + bytes(range(1, 100))
+    se["serialise-tls12"] = bytes([0x73 | 0x40]) + bytes(range(1, 70))
     se["ticket-state-v2-without-allowance"] = bad_ticket(ticket_state(version=2))
     se["ticket-state-v2-short-allowance"] = bad_ticket(ticket_state(early=7)[:55])
     se["ticket-state-unknown-suite"] = bad_ticket(ticket_state(suite=0x1234, psk_len=32))

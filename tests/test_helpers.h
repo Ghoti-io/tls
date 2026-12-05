@@ -245,10 +245,10 @@ inline GTLS_Result t_record_next_secret(uint32_t suite, const void * secret, voi
 }
 
 inline GTLS_Result t_ticket_open(const GTLS_TicketKey * keys, size_t count, int64_t now,
-    const unsigned char * ticket, size_t len, GTLS_TicketPlain * out) {
+    const unsigned char * ticket, size_t len, GTLS_TicketPlain * out, uint16_t version = 0x0304) {
   GTLS_TicketScratch w;
   std::memset(&w, 0, sizeof w);
-  GTLS_Result r = gtls_ticket_open(keys, count, now, ticket, len, out, &w);
+  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w);
   EXPECT_TRUE(all_zero(&w, sizeof w)) << "gtls_ticket_open left its work area";
   return r;
 }

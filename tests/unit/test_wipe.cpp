@@ -492,11 +492,41 @@ TEST(WipeResume, ARefusedBinderLeavesNoSecretBehindEither) {
   gtls_session_free(session);
 }
 
+TEST(WipeResume, AFreedTls12SessionLeavesNeitherTheMasterSecretNorItsIdBehind) {
+  TestAlloc alloc;
+  Watch watch;
+  for (size_t ticket_len : {static_cast<size_t>(0), static_cast<size_t>(64)}) {
+    GTLS_Session * s = gtls_session_alloc(&alloc.a, ticket_len);
+    ASSERT_NE(s, nullptr);
+    s->version = 0x0303;
+    s->suite = 0xc02f;
+    s->ems = 1;
+    std::memset(s->master12, 0x5c, sizeof s->master12);
+    if (ticket_len == 0) {
+      std::memset(s->sid, 0x4b, 32);
+      s->sid_len = 32;
+      watch.secrets = {Bytes(48, 0x5c), Bytes(32, 0x4b)};
+    } else {
+      std::memset(s->ticket, 0x6e, ticket_len);
+      watch.secrets = {Bytes(48, 0x5c), Bytes(64, 0x6e)};
+    }
+    /* A copy, as gtls_conn_session hands out, is wiped as the original is. */
+    GTLS_Session * copy = gtls_session_copy(&alloc.a, s);
+    ASSERT_NE(copy, nullptr);
+    watch.install(alloc);
+    gtls_session_free(copy);
+    gtls_session_free(s);
+    EXPECT_EQ(watch.found, 0) << ticket_len;
+    EXPECT_EQ(alloc.live, 0);
+  }
+}
+
 TEST(WipeResume, AFreedSessionLeavesNeitherThePskNorTheTicketBehind) {
   TestAlloc alloc;
   Watch watch;
   GTLS_Session * s = gtls_session_alloc(&alloc.a, 64);
   ASSERT_NE(s, nullptr);
+  s->version = 0x0304;
   s->suite = GTLS_SUITE_AES_128_GCM_SHA256;
   s->psk_len = 32;
   std::memset(s->psk, 0x5d, 32);
