@@ -765,7 +765,7 @@ struct ServerRandom {
       return GTLS_OK;
     }
     unsigned char * p = static_cast<unsigned char *>(out);
-    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next() | 1u);
+    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next());
     return GTLS_OK;
   }
 };
@@ -833,7 +833,7 @@ struct Pcg12Random {
   static GTLS_Result fn(void * user, void * out, size_t n) {
     Pcg12Random * self = static_cast<Pcg12Random *>(user);
     unsigned char * p = static_cast<unsigned char *>(out);
-    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next() | 1u);
+    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next());
     return GTLS_OK;
   }
 };
@@ -1946,7 +1946,7 @@ struct PumpRandom {
   static GTLS_Result fn(void * user, void * out, size_t n) {
     PumpRandom * self = static_cast<PumpRandom *>(user);
     unsigned char * p = static_cast<unsigned char *>(out);
-    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next() | 1u);
+    for (size_t i = 0; i < n; i++) p[i] = static_cast<unsigned char>(self->pcg.next());
     return GTLS_OK;
   }
 };
