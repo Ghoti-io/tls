@@ -977,7 +977,12 @@ asks to renegotiate, which this server never does: it is answered with a
 warning `no_renegotiation` (RFC 5746 section 4.2) and discarded unread, so
 that a malformed one costs its sender no more than a well-formed one, up to
 `max_renegotiations`, past which it is `GTLS_ERR_LIMIT` with
-`unexpected_message`. Any other handshake message is `unexpected_message`.
+`unexpected_message`. The warning is owed, never sent, until the server's own
+ChangeCipherSpec and Finished have gone: a client's Finished and a
+renegotiating ClientHello can arrive in one feed, and the warning then follows
+the server's flight, sealed under its keys (the client's warning has the same
+rule, though a HelloRequest it answers can only come after its flight). Any
+other handshake message is `unexpected_message`.
 No NewSessionTicket is ever sent on a 1.2 connection, whatever the ticket
 keys; TLS 1.2 resumption is not built.
 

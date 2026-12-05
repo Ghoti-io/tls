@@ -1084,6 +1084,43 @@ TEST(Server12After, AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap) {
   EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
+TEST(Server12After, ARenegotiationInTheFeedThatFinishesWaitsForTheServersFlight) {
+  /* The client's Finished and a renegotiating ClientHello in one feed: the
+   * server's ChangeCipherSpec and Finished go out first, and the warning
+   * after them, sealed under the server's keys, never in the clear ahead. */
+  Answered a;
+  ASSERT_EQ(give(a.p, a.p.s, a.cke()), GTLS_OK);
+  ASSERT_EQ(give(a.p, a.p.s, a.ccs()), GTLS_OK);
+  Bytes both = a.fin();
+  Bytes ch = seal_as(a.p.c.conn, GTLS_CT_HANDSHAKE, Hello12().build12());
+  both.insert(both.end(), ch.begin(), ch.end());
+  size_t used = 0;
+  ASSERT_EQ(gtls_conn_stream_feed(a.p.s.conn, both.data(), both.size(), a.p.now, &used), GTLS_OK);
+  EXPECT_EQ(used, both.size()) << "both records in the one call";
+  ASSERT_TRUE(gtls_conn_is_connected(a.p.s.conn));
+  std::vector<Record12> recs = split_records(stream_out(a.p.s.conn));
+  ASSERT_EQ(recs.size(), 3u);
+  EXPECT_EQ(recs[0].type, GTLS_CT_CHANGE_CIPHER_SPEC);
+  EXPECT_EQ(recs[0].body, Bytes{1});
+  const unsigned types[2] = {GTLS_CT_HANDSHAKE, GTLS_CT_ALERT};
+  Bytes pts[2];
+  for (int i = 0; i < 2; i++) {
+    const Record12 & r = recs[1 + i];
+    ASSERT_EQ(r.type, types[i]);
+    Bytes header{static_cast<unsigned char>(r.type), 3, 3, static_cast<unsigned char>(r.body.size() >> 8),
+        static_cast<unsigned char>(r.body.size())};
+    Bytes pt(r.body.size());
+    size_t n = 0;
+    ASSERT_EQ(gtls_record12_open(&a.p.c.conn->sec.rd, header.data(), r.body.data(), r.body.size(),
+                  pt.data(), &n), GTLS_OK)
+        << "sealed under the server's keys, in order";
+    pts[i].assign(pt.begin(), pt.begin() + n);
+  }
+  ASSERT_FALSE(pts[0].empty());
+  EXPECT_EQ(pts[0][0], GTLS_HS_FINISHED);
+  EXPECT_EQ(pts[1], (Bytes{1, GTLS_ALERT_NO_RENEGOTIATION}));
+}
+
 TEST(Server12After, AnyOtherHandshakeMessageIsUnexpected) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   for (unsigned type : {0u, 4u, 11u, 15u, 16u, 20u, 24u}) {

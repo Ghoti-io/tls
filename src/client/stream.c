@@ -189,10 +189,20 @@ GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned descr
  * not fit waits for the next flush. None is sent after close_notify, or
  * under the key's last record number, which is close_notify's: from there
  * they are dropped, and the close that follows says more than they would.
+ *
+ * None goes out before this end's own flight has: a server can be handed the
+ * client's Finished and a renegotiating ClientHello in one feed, and its
+ * ChangeCipherSpec and Finished are still queued then. The warning is owed
+ * until the flush that sends them, and only ever sealed under this end's 1.2
+ * application keys, never in the clear ahead of them.
  */
 static GTLS_Result send_owed12(GTLS_Conn * c) {
   GTLS_Result result;
 
+  if (c->version != 0x0303u || c->wr_epoch != GTLS_EPOCH_APPLICATION ||
+      c->out[GTLS_EPOCH_INITIAL].len != 0 || c->out[GTLS_EPOCH_HANDSHAKE].len != 0) {
+    return GTLS_OK; /* owed: the flush that sends this end's flight sends it after */
+  }
   while (c->noreneg_owed > 0) {
     if (c->local_closed || c->sec.wr.seq + 1u >= c->sec.wr.limit) {
       c->noreneg_owed = 0;
