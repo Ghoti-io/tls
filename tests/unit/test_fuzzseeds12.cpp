@@ -695,6 +695,8 @@ TEST(FuzzSeeds12, TheRecordingsAreWhatTheEndpointsSayNow) {
     if (write) {
       std::ofstream out(path, std::ios::binary);
       out << r.text();
+      out.close();
+      EXPECT_TRUE(out.good()) << path << " could not be written";
       continue;
     }
     const std::string have = read_file(path);
