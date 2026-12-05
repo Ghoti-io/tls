@@ -348,24 +348,12 @@ TEST(RetryClientHello, ReplacesTheShareAddsTheCookieAndKeepsTheRest) {
 
 TEST(RetryClientHello, CookieOnlyKeepsTheShareAndCookieGoesBeforePskModes) {
   GTLS_HelloParams p = params();
-  Bytes m1 = build(p);
-  /* Splice a psk_key_exchange_modes extension in before key_share, to see
-   * where the cookie lands relative to it. */
+  /* Every 1.3 hello carries psk_key_exchange_modes, offer or not, so this
+   * one sees where the cookie lands relative to it. */
+  Bytes m = build(p);
   GTLS_ClientHello h;
-  ASSERT_EQ(parse_hello(m1, &h), GTLS_OK);
-  Bytes body = body_of(m1);
-  Bytes prefix(body.begin(), body.begin() + h.prefix_len);
-  std::vector<Bytes> exts;
-  for (size_t i = 0; i < h.ext_count; i++) {
-    exts.push_back(ext(h.exts[i].type, Bytes(h.exts[i].data, h.exts[i].data + h.exts[i].len)));
-  }
-  exts.push_back(ext(GTLS_EXT_PSK_KEY_EXCHANGE_MODES, Bytes{1, 1}));
-  Bytes body2 = prefix;
-  put(body2, ext_block(exts));
-  Bytes m;
-  m.push_back(1);
-  put24(m, body2.size());
-  put(m, body2);
+  ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+  ASSERT_NE(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_PSK_KEY_EXCHANGE_MODES), nullptr);
 
   const Bytes cookie = {1, 2, 3};
   GTLS_Buf b;
@@ -394,7 +382,26 @@ TEST(RetryClientHello, CookieOnlyKeepsTheShareAndCookieGoesBeforePskModes) {
 }
 
 TEST(RetryClientHello, WithoutPskModesTheCookieIsLast) {
-  Bytes m1 = build(params());
+  /* The builder always writes the modes now; take them out, to see the
+   * cookie go last in a hello that has none. */
+  Bytes built = build(params());
+  GTLS_ClientHello h1;
+  ASSERT_EQ(parse_hello(built, &h1), GTLS_OK);
+  Bytes body = body_of(built);
+  Bytes prefix(body.begin(), body.begin() + h1.prefix_len);
+  std::vector<Bytes> exts;
+  for (size_t i = 0; i < h1.ext_count; i++) {
+    if (h1.exts[i].type != GTLS_EXT_PSK_KEY_EXCHANGE_MODES) {
+      exts.push_back(ext(h1.exts[i].type, Bytes(h1.exts[i].data, h1.exts[i].data + h1.exts[i].len)));
+    }
+  }
+  ASSERT_EQ(exts.size() + 1, h1.ext_count);
+  Bytes body2 = prefix;
+  put(body2, ext_block(exts));
+  Bytes m1;
+  m1.push_back(1);
+  put24(m1, body2.size());
+  put(m1, body2);
   const Bytes cookie = {5, 5};
   GTLS_Buf b;
   GTLS_Limits l = limits();
@@ -1459,7 +1466,7 @@ TEST(ClientHello12, BothVersionsOfferBothAndPutTheThreeExtensionsAfterTheKeyShar
   EXPECT_EQ(order, (std::vector<unsigned>{GTLS_EXT_SERVER_NAME, GTLS_EXT_SUPPORTED_GROUPS,
       GTLS_EXT_SIGNATURE_ALGORITHMS, GTLS_EXT_SUPPORTED_VERSIONS, GTLS_EXT_KEY_SHARE,
       GTLS_EXT_EC_POINT_FORMATS, GTLS_EXT_EXTENDED_MASTER_SECRET,
-      GTLS_EXT_RENEGOTIATION_INFO}));
+      GTLS_EXT_RENEGOTIATION_INFO, GTLS_EXT_PSK_KEY_EXCHANGE_MODES}));
 }
 
 TEST(ClientHello12, SessionTicketFollowsTheThreeWhenAskedAndHoldsTheTicket) {

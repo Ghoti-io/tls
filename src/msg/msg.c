@@ -555,7 +555,11 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
   if (v12) {
     write_tls12_exts(out, p->session_ticket, p->ticket, p->ticket_len);
   }
-  if (p->psk != NULL) {
+  if (v13) {
+    /* Every 1.3 hello names its mode, not only one that offers a PSK: a
+     * server SHOULD NOT send a ticket for a mode the client did not
+     * advertise (RFC 8446 section 4.2.9), so without it the first
+     * connection gets no session to resume. */
     write_psk_modes(out);
   }
   if (p->early_data) {

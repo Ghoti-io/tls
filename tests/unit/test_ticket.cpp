@@ -493,6 +493,36 @@ Bytes build_hello(const GTLS_HelloParams & p) {
 
 }  // namespace
 
+/* RFC 8446 section 4.2.9: a server SHOULD NOT send a NewSessionTicket whose
+ * modes the client did not advertise, so a first hello without
+ * psk_key_exchange_modes is one no conforming server sends a ticket to, and
+ * the client never gets a session to resume. A 1.2-only hello has no PSKs and
+ * stays without it. */
+TEST(PskClientHello, AHelloWithoutAnOfferStillAdvertisesTheModes) {
+  const Bytes m = build_hello(hello_params(nullptr));
+  GTLS_ClientHello h;
+  GTLS_Limits l = limits();
+  int dhe = 0;
+
+  ASSERT_EQ(gtls_msg_parse_client_hello(m.data() + 4, m.size() - 4, &l, &h), GTLS_OK);
+  EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_PRE_SHARED_KEY), nullptr);
+  const GTLS_Ext * modes = gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_PSK_KEY_EXCHANGE_MODES);
+  ASSERT_NE(modes, nullptr) << "no ticket comes to a client that names no mode";
+  ASSERT_EQ(gtls_msg_parse_ch_psk_modes(modes, &dhe), GTLS_OK);
+  EXPECT_EQ(dhe, 1);
+  EXPECT_EQ(modes->len, 2u) << "psk_dhe_ke alone, never psk_ke";
+
+  static const GTLS_Tls12Suite suites12[] = {GTLS_TLS12_ECDHE_RSA_WITH_AES_128_GCM_SHA256};
+  GTLS_HelloParams p12 = hello_params(nullptr);
+  p12.versions = GTLS_VERSION_TLS12;
+  p12.tls12_suites = suites12;
+  p12.tls12_suite_count = 1;
+  const Bytes m12 = build_hello(p12);
+  ASSERT_EQ(gtls_msg_parse_client_hello(m12.data() + 4, m12.size() - 4, &l, &h), GTLS_OK);
+  EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_PSK_KEY_EXCHANGE_MODES), nullptr)
+      << "a 1.2-only hello offers no PSK mode";
+}
+
 TEST(PskClientHello, TheOfferIsLastAfterTheModesAndItsBinderIsTheTail) {
   const Bytes identity(50, 0x5a);
   GTLS_PskParams psk = {identity.data(), identity.size(), 0xdeadbeefu, 32};

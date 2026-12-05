@@ -464,7 +464,7 @@ TEST(Resume12, ADualClientOffersATls12SessionWithoutAPreSharedKey) {
     ticket |= h.exts[i].type == GTLS_EXT_SESSION_TICKET;
   }
   EXPECT_FALSE(psk);
-  EXPECT_FALSE(modes);
+  EXPECT_TRUE(modes) << "a hello with 1.3 in it names its PSK mode, offer or not";
   EXPECT_FALSE(early);
   EXPECT_TRUE(ticket);
   t.server->accept_hello(t.c.take());

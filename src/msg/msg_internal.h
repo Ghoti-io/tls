@@ -210,7 +210,8 @@ typedef struct GTLS_KeyShare {
  * writes the binder as zeros and it is the last @p binder_len bytes of the
  * message; the caller computes the real one over the message cut before the
  * binders list (::GTLS_PSK_BINDERS_TAIL bytes plus the binder) and writes it
- * in place. Offering one also writes psk_key_exchange_modes (psk_dhe_ke).
+ * in place. psk_key_exchange_modes (psk_dhe_ke) is written in every hello
+ * that offers TLS 1.3, with an offer or without.
  */
 typedef struct GTLS_PskParams {
   const unsigned char * identity;
@@ -236,6 +237,9 @@ typedef struct GTLS_PskParams {
  * - TLS 1.2 only: the TLS 1.2 suites and those extensions, with no
  *   supported_versions, key share, PSK or early data (a PSK or early data is
  *   ::GTLS_ERR_INVALID).
+ *
+ * Both shapes with 1.3 then carry psk_key_exchange_modes {psk_dhe_ke}, so
+ * that a server may send tickets (RFC 8446 section 4.2.9).
  *
  * session_ticket needs 1.2 among the versions, and a ticket in it is never
  * offered beside a PSK (::GTLS_ERR_INVALID).

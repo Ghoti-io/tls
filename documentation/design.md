@@ -362,8 +362,11 @@ across trust configurations. A NewSessionTicket longer than `max_ticket_bytes`
 is counted against `max_tickets` and not kept; it does not fail the connection
 the server has authenticated. A parsed session whose received time plus its
 lifetime would overflow a signed 64-bit is refused, and `gtls_session_info`
-saturates `expires`. The ClientHello then
-carries `psk_key_exchange_modes` (`psk_dhe_ke`), the ticket as the one
+saturates `expires`. Every ClientHello that offers TLS 1.3 carries
+`psk_key_exchange_modes` (`psk_dhe_ke`), with an offer or without, because a
+server should not send a ticket for a mode the client did not advertise (RFC
+8446 section 4.2.9) and without it the first connection gets nothing to
+resume. A hello that offers a session then carries the ticket as the one
 identity, `obfuscated_ticket_age`, and the binder, with `pre_shared_key` last
 (the padding moves in front of it). After a HelloRetryRequest the second
 hello's age is refreshed and its binder computed again over the transcript with
