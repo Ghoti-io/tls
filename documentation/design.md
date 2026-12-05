@@ -561,7 +561,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2, resuming) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, TLS 1.2, resuming) anything but the client's ChangeCipherSpec and then its Finished after the abbreviated flight, or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server, TLS 1.2, resuming) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
-| (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future | none: the full handshake | none |
+| (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future or one whose session had no extended master secret | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size, or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
@@ -1072,7 +1072,8 @@ ticket never resumes 1.2 and a 1.2 ticket never resumes 1.3. A ticket that
 cannot be sealed by then (its key ran out) or that is over the connection's
 `max_ticket_bytes` is sent empty, which RFC 5077 section 3.3 allows. A ticket
 in a 1.2 ClientHello resumes when all of these hold:
-- it opens under an unexpired key, as a 1.2 state;
+- it opens under an unexpired key, as a 1.2 state whose session had an
+  extended master secret (RFC 7627 section 5.3);
 - it was issued no later than now;
 - it is younger than its own lifetime and than the server's current
   `ticket_lifetime`;

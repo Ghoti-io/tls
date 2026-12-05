@@ -262,6 +262,9 @@ const Fallback kFallbacks[] = {
           q.sni_len = p.sni_len;
           p = q;
         }, false},
+    {"ASessionWithoutExtendedMasterSecret", [](Scripted &, GTLS_TicketPlain & p, std::vector<GTLS_TicketKey> &, Hello12 &) {
+          p.ems = 0;  /* RFC 7627 section 5.3 */
+        }, false},
     {"Garbage", [](Scripted &, GTLS_TicketPlain &, std::vector<GTLS_TicketKey> &, Hello12 &) {}, true},
     {"NoKeyring", [](Scripted & t, GTLS_TicketPlain &, std::vector<GTLS_TicketKey> &, Hello12 &) {
           t.s.keys.clear();

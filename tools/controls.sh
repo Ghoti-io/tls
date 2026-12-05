@@ -704,6 +704,7 @@ issue12-plain-epoch	src/server/server.c	      result = emit(c, GTLS_EPOCH_INITIA
 resume-ticket-count	src/server/server.c	x->ticket_key_count == 0 \|\| x->ticket_count == 0) {\n    return; /* psk_ke	x->ticket_key_count == 0 \|\| 0) {\n    return; /* psk_ke	testResume	Resume.AServerWithATicketCountOfZeroAcceptsNoTicket
 resume-server-lifetime	src/server/server.c	        within_server_lifetime(t, x, now) \&\&\n        ticket_names_match(t, o) \&\&	        ticket_names_match(t, o) \&\&	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
 server-lifetime-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < x->ticket_lifetime;	(uint64_t)now - (uint64_t)t->issued <= x->ticket_lifetime;	testResume	Resume.ATicketAsOldAsTheServersLifetimeNowIsAFullHandshake
+server-resume12-ems	src/server/server.c	  if (t->ems != 1) {\n    return 0; /* RFC 7627	  if (0) {\n    return 0; /* RFC 7627	testServerresume12	Matrix/Fallbacks12.*/ASessionWithoutExtendedMasterSecret
 PLANTS
 }
 

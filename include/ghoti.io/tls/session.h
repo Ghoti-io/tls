@@ -86,7 +86,8 @@
  * in each full TLS 1.2 handshake whose client asks for one, sealing that
  * state under the same keyring, and keeps no session ids (its session id is
  * empty). It takes the ticket back while it opens as a TLS 1.2 state (a TLS
- * 1.3 ticket never resumes TLS 1.2, nor the reverse), is younger than its own
+ * 1.3 ticket never resumes TLS 1.2, nor the reverse) whose session had an
+ * extended master secret, is younger than its own
  * lifetime and than ::GTLS_ContextConfig::ticket_lifetime, names a suite the
  * client offers and the server enables, was issued for the same server name,
  * and has the ALPN protocol the new hello selects; otherwise the handshake is

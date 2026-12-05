@@ -987,8 +987,11 @@ static int context_suite12(const GTLS_Context * x, uint32_t suite) {
  * age); its suite is one the client offers and this server enables; it was
  * issued for the server_name the hello names; and ALPN on this hello selects
  * its protocol, or none for none. Every way it can fail is quiet, and the
- * handshake is the full one. extended_master_secret, which RFC 7627 section
- * 5.3 requires of a resumption, is required of every 1.2 hello already.
+ * handshake is the full one. RFC 7627 section 5.3 requires an extended master
+ * secret on both sides of a resumption: the hello's extended_master_secret is
+ * required of every 1.2 hello already, and the ticket's state must say its
+ * session had one (this server seals only such states, but the check does not
+ * rest on that).
  * 1 with the state in c->scratch.opened; the caller wipes it.
  */
 static int try_resume12(GTLS_Conn * c, const Offer * o, int64_t now) {
@@ -1002,6 +1005,9 @@ static int try_resume12(GTLS_Conn * c, const Offer * o, int64_t now) {
   if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0303u, o->t12.ticket,
           o->t12.ticket_len, t, &c->scratch.ticket) != GTLS_OK) {
     return 0;
+  }
+  if (t->ems != 1) {
+    return 0; /* RFC 7627 section 5.3: only a session with an extended master secret resumes */
   }
   return t->issued <= now && (uint64_t)now - (uint64_t)t->issued < t->lifetime &&
       within_server_lifetime(t, x, now) &&
