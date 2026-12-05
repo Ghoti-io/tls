@@ -242,7 +242,6 @@ void gtls_conn_free(GTLS_Conn * c) {
     return;
   }
   allocator = c->allocator;
-  wipe_secrets(c);
   gtls_conn_drop_sessions(c);
   gtls_buf_free(&c->in);
   gtls_buf_free(&c->hello);
@@ -253,6 +252,8 @@ void gtls_conn_free(GTLS_Conn * c) {
   gcu_allocator_free(allocator, c->host);
   gcu_allocator_free(allocator, c->leaf);
   gcu_allocator_free(allocator, c->client_sni);
+  /* The one wipe of the connection: its secrets are in it, and wiping them
+   * separately first would leave this wipe untestable. */
   (void)gsec_wipe(c, sizeof *c);
   gcu_allocator_free(allocator, c);
 }

@@ -760,7 +760,8 @@ asks whether that object is zero after the call.
   master secret, over a TLS 1.3 conversation (`WipeStream`), a TLS 1.2 full and
   resumed one, and a TLS 1.2 server that fails holding its master secret and keys
   (`WipeTls12`); a control plants a secret in a freed block and requires the scan
-  to find it.
+  to find it. `gtls_conn_free` wipes the whole connection in one call, secrets
+  included, and so does not wipe them separately first.
 
 What is still on the stack, and is not claimed to be seen: values that are not secrets
 (hello parameters and key shares, the hash of nothing, the all-zero IKM, the
