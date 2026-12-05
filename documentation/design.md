@@ -742,7 +742,9 @@ asks whether that object is zero after the call.
   the stream and message pairs) asks after each call, and so does each fuzzer after
   each input.
 - **Work areas of the pure functions**, owned by their callers: `GTLS_MacScratch`
-  (finished key, binder key, expected MAC, a binder's early stage), `GTLS_TicketScratch`
+  (finished key, binder key, expected MAC, a binder's early stage), `GTLS_Prf12Scratch`
+  (the TLS 1.2 PRF's keyed HMAC state, A(i) and output block, the key block before its
+  split, the expected `Finished`; a connection's is `GTLS_Scratch::prf12`), `GTLS_TicketScratch`
   (a ticket's state in the clear, its additional data, the state as decoded), the
   `derived` secret in `GTLS_Schedule`, the nonce in `GTLS_RecordKeys` and the
   `tmp` of `gtls_record_next_secret`. The tests call these through wrappers that
@@ -761,11 +763,12 @@ session blob's digest, the known-answer values of the self test), hash states ov
 handshake messages (`gtls_transcript_snapshot` and `gtls_binder_transcript` copy one
 and wipe the copy; the transcript is the handshake's bytes, so neither is key material),
 the HKDF label buffer, and whatever `security` and `certificate` keep inside their own
-calls. The TLS 1.2 key schedule's temporaries are on the stack too, because its functions
-take no work area: the HMAC context and the A(i) and output blocks of the PRF, the
-key block `gtls_tls12_traffic_keys` splits, and the expected `Finished` of the check.
-Each is wiped on every path, and no test can see that it was; the outputs are wiped on
-failure, and the tests do see that. The cost of this arrangement is a few kilobytes per connection and one 16 KB
+calls. The public TLS 1.2 functions of `schedule.h` take no work area, so each passes
+one on its own stack to the internal function that does the work, which leaves it zero;
+the tests see that through the internal function. The PRF's HMAC state is wiped by
+`security`'s `gsec_hmac_final`, which every reachable path calls; the PRF's own wipe of
+it is for an update that fails, which no argument it passes can cause, so that wipe has
+no plant (planted, it survived). The cost of this arrangement is a few kilobytes per connection and one 16 KB
 buffer per stream connection that has read a protected record.
 
 ## The TLS 1.2 key schedule
@@ -807,7 +810,8 @@ TLS 1.2 client (below) drives it.
   is not twelve bytes long (the length is public), is `GTLS_ERR_FINISHED`.
 
 Every function wipes its output when it fails and its secret temporaries on
-every path. A `NULL` pointer with a non-zero length, `GTLS_HASH_NONE`, an
+every path; the temporaries are in a `GTLS_Prf12Scratch` (see "What is wiped,
+and what can be seen"), so a test sees each wipe. A `NULL` pointer with a non-zero length, `GTLS_HASH_NONE`, an
 unknown suite and an empty output are `GTLS_ERR_INVALID`; `NULL` with a length
 of 0 is an empty input, which the PRF takes (HMAC allows an empty key).
 
@@ -818,7 +822,8 @@ block, both `Finished` messages and every encrypted record are reproduced byte
 for byte. `tools/controls.sh` plants a
 defect in each part (the key block's seed order, the labels, the split, the
 IV lengths, the PRF's A(i) chaining, the "key expansion" label and the
-extended master secret's seed, the `Finished` comparison and length, the wipes)
+extended master secret's seed, the `Finished` comparison and length, the wipes
+of the outputs on failure and of each temporary on every path)
 and requires the
 test meant to catch it to fail.
 

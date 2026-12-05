@@ -117,26 +117,27 @@ int main(void) {
       unsigned char master[GTLS_TLS12_MASTER_LEN];
       unsigned char vd[GTLS_TLS12_VERIFY_LEN];
       unsigned char vbad[GTLS_TLS12_VERIFY_LEN];
+      GTLS_Prf12Scratch w;
 
       memset(master, 0x69, sizeof master);
-      if (gtls_tls12_finished_verify_data(hash, master, 1, th, vd) != GTLS_OK) {
+      if (gtls_tls12_finished_verify_data(hash, master, 1, th, vd, &w) != GTLS_OK) {
         return 11;
       }
       VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
-      if (gtls_tls12_finished_check(hash, master, 1, th, vd, sizeof vd) != GTLS_OK) {
+      if (gtls_tls12_finished_check(hash, master, 1, th, vd, sizeof vd, &w) != GTLS_OK) {
         return 12;
       }
       memcpy(vbad, vd, sizeof vd);
       vbad[0] ^= 1u;
       VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
-      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad) !=
+      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad, &w) !=
           GTLS_ERR_FINISHED) {
         return 13;
       }
       memcpy(vbad, vd, sizeof vd);
       vbad[sizeof vbad - 1u] ^= 1u;
       VALGRIND_MAKE_MEM_UNDEFINED(master, sizeof master);
-      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad) !=
+      if (gtls_tls12_finished_check(hash, master, 1, th, vbad, sizeof vbad, &w) !=
           GTLS_ERR_FINISHED) {
         return 14;
       }

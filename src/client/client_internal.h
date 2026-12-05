@@ -229,6 +229,7 @@ typedef struct GTLS_Scratch {
   unsigned char age[4];                       /* ... its age_add, as drawn */
   GTLS_FlightScratch flight;                  /* server: the flight */
   GTLS_Tls12Keys keys12;                      /* TLS 1.2: the key block, split */
+  GTLS_Prf12Scratch prf12;                    /* TLS 1.2: the PRF's temporaries */
 } GTLS_Scratch;
 
 typedef GTLS_Result (*GTLS_RandomFn)(void * user, void * out, size_t n);

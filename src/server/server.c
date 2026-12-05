@@ -1468,8 +1468,8 @@ static GTLS_Result begin12(GTLS_Conn * c, const Offer * o, GTLS_Hash hash,
  * The caller wipes c->scratch.keys12.
  */
 static GTLS_Result install_keys12(GTLS_Conn * c, uint32_t suite) {
-  GTLS_Result result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->client_random,
-      c->server_random, &c->scratch.keys12);
+  GTLS_Result result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->client_random,
+      c->server_random, &c->scratch.keys12, &c->scratch.prf12);
 
   if (result == GTLS_OK) {
     result = gtls_record12_keys_install(&c->sec.rd, suite, &c->scratch.keys12, 1, 0);
@@ -1492,7 +1492,7 @@ static GTLS_Result queue_finished12(GTLS_Conn * c, GTLS_Hash hash) {
 
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,
-        c->scratch.verify);
+        c->scratch.verify, &c->scratch.prf12);
   }
   if (result == GTLS_OK) {
     c->scratch.fin[0] = GTLS_HS_FINISHED;
@@ -2189,8 +2189,8 @@ static GTLS_Result on_client_key_exchange_inner(GTLS_Conn * c, const unsigned ch
     result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
   }
   if (result == GTLS_OK) {
-    result = gtls_tls12_master_secret(hash, c->sec.pms12, c->sec.pms12_len, c->scratch.th,
-        c->sec.master12);
+    result = gtls_tls12_master_secret_in(hash, c->sec.pms12, c->sec.pms12_len, c->scratch.th,
+        c->sec.master12, &c->scratch.prf12);
   }
   (void)gsec_wipe(c->sec.pms12, sizeof c->sec.pms12);
   c->sec.pms12_len = 0;
@@ -2293,7 +2293,7 @@ static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char
   result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_check(hash, c->sec.master12, 1, c->scratch.th, verify,
-        GTLS_TLS12_VERIFY_LEN);
+        GTLS_TLS12_VERIFY_LEN, &c->scratch.prf12);
   }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED

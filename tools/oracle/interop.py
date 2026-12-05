@@ -1693,8 +1693,8 @@ PLANTS = {
     # TLS 1.2 resumption. The master secret a resumption runs under is the session's: without it
     # every resumed handshake fails at the Finished.
     "tls12-client-resume-master": ("src/client/client.c",
-                                   "  memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);\n  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6",
-                                   "  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6",
+                                   "  memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);\n  result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->hello.data + 6",
+                                   "  result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->hello.data + 6",
                                    ["client/tls12-resume-suite-ecdsa-aes128",
                                     "client/tls12-resume-suite-ecdsa-aes256",
                                     "client/tls12-resume-suite-ecdsa-chacha",

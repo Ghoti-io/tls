@@ -959,8 +959,8 @@ static GTLS_Result accept_resumption12(GTLS_Conn * c, const GTLS_ServerHello * s
     return gtls_conn_illegal(c);
   }
   memcpy(c->sec.master12, o->master12, sizeof c->sec.master12);
-  result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6, sh->random,
-      &c->scratch.keys12);
+  result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->hello.data + 6, sh->random,
+      &c->scratch.keys12, &c->scratch.prf12);
   /* Both directions now, as after a full flight: the read keys once the
    * server's ChangeCipherSpec has come, the write keys once the client's has
    * gone, which is after the server's Finished. */
@@ -1751,14 +1751,14 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
     result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
   }
   if (result == GTLS_OK) {
-    result = gtls_tls12_master_secret(hash, c->sec.pms12, c->sec.pms12_len, c->scratch.th,
-        c->sec.master12);
+    result = gtls_tls12_master_secret_in(hash, c->sec.pms12, c->sec.pms12_len, c->scratch.th,
+        c->sec.master12, &c->scratch.prf12);
   }
   (void)gsec_wipe(c->sec.pms12, sizeof c->sec.pms12);
   c->sec.pms12_len = 0;
   if (result == GTLS_OK) {
-    result = gtls_tls12_traffic_keys(suite, c->sec.master12, c->hello.data + 6,
-        c->server_random, &c->scratch.keys12);
+    result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->hello.data + 6,
+        c->server_random, &c->scratch.keys12, &c->scratch.prf12);
   }
   /* Both directions now, so the key block need not outlive this call. The
    * write keys are used once the ChangeCipherSpec has gone, the read keys
@@ -1773,7 +1773,7 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   /* The client's Finished, over the transcript through ClientKeyExchange. */
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,
-        c->scratch.verify);
+        c->scratch.verify, &c->scratch.prf12);
   }
   if (result == GTLS_OK) {
     c->scratch.fin[0] = GTLS_HS_FINISHED;
@@ -1908,7 +1908,7 @@ static GTLS_Result queue_finished12(GTLS_Conn * c, GTLS_Hash hash) {
 
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,
-        c->scratch.verify);
+        c->scratch.verify, &c->scratch.prf12);
   }
   if (result == GTLS_OK) {
     c->scratch.fin[0] = GTLS_HS_FINISHED;
@@ -1940,7 +1940,7 @@ static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
   result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_check(hash, c->sec.master12, 0, c->scratch.th, verify,
-        GTLS_TLS12_VERIFY_LEN);
+        GTLS_TLS12_VERIFY_LEN, &c->scratch.prf12);
   }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED

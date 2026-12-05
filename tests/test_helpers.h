@@ -236,6 +236,24 @@ inline GTLS_Result t_binder_check(GTLS_Hash hash, const void * psk, size_t psk_l
   return r;
 }
 
+inline GTLS_Result t_tls12_finished_verify_data(GTLS_Hash hash, const void * master, int is_client,
+    const void * th, void * out12) {
+  GTLS_Prf12Scratch w;
+  std::memset(&w, 0, sizeof w);
+  GTLS_Result r = gtls_tls12_finished_verify_data(hash, master, is_client, th, out12, &w);
+  EXPECT_TRUE(all_zero(&w, sizeof w)) << "gtls_tls12_finished_verify_data left its work area";
+  return r;
+}
+
+inline GTLS_Result t_tls12_finished_check(GTLS_Hash hash, const void * master, int is_client,
+    const void * th, const void * got, size_t got_len) {
+  GTLS_Prf12Scratch w;
+  std::memset(&w, 0, sizeof w);
+  GTLS_Result r = gtls_tls12_finished_check(hash, master, is_client, th, got, got_len, &w);
+  EXPECT_TRUE(all_zero(&w, sizeof w)) << "gtls_tls12_finished_check left its work area";
+  return r;
+}
+
 inline GTLS_Result t_record_next_secret(uint32_t suite, const void * secret, void * out) {
   unsigned char tmp[GTLS_HASH_MAX];
   std::memset(tmp, 0, sizeof tmp);

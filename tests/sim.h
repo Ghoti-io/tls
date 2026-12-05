@@ -1064,7 +1064,7 @@ class Sim12Server {
   Bytes server_finished() {
     Bytes sf(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), sf.data()),
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 0, t.data(), sf.data()),
         GTLS_OK);
     if (o.bad_finished) sf[3] ^= 1;
     sf.resize(static_cast<size_t>(o.finished_len), 0x42);
@@ -1128,7 +1128,7 @@ class Sim12Server {
     fin.resize(fin_len);
     Bytes want(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t.data(), want.data()),
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 1, t.data(), want.data()),
         GTLS_OK);
     client_finished_ok = fin == SimServer::wrap(GTLS_HS_FINISHED, want);
     EXPECT_TRUE(client_finished_ok) << "the client's Finished";
@@ -1187,7 +1187,7 @@ class Sim12Server {
     fin.resize(fin_len);
     Bytes want(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t.data(), want.data()),
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 1, t.data(), want.data()),
         GTLS_OK);
     Bytes want_msg = SimServer::wrap(GTLS_HS_FINISHED, want);
     client_finished_ok = fin == want_msg;
@@ -1420,7 +1420,7 @@ class Sim12Client {
     }
     Bytes vd(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t.data(), vd.data()), GTLS_OK);
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 1, t.data(), vd.data()), GTLS_OK);
     if (o.flip_finished) vd[5] ^= 1;
     vd.resize(static_cast<size_t>(o.finished_len), 0x42);
     Bytes fin = SimServer::wrap(GTLS_HS_FINISHED, vd);
@@ -1466,7 +1466,7 @@ class Sim12Client {
     EXPECT_TRUE(open(plain_record(recs[2].type, recs[2].version, recs[2].body), &pt));
     Bytes want(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
     server_finished_ok = pt.size() == 1u && pt[0].body == SimServer::wrap(GTLS_HS_FINISHED, want);
     EXPECT_TRUE(server_finished_ok) << "the server's Finished";
     if (!pt.empty()) absorb(pt[0].body);
@@ -1476,7 +1476,7 @@ class Sim12Client {
     }
     Bytes vd(12);
     Bytes t2 = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 1, t2.data(), vd.data()), GTLS_OK);
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 1, t2.data(), vd.data()), GTLS_OK);
     if (o.flip_finished) vd[5] ^= 1;
     vd.resize(static_cast<size_t>(o.finished_len), 0x42);
     Bytes fin = SimServer::wrap(GTLS_HS_FINISHED, vd);
@@ -1522,7 +1522,7 @@ class Sim12Client {
     }
     Bytes want(12);
     Bytes t = th();
-    EXPECT_EQ(gtls_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
+    EXPECT_EQ(t_tls12_finished_verify_data(hash, master.data(), 0, t.data(), want.data()), GTLS_OK);
     server_finished_ok = pt[0].body == SimServer::wrap(GTLS_HS_FINISHED, want);
     absorb(pt[0].body);
     return server_finished_ok;

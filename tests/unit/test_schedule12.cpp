@@ -32,6 +32,8 @@ using gtlstest::all_zero;
 using gtlstest::cat;
 using gtlstest::from_hex;
 using gtlstest::to_hex;
+using gtlstest::t_tls12_finished_check;
+using gtlstest::t_tls12_finished_verify_data;
 
 /* Named, not anonymous: see test_negative.cpp. */
 namespace schedule12test {
@@ -285,19 +287,19 @@ TEST_P(Schedule12Trace, KeysOpenAndResealEveryRecordAndFinishedMatches) {
   ASSERT_EQ(gtls_transcript_snapshot(&tr, tc.hash, th), GTLS_OK);
 
   unsigned char vd[GTLS_TLS12_VERIFY_LEN];
-  ASSERT_EQ(gtls_tls12_finished_verify_data(tc.hash, t.master.data(), 1, th, vd), GTLS_OK);
+  ASSERT_EQ(t_tls12_finished_verify_data(tc.hash, t.master.data(), 1, th, vd), GTLS_OK);
   EXPECT_EQ(Bytes(vd, vd + sizeof vd), Bytes(cfin.begin() + 4, cfin.end()));
-  EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), 1, th, cfin.data() + 4, 12),
+  EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), 1, th, cfin.data() + 4, 12),
       GTLS_OK);
   /* The client's Finished under the server's label is not it. */
-  EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), 0, th, cfin.data() + 4, 12),
+  EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), 0, th, cfin.data() + 4, 12),
       GTLS_ERR_FINISHED);
 
   ASSERT_EQ(gtls_transcript_update(&tr, cfin.data(), cfin.size()), GTLS_OK);
   ASSERT_EQ(gtls_transcript_snapshot(&tr, tc.hash, th), GTLS_OK);
-  ASSERT_EQ(gtls_tls12_finished_verify_data(tc.hash, t.master.data(), 0, th, vd), GTLS_OK);
+  ASSERT_EQ(t_tls12_finished_verify_data(tc.hash, t.master.data(), 0, th, vd), GTLS_OK);
   EXPECT_EQ(Bytes(vd, vd + sizeof vd), Bytes(sfin.begin() + 4, sfin.end()));
-  EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), 0, th, sfin.data() + 4, 12),
+  EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), 0, th, sfin.data() + 4, 12),
       GTLS_OK);
   gtls_transcript_wipe(&tr);
 }
@@ -342,29 +344,29 @@ TEST_P(Schedule12Trace, WrongFinishedIsRefused) {
   std::memset(th, 0x5a, sizeof th);
   for (int is_client = 0; is_client < 2; is_client++) {
     unsigned char vd[GTLS_TLS12_VERIFY_LEN];
-    ASSERT_EQ(gtls_tls12_finished_verify_data(tc.hash, t.master.data(), is_client, th, vd),
+    ASSERT_EQ(t_tls12_finished_verify_data(tc.hash, t.master.data(), is_client, th, vd),
         GTLS_OK);
-    EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 12),
+    EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 12),
         GTLS_OK);
     for (size_t bit = 0; bit < 8 * sizeof vd; bit++) {
       unsigned char bad[sizeof vd];
       std::memcpy(bad, vd, sizeof vd);
       bad[bit / 8] ^= (unsigned char)(1u << (bit % 8));
-      EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), is_client, th, bad, 12),
+      EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), is_client, th, bad, 12),
           GTLS_ERR_FINISHED) << "bit " << bit;
     }
     unsigned char longer[13];
     std::memcpy(longer, vd, sizeof vd);
     longer[12] = 0;
-    EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 11),
+    EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 11),
         GTLS_ERR_FINISHED);
-    EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), is_client, th, longer, 13),
+    EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), is_client, th, longer, 13),
         GTLS_ERR_FINISHED);
-    EXPECT_EQ(gtls_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 0),
+    EXPECT_EQ(t_tls12_finished_check(tc.hash, t.master.data(), is_client, th, vd, 0),
         GTLS_ERR_FINISHED);
     /* Under the other hash the same bytes are another MAC. */
     GTLS_Hash other = tc.hash == GTLS_HASH_SHA256 ? GTLS_HASH_SHA384 : GTLS_HASH_SHA256;
-    EXPECT_EQ(gtls_tls12_finished_check(other, t.master.data(), is_client, th, vd, 12),
+    EXPECT_EQ(t_tls12_finished_check(other, t.master.data(), is_client, th, vd, 12),
         GTLS_ERR_FINISHED);
   }
 }
@@ -586,25 +588,131 @@ TEST(Schedule12Args, FinishedRefusesAndWipes) {
     std::memset(out, 0xaa, sizeof out);
   };
   std::memset(out, 0xaa, sizeof out);
-  bad(gtls_tls12_finished_verify_data(GTLS_HASH_NONE, m, 1, th, out));
-  bad(gtls_tls12_finished_verify_data(GTLS_HASH_SHA256, nullptr, 1, th, out));
-  bad(gtls_tls12_finished_verify_data(GTLS_HASH_SHA256, m, 0, nullptr, out));
-  EXPECT_EQ(gtls_tls12_finished_verify_data(GTLS_HASH_SHA256, m, 1, th, nullptr),
+  bad(t_tls12_finished_verify_data(GTLS_HASH_NONE, m, 1, th, out));
+  bad(t_tls12_finished_verify_data(GTLS_HASH_SHA256, nullptr, 1, th, out));
+  bad(t_tls12_finished_verify_data(GTLS_HASH_SHA256, m, 0, nullptr, out));
+  EXPECT_EQ(t_tls12_finished_verify_data(GTLS_HASH_SHA256, m, 1, th, nullptr),
       GTLS_ERR_INVALID);
 
   unsigned char got[GTLS_TLS12_VERIFY_LEN] = {0};
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_NONE, m, 1, th, got, 12), GTLS_ERR_INVALID);
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, m, 1, th, nullptr, 12),
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_NONE, m, 1, th, got, 12), GTLS_ERR_INVALID);
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_SHA256, m, 1, th, nullptr, 12),
       GTLS_ERR_INVALID);
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 12),
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 12),
       GTLS_ERR_INVALID);
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 12),
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 12),
       GTLS_ERR_INVALID);
   /* A bad pointer is reported as one whatever the length. */
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 11),
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_SHA256, nullptr, 1, th, got, 11),
       GTLS_ERR_INVALID);
-  EXPECT_EQ(gtls_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 13),
+  EXPECT_EQ(t_tls12_finished_check(GTLS_HASH_SHA256, m, 1, nullptr, got, 13),
       GTLS_ERR_INVALID);
+}
+
+/* The temporaries of the PRF, the key block and the Finished check are in the
+ * caller's GTLS_Prf12Scratch, so a test can see each of them wiped: the
+ * keyed HMAC state, A(i), the output block, the key block before its split
+ * and the expected verify_data. Each call is made into a zeroed area, which
+ * each function writes (every case below reaches the member) and must leave
+ * zero again, whether it succeeded or refused. A connection passes its own
+ * (GTLS_Scratch::prf12), which every loopback test asks after every call. */
+namespace schedule12test {
+
+struct Area {
+  GTLS_Prf12Scratch w;
+  Area() { std::memset(&w, 0, sizeof w); }
+  /* The members, one by one, so a failure names the one left behind. */
+  void expect_zero(const char * what) const {
+    EXPECT_TRUE(all_zero(&w.hmac, sizeof w.hmac)) << what << ": the HMAC state";
+    EXPECT_TRUE(all_zero(w.a, sizeof w.a)) << what << ": A(i)";
+    EXPECT_TRUE(all_zero(w.block, sizeof w.block)) << what << ": the output block";
+    EXPECT_TRUE(all_zero(w.key_block, sizeof w.key_block)) << what << ": the key block";
+    EXPECT_TRUE(all_zero(w.want, sizeof w.want)) << what << ": the expected verify_data";
+  }
+};
+
+}  // namespace schedule12test
+
+TEST(Schedule12Wipe, ThePrfLeavesItsHmacStateAndBlocksZero) {
+  using schedule12test::Area;
+  const Bytes secret(48, 0x5a), seed(64, 0x17);
+  for (GTLS_Hash h : {GTLS_HASH_SHA256, GTLS_HASH_SHA384}) {
+    /* 1, 2 and 3 blocks of output: the chaining of A(i) is reached from the second. */
+    for (size_t len : {static_cast<size_t>(12), static_cast<size_t>(48), static_cast<size_t>(104)}) {
+      SCOPED_TRACE(len);
+      Area area;
+      Bytes out(len), want(len);
+      ASSERT_EQ(gtls_tls12_prf_in(h, secret.data(), secret.size(), "test label", 10, seed.data(),
+                    seed.size(), out.data(), out.size(), &area.w), GTLS_OK);
+      area.expect_zero("gtls_tls12_prf_in");
+      ASSERT_EQ(gtls_tls12_prf(h, secret.data(), secret.size(), "test label", 10, seed.data(),
+                    seed.size(), want.data(), want.size()), GTLS_OK);
+      EXPECT_EQ(out, want) << "the public function is the same PRF";
+      EXPECT_FALSE(all_zero(out.data(), out.size()));
+    }
+  }
+  Area refused;
+  unsigned char out[16];
+  EXPECT_EQ(gtls_tls12_prf_in(GTLS_HASH_NONE, secret.data(), secret.size(), "x", 1, nullptr, 0, out,
+                sizeof out, &refused.w), GTLS_ERR_INVALID);
+  refused.expect_zero("a refused PRF");
+  EXPECT_EQ(gtls_tls12_prf_in(GTLS_HASH_SHA256, secret.data(), secret.size(), "x", 1, nullptr, 0, out,
+                sizeof out, nullptr), GTLS_ERR_INVALID)
+      << "no work area is refused";
+}
+
+TEST(Schedule12Wipe, TheMasterSecretAndTheKeysLeaveTheirWorkAreaZero) {
+  using schedule12test::Area;
+  const Bytes pms(32, 0x21), session_hash(48, 0x22), cr(32, 0x23), sr(32, 0x24);
+  for (uint32_t suite : {0xC02Bu, 0xC02Fu, 0xC02Cu, 0xC030u, 0xCCA9u, 0xCCA8u}) {
+    SCOPED_TRACE(suite);
+    GTLS_Hash h = GTLS_HASH_NONE;
+    ASSERT_TRUE(gtls_tls12_suite_params(suite, &h, nullptr, nullptr, nullptr));
+    Area area;
+    unsigned char master[GTLS_TLS12_MASTER_LEN];
+    ASSERT_EQ(gtls_tls12_master_secret_in(h, pms.data(), pms.size(), session_hash.data(), master,
+                  &area.w), GTLS_OK);
+    area.expect_zero("gtls_tls12_master_secret_in");
+    GTLS_Tls12Keys k, want;
+    ASSERT_EQ(gtls_tls12_traffic_keys_in(suite, master, cr.data(), sr.data(), &k, &area.w), GTLS_OK);
+    area.expect_zero("gtls_tls12_traffic_keys_in");
+    ASSERT_EQ(gtls_tls12_traffic_keys(suite, master, cr.data(), sr.data(), &want), GTLS_OK);
+    EXPECT_EQ(std::memcmp(&k, &want, sizeof k), 0) << "the public function splits the same block";
+    std::memset(&k, 0, sizeof k);
+    std::memset(&want, 0, sizeof want);
+  }
+  Area refused;
+  GTLS_Tls12Keys k;
+  unsigned char master[GTLS_TLS12_MASTER_LEN];
+  EXPECT_EQ(gtls_tls12_traffic_keys_in(0x1301u, pms.data(), cr.data(), sr.data(), &k, &refused.w),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_tls12_master_secret_in(GTLS_HASH_SHA256, nullptr, 32, session_hash.data(), master,
+                &refused.w), GTLS_ERR_INVALID);
+  refused.expect_zero("refused calls");
+}
+
+TEST(Schedule12Wipe, TheFinishedCheckLeavesTheExpectedValueZero) {
+  using schedule12test::Area;
+  const Bytes master(48, 0x31), th(48, 0x32);
+  for (GTLS_Hash h : {GTLS_HASH_SHA256, GTLS_HASH_SHA384}) {
+    for (int is_client : {0, 1}) {
+      Area area;
+      unsigned char vd[GTLS_TLS12_VERIFY_LEN];
+      ASSERT_EQ(gtls_tls12_finished_verify_data(h, master.data(), is_client, th.data(), vd, &area.w),
+          GTLS_OK);
+      area.expect_zero("gtls_tls12_finished_verify_data");
+      EXPECT_EQ(gtls_tls12_finished_check(h, master.data(), is_client, th.data(), vd, sizeof vd, &area.w),
+          GTLS_OK);
+      area.expect_zero("a Finished that matches");
+      vd[5] ^= 1;
+      EXPECT_EQ(gtls_tls12_finished_check(h, master.data(), is_client, th.data(), vd, sizeof vd, &area.w),
+          GTLS_ERR_FINISHED);
+      area.expect_zero("a Finished that differs");
+      EXPECT_EQ(gtls_tls12_finished_check(h, master.data(), is_client, th.data(), vd, 11, &area.w),
+          GTLS_ERR_FINISHED);
+      area.expect_zero("a Finished of the wrong length");
+    }
+  }
 }
 
 int main(int argc, char ** argv) {

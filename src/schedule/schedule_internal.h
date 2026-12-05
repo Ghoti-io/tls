@@ -37,6 +37,7 @@
 #include <ghoti.io/tls/schedule.h>
 #include <ghoti.io/security/sha256.h>
 #include <ghoti.io/security/sha384.h>
+#include <ghoti.io/security/hmac.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -265,6 +266,35 @@ int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
     size_t * key_len, size_t * iv_len);
 
 /**
+ * The temporaries of the TLS 1.2 PRF and of what is built on it, kept by the
+ * caller instead of on the stack so a test can look at them when the call
+ * returns (the TLS 1.3 functions have ::GTLS_MacScratch for the same reason).
+ * Every function that takes one leaves the members it used zero, on every
+ * path; the public functions of `schedule.h` pass one of their own.
+ */
+typedef struct GTLS_Prf12Scratch {
+  GSEC_Hmac hmac;                       /* one HMAC's state, keyed with the secret */
+  unsigned char a[GTLS_HASH_MAX];       /* A(i): a function of the secret */
+  unsigned char block[GTLS_HASH_MAX];   /* one HMAC's worth of output */
+  unsigned char key_block[2u * GTLS_KEY_MAX + 2u * GTLS_IV_LEN]; /* the key block, before its split */
+  unsigned char want[GTLS_TLS12_VERIFY_LEN]; /* the verify_data a received one is compared with */
+} GTLS_Prf12Scratch;
+
+/** ::gtls_tls12_prf, its temporaries in @p w (`hmac`, `a`, `block`). */
+GTLS_Result gtls_tls12_prf_in(GTLS_Hash hash, const void * secret,
+    size_t secret_len, const char * label, size_t label_len, const void * seed,
+    size_t seed_len, void * out, size_t out_len, GTLS_Prf12Scratch * w);
+
+/** ::gtls_tls12_master_secret, the PRF's temporaries in @p w. */
+GTLS_Result gtls_tls12_master_secret_in(GTLS_Hash hash, const void * pms,
+    size_t pms_len, const void * session_hash, void * out48, GTLS_Prf12Scratch * w);
+
+/** ::gtls_tls12_traffic_keys, the key block and the PRF's temporaries in @p w. */
+GTLS_Result gtls_tls12_traffic_keys_in(uint32_t suite, const void * master48,
+    const void * client_random, const void * server_random,
+    GTLS_Tls12Keys * out, GTLS_Prf12Scratch * w);
+
+/**
  * TLS 1.2 `verify_data` for a Finished message (RFC 5246 section 7.4.9):
  * PRF(@p master, "client finished" or "server finished", @p th)[0..11].
  *
@@ -275,18 +305,21 @@ int gtls_tls12_suite_params(uint32_t suite, GTLS_Hash * hash, GTLS_Aead * aead,
  *   Finished, one digest of @p hash.
  * @param out12 Receives ::GTLS_TLS12_VERIFY_LEN bytes. Wiped on failure.
  *   Must not overlap @p master or @p th (as ::gtls_tls12_prf).
+ * @param w The PRF's temporaries. Not NULL.
  */
 GTLS_Result gtls_tls12_finished_verify_data(GTLS_Hash hash, const void * master,
-    int is_client, const void * th, void * out12);
+    int is_client, const void * th, void * out12, GTLS_Prf12Scratch * w);
 
 /**
- * Check a received TLS 1.2 verify_data without branching on its bytes.
+ * Check a received TLS 1.2 verify_data without branching on its bytes. The
+ * expected value is made in @p w->want, the PRF's temporaries in @p w.
  *
  * @return ::GTLS_OK, ::GTLS_ERR_FINISHED when it differs or is not
  *   ::GTLS_TLS12_VERIFY_LEN bytes long, ::GTLS_ERR_INVALID for a bad
  *   argument, or another failure of the primitives.
  */
 GTLS_Result gtls_tls12_finished_check(GTLS_Hash hash, const void * master,
-    int is_client, const void * th, const void * got, size_t got_len);
+    int is_client, const void * th, const void * got, size_t got_len,
+    GTLS_Prf12Scratch * w);
 
 #endif /* GHOTI_IO_GTLS_SRC_SCHEDULE_SCHEDULE_INTERNAL_H */
