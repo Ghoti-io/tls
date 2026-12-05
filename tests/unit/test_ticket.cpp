@@ -1823,7 +1823,9 @@ GTLS_Session * make_session12(size_t ticket_len, size_t sid_len, uint32_t suite 
   for (size_t i = 0; i < ticket_len; i++) {
     s->ticket[i] = static_cast<unsigned char>(i * 3 + 2);
   }
-  for (size_t i = 0; i < sid_len; i++) {
+  /* The length may exceed the array (the "an id of 33 bytes" case); only the
+   * array's own bytes are filled, so that case writes past nothing. */
+  for (size_t i = 0; i < sid_len && i < sizeof s->sid; i++) {
     s->sid[i] = static_cast<unsigned char>(0xe0 + i);
   }
   s->sid_len = sid_len;
