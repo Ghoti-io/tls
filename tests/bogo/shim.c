@@ -50,6 +50,10 @@
  *     version, suite, group, ALPN protocol, server name, resumption, early
  *     data), and then echoes: every byte the runner sends comes back with
  *     each bit flipped, until the runner closes.
+ *   - Early data the server refused is taken back (gtls_conn_early_resend)
+ *     and checked to be exactly what was written, and is not sent again: in
+ *     the runner's model a refused early write is abandoned, and the runner
+ *     writes first.
  *   - `-resume-count N` asks for N more connections, each offering the
  *     session the one before it was sent (a client) or resuming under the
  *     ticket key the first used (a server). A flag written `-on-initial-X`,
@@ -1398,7 +1402,49 @@ static int send_all(int fd, const unsigned char * p, size_t n) {
   return 0;
 }
 
-/** Send what the connection has queued; under -async a byte at a time. */
+static int io_feed(Io * io);
+static int io_recv(Io * io);
+
+/**
+ * After a send has failed: the peer may have written something before it
+ * went (an alert, most often, saying why), so take whatever is still to be
+ * read and hand it to the library, until the stream ends, the library fails
+ * or takes no more.
+ */
+static void io_drain(Io * io) {
+  for (;;) {
+    int fed = io_feed(io);
+
+    if (fed < 0 || gtls_conn_is_failed(io->conn)) {
+      return;
+    }
+    if (fed > 0) {
+      continue;
+    }
+    if (io->eof || io->in_len == sizeof io->in || io_recv(io) != 0) {
+      return;
+    }
+  }
+}
+
+/**
+ * Say why a send failed: the library's own failure when what the peer sent
+ * before it went made the library fail (the alert it received is named),
+ * else that the peer went @p when.
+ */
+static void say_send_failed(Io * io, const char * when) {
+  if (gtls_conn_is_failed(io->conn)) {
+    report("the connection failed", io->conn, GTLS_ERR_FAILED);
+  } else {
+    say("gtls: the peer closed %s\n", when);
+  }
+}
+
+/**
+ * Send what the connection has queued; under -async a byte at a time. When
+ * the peer has gone, what it sent first is still fed to the library
+ * (io_drain), so that the caller can report it.
+ */
 static int io_flush(Io * io) {
   for (;;) {
     const unsigned char * p = NULL;
@@ -1416,6 +1462,7 @@ static int io_flush(Io * io) {
     if (send_all(io->fd, p, n) != 0) {
       /* The peer has gone: what is left cannot be sent. */
       (void)gtls_conn_stream_consume(io->conn, n);
+      io_drain(io);
       return -1;
     }
     if (gtls_conn_stream_consume(io->conn, n) != GTLS_OK) {
@@ -1452,13 +1499,22 @@ static int io_feed(Io * io) {
   return took;
 }
 
-/** Wait for bytes from the socket. Returns 0, or -1 on a timeout or error. */
+/**
+ * Wait for bytes from the socket. Returns 0, or -1 on a timeout or error. A
+ * full buffer is an error, not an end of stream: the caller asks for more
+ * only when the library took none of what is there, and a recv into no room
+ * would return 0, which reads as the peer's end of file.
+ */
 static int io_recv(Io * io) {
   struct pollfd p;
   ssize_t n;
 
   if (io->eof) {
     return 0;
+  }
+  if (io->in_len == sizeof io->in) {
+    say("gtls: the input buffer is full and the library takes none of it\n");
+    return -1;
   }
   p.fd = io->fd;
   p.events = POLLIN;
@@ -1501,7 +1557,7 @@ static int io_write(Io * io, const unsigned char * data, size_t len) {
     data += w;
     len -= w;
     if (io_flush(io) != 0) {
-      say("gtls: the peer closed while the shim was writing\n");
+      say_send_failed(io, "while the shim was writing");
       return -1;
     }
   }
@@ -1670,6 +1726,7 @@ static int run_connection(Run * run, int n) {
   Io io;
   int status;
   int early_offered = 0;
+  size_t early_written = 0;   /* of SHIM_INITIAL_WRITE, taken as early data */
   unsigned char early_got[EARLY_DATA_MAX];
   size_t early_len = 0;
   int64_t now = (int64_t)time(NULL);
@@ -1731,12 +1788,25 @@ static int run_connection(Run * run, int n) {
     }
   }
   if (!c.server && n > 0 && c.enable_early && c.shim_writes_first) {
-    size_t w = 0;
-    GTLS_Result r = gtls_conn_write_early(io.conn, SHIM_INITIAL_WRITE, strlen(SHIM_INITIAL_WRITE), &w);
+    /* As much of the first write as the library takes as early data; a
+     * call may take less than offered when the output is full, so the
+     * output is drained and the rest offered again. What it never took is
+     * written after the handshake, and nothing twice. */
+    while (early_written < strlen(SHIM_INITIAL_WRITE)) {
+      size_t w = 0;
+      GTLS_Result r = gtls_conn_write_early(io.conn, SHIM_INITIAL_WRITE + early_written,
+          strlen(SHIM_INITIAL_WRITE) - early_written, &w);
 
-    if (r == GTLS_OK && w == strlen(SHIM_INITIAL_WRITE)) {
-      early_offered = 1;
+      if (r != GTLS_OK) {
+        break;
+      }
+      early_written += w;
+      if (w == 0 && io_flush(&io) != 0) {
+        say_send_failed(&io, "while the shim was writing early data");
+        goto done;
+      }
     }
+    early_offered = early_written > 0;
   }
 
   /* The handshake. */
@@ -1744,7 +1814,7 @@ static int run_connection(Run * run, int n) {
     int fed;
 
     if (io_flush(&io) != 0 && !gtls_conn_is_failed(io.conn)) {
-      say("gtls: the peer closed during the handshake\n");
+      say_send_failed(&io, "during the handshake");
       goto done;
     }
     fed = io_feed(&io);
@@ -1779,7 +1849,7 @@ static int run_connection(Run * run, int n) {
     }
   }
   if (io_flush(&io) != 0) {
-    say("gtls: the peer closed at the end of the handshake\n");
+    say_send_failed(&io, "at the end of the handshake");
     goto done;
   }
   {
@@ -1808,12 +1878,38 @@ static int run_connection(Run * run, int n) {
       goto done;
     }
   }
-  if (c.shim_writes_first && !early_offered &&
-      io_write(&io, (const unsigned char *)SHIM_INITIAL_WRITE, strlen(SHIM_INITIAL_WRITE)) != 0) {
-    goto done;
+  if (c.shim_writes_first) {
+    GTLS_EarlyStatus early = GTLS_EARLY_NONE;
+
+    (void)gtls_conn_early_status(io.conn, &early);
+    if (early_written > 0 && early != GTLS_EARLY_ACCEPTED) {
+      /* Refused. The library hands back what it took (RFC 8446 section
+       * 4.2.10), and it must be exactly what was written. It is not sent
+       * again: in the runner's model a refused early write is abandoned,
+       * and the connection goes on as the -on-retry- flags configure it,
+       * with the runner writing first. */
+      unsigned char back[EARLY_DATA_MAX];
+      size_t total = 0;
+      size_t k = 0;
+      GTLS_Result r;
+
+      while ((r = gtls_conn_early_resend(io.conn, back + total, sizeof back - total, &k)) == GTLS_OK && k > 0) {
+        total += k;
+      }
+      if (r != GTLS_OK || total != early_written || memcmp(back, SHIM_INITIAL_WRITE, total) != 0) {
+        report("the refused early data was not handed back as written", io.conn, r);
+        goto done;
+      }
+    } else if (early_written < strlen(SHIM_INITIAL_WRITE) &&
+               io_write(&io, (const unsigned char *)SHIM_INITIAL_WRITE + early_written,
+                   strlen(SHIM_INITIAL_WRITE) - early_written) != 0) {
+      /* What was not taken as early data (none of it, or the rest of a
+       * partial early write) goes now, and nothing twice. */
+      goto done;
+    }
   }
   if (io_flush(&io) != 0) {
-    say("gtls: the peer closed after the handshake\n");
+    say_send_failed(&io, "after the handshake");
     goto done;
   }
 
@@ -1881,7 +1977,7 @@ static int run_connection(Run * run, int n) {
         goto done;
       }
       if (io_flush(&io) != 0 && !gtls_conn_peer_closed(io.conn)) {
-        say("gtls: the peer closed while the shim was answering\n");
+        say_send_failed(&io, "while the shim was answering");
         goto done;
       }
       if (fed > 0) {
@@ -1905,7 +2001,7 @@ static int run_connection(Run * run, int n) {
           goto done;
         }
         if (io_flush(&io) != 0) {
-          say("gtls: the peer closed before the key update\n");
+          say_send_failed(&io, "before the key update");
           goto done;
         }
         key_update_due = 0;
