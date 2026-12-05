@@ -1264,13 +1264,10 @@ static int load_chain(const char * path, Loaded * l) {
   for (;;) {
     unsigned char buf[16384];
     size_t got = 0;
-    char label[64];
+    char label[GCERT_PEM_LABEL_MAX + 1u];
     GCERT_Result r;
 
-    /* The label comes back without a NUL and without its length: a zeroed
-     * buffer, one byte longer than the room offered, is what ends it. */
-    memset(label, 0, sizeof label);
-    r = gcert_pem_next(text, len, &pos, buf, sizeof buf, &got, label, sizeof label - 1u);
+    r = gcert_pem_next(text, len, &pos, buf, sizeof buf, &got, label, sizeof label);
 
     if (r == GCERT_ERR_FORMAT) {
       break;
