@@ -752,6 +752,7 @@ abbrev12-wait-ccs-message	src/client/client.c	      /* WAIT_CCS12: the server's 
 server12-wait-cke-type	src/server/server.c	    case GTLS_STATE_S_WAIT_CKE:\n      if (type != GTLS_HS_CLIENT_KEY_EXCHANGE) {	    case GTLS_STATE_S_WAIT_CKE:\n      if (0) {	testServer12	Server12State.EveryMessageTypeInEveryStateOfTheFullHandshake
 server12-wait-ccs12-message	src/server/server.c	      /* The client's ChangeCipherSpec comes next, not a message. */\n      return gtls_conn_unexpected(c);	      /* The client's ChangeCipherSpec comes next, not a message. */\n      return on_client_finished12(c, msg, msg_len, now);	testServer12	Server12State.EveryMessageTypeInEveryStateOfTheFullHandshake
 abbrev12-server-finished-only	src/server/server.c	    case GTLS_STATE_S_WAIT_FIN12:\n      if (type != GTLS_HS_FINISHED) {	    case GTLS_STATE_S_WAIT_FIN12:\n      if (0) {	testServerresume12	ServerResume12.EveryMessageTypeInEachStateOfTheAbbreviatedHandshake
+tls13-suites-without-tls13	src/client/context.c	  if ((config->versions \& GTLS_VERSION_TLS13) == 0 \&\& config->suite_count != 0) {	  if (0) {	testClient	Context12.ATls13SuiteListBelongsOnlyToAContextWithTls13
 PLANTS
 }
 

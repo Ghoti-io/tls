@@ -438,6 +438,9 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   if ((config->versions & GTLS_VERSION_TLS12) == 0 && config->tls12_suite_count != 0) {
     return GTLS_ERR_INVALID; /* TLS 1.2 suites for a context (client or server) without TLS 1.2 */
   }
+  if ((config->versions & GTLS_VERSION_TLS13) == 0 && config->suite_count != 0) {
+    return GTLS_ERR_INVALID; /* and TLS 1.3 suites for one without TLS 1.3 */
+  }
   if (config->role == GTLS_ROLE_SERVER && config->limits != NULL &&
       config->limits->max_client_hello > GTLS_HELLO_MAX - 4u) {
     return GTLS_ERR_INVALID; /* a hello it accepted could not be kept for a retry */

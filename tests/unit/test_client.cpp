@@ -261,6 +261,29 @@ TEST(Context12, Http2NeedsAndHasC02fAndP256AmongTheDefaults) {
   EXPECT_TRUE(p256);
 }
 
+TEST(Context12, ATls13SuiteListBelongsOnlyToAContextWithTls13) {
+  /* As a 1.2 list on a context without 1.2: a list for a version the context
+   * does not enable would be ignored, so it is refused. */
+  EmptyTrust trust;
+  GTLS_Context * ctx = nullptr;
+  GTLS_ContextConfig c;
+  gtls_context_config_default(&c);
+  c.trust = trust.store;
+  const GTLS_Suite one[1] = {GTLS_SUITE_AES_256_GCM_SHA384};
+  c.suites = one;
+  c.suite_count = 1;
+  c.versions = GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << "a client with 1.2 alone";
+  c.versions = GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: both versions";
+  c.versions = GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: 1.3 alone";
+  c.versions = GTLS_VERSION_TLS12;
+  c.suites = nullptr;
+  c.suite_count = 0;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << "the control: 1.2 alone with no 1.3 list";
+}
+
 TEST(Context12, TheTls12SuiteListIsCheckedAndBelongsOnlyToATls12Context) {
   EmptyTrust trust;
   GTLS_Context * ctx = nullptr;

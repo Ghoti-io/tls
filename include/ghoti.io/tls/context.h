@@ -156,7 +156,7 @@ typedef struct GTLS_ContextConfig {
   const GCERT_TrustStore * trust;
   const char * const * alpn;      ///< Protocol names, in preference order; NUL-terminated, 1 to 255 bytes each. A client offers them; a server picks the first that the client offered.
   size_t alpn_count;              ///< Length of @p alpn. Default 0: none offered, or none selected.
-  const GTLS_Suite * suites;      ///< Suites, in preference order (a server's order wins). Default: AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM.
+  const GTLS_Suite * suites;      ///< The TLS 1.3 suites, in preference order (a server's order wins). Default: AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM. A context without TLS 1.3 refuses a list (::GTLS_ERR_INVALID) rather than ignoring it; TLS 1.2's are ::tls12_suites.
   size_t suite_count;             ///< Length of @p suites.
   const GTLS_Group * groups;      ///< Groups, in preference order. Default: X25519, P-256, P-384.
   size_t group_count;             ///< Length of @p groups.
