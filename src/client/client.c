@@ -337,6 +337,42 @@ static int offered_ext(const GTLS_Conn * c, unsigned type) {
   return gtls_msg_find_ext(v.exts, v.ext_count, type) != NULL;
 }
 
+/**
+ * Did the client send every extension a TLS 1.3 ServerHello or
+ * HelloRetryRequest carries that the version does not take there: the 1.2
+ * ones, a pre_shared_key in a HelloRetryRequest, a cookie in a ServerHello.
+ * (A pre_shared_key in a ServerHello is the PSK check's to judge.)
+ */
+static int sh13_exts_offered(const GTLS_Conn * c, const GTLS_ServerHello * sh) {
+  static const struct {
+    unsigned flag;
+    unsigned type;
+  } kFlagExt[] = {
+    {GTLS_SH_FLAG_EMS, GTLS_EXT_EXTENDED_MASTER_SECRET},
+    {GTLS_SH_FLAG_RENEGOTIATION, GTLS_EXT_RENEGOTIATION_INFO},
+    {GTLS_SH_FLAG_POINT_FORMATS, GTLS_EXT_EC_POINT_FORMATS},
+    {GTLS_SH_FLAG_ALPN, GTLS_EXT_ALPN},
+    {GTLS_SH_FLAG_SERVER_NAME, GTLS_EXT_SERVER_NAME},
+    {GTLS_SH_FLAG_SESSION_TICKET, GTLS_EXT_SESSION_TICKET},
+  };
+  size_t i;
+
+  for (i = 0; i < sizeof kFlagExt / sizeof kFlagExt[0]; i++) {
+    if ((sh->flags & kFlagExt[i].flag) != 0 && !offered_ext(c, kFlagExt[i].type)) {
+      return 0;
+    }
+  }
+  if (sh->is_hrr && (sh->flags & GTLS_SH_FLAG_PSK) != 0 &&
+      !offered_ext(c, GTLS_EXT_PRE_SHARED_KEY)) {
+    return 0;
+  }
+  if (!sh->is_hrr && (sh->flags & GTLS_SH_FLAG_COOKIE) != 0 &&
+      !offered_ext(c, GTLS_EXT_COOKIE)) {
+    return 0;
+  }
+  return 1;
+}
+
 static int offered_alpn(const GTLS_Conn * c, const unsigned char * name,
     size_t len) {
   GTLS_ClientHello v;
@@ -1116,10 +1152,17 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
   if (sh.selected_version != 0x0304u) {
     return gtls_conn_illegal(c);
   }
-  if ((sh.flags & (GTLS_SH_FLAG_UNKNOWN | GTLS_SH_FLAGS_TLS12)) != 0 ||
+  /* RFC 8446 section 4.2: an extension the client did not send is
+   * unsupported_extension, and one it sent that is not specified for this
+   * message is illegal_parameter. A pre_shared_key nobody offered in a
+   * ServerHello is judged below, by section 4.2.11. */
+  if ((sh.flags & GTLS_SH_FLAG_UNKNOWN) != 0 || !sh13_exts_offered(c, &sh)) {
+    return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+  }
+  if ((sh.flags & GTLS_SH_FLAGS_TLS12) != 0 ||
       (sh.is_hrr && (sh.flags & GTLS_SH_FLAG_PSK) != 0) ||
       (!sh.is_hrr && (sh.flags & GTLS_SH_FLAG_COOKIE) != 0)) {
-    return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+    return gtls_conn_illegal(c);
   }
   if (!gtls_suite_valid(sh.suite) || !offered_suite(c, sh.suite)) {
     return gtls_conn_illegal(c);
@@ -1234,10 +1277,14 @@ static GTLS_Result on_encrypted_extensions(GTLS_Conn * c,
     unsigned type = ee.exts[i].type;
 
     /* An extension the client did not offer may not be answered, except
-     * supported_groups, which a server may send on its own. */
-    if (!ee_allowed(type) ||
-        (type != GTLS_EXT_SUPPORTED_GROUPS && !offered_ext(c, type))) {
+     * supported_groups, which a server may send on its own; one it offered
+     * that is not specified for EncryptedExtensions is illegal_parameter
+     * (RFC 8446 section 4.2). */
+    if (type != GTLS_EXT_SUPPORTED_GROUPS && !offered_ext(c, type)) {
       return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+    }
+    if (!ee_allowed(type)) {
+      return gtls_conn_illegal(c);
     }
   }
   if (ee.has_alpn) {

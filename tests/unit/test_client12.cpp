@@ -862,9 +862,11 @@ TEST(SigAlgsCert, AnEcdsaIssuerWhoseCurveAndHashDisagreeIsNoTls13SchemeAndIsATls
 
 /* --------------------------------------------------------------- the 1.3 side */
 
-TEST(Tls13Unchanged, ATls13ServerHelloWithATls12ExtensionIsUnsupported) {
-  /* extended_master_secret and its kin are offered for 1.2 only: under 1.3
-   * they are extensions nobody asked for. */
+TEST(Tls13Unchanged, ATls13ServerHelloWithAnExtensionItDoesNotTakeIsRefused) {
+  /* RFC 8446 section 4.2: from this TLS 1.3-only client, extended_master_secret
+   * and its kin were never sent, so they are unsupported_extension; server_name
+   * was sent, so in a ServerHello, which does not take it, it is
+   * illegal_parameter. */
   for (unsigned type : {unsigned{GTLS_EXT_EXTENDED_MASTER_SECRET},
            unsigned{GTLS_EXT_RENEGOTIATION_INFO}, unsigned{GTLS_EXT_EC_POINT_FORMATS},
            unsigned{GTLS_EXT_ALPN}, unsigned{GTLS_EXT_SERVER_NAME}}) {
@@ -890,7 +892,9 @@ TEST(Tls13Unchanged, ATls13ServerHelloWithATls12ExtensionIsUnsupported) {
     };
     SimServer s(o);
     EXPECT_EQ(w.run(s), GTLS_ERR_PROTOCOL) << type;
-    EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_UNSUPPORTED_EXTENSION) << type;
+    bool sent = type == GTLS_EXT_SERVER_NAME;
+    EXPECT_EQ(gtls_conn_alert(w.conn),
+        sent ? GTLS_ALERT_ILLEGAL_PARAMETER : GTLS_ALERT_UNSUPPORTED_EXTENSION) << type;
   }
 }
 

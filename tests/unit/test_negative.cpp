@@ -507,6 +507,18 @@ static std::vector<Case> hello_cases() {
   c.push_back({"AnExtensionThatWasNotOffered", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(), put_ext(0x7a7a, {})});
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  // RFC 8446 section 4.2: an extension the client sent that is not
+  // specified for a ServerHello is illegal_parameter, and one it did not
+  // send (extended_master_secret, from this TLS 1.3-only client) is
+  // unsupported_extension.
+  c.push_back({"AnOfferedExtensionNotSpecifiedForAServerHello", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_SERVER_NAME, {})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  c.push_back({"AnUnofferedTls12ExtensionInATls13ServerHello", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_EXTENDED_MASTER_SECRET, {})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
   c.push_back({"ACookieInAServerHello", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
             put_ext(GTLS_EXT_COOKIE, Bytes{0, 1, 1})});
@@ -688,10 +700,10 @@ static std::vector<Case> flight_cases() {
       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
   c.push_back({"ExtensionThatBelongsInAClientHelloOnly", [](World &, SimOptions & o) {
         o.ee_extras = {put_ext(GTLS_EXT_SIGNATURE_ALGORITHMS, Bytes{0, 2, 8, 7})};
-      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   c.push_back({"KeyShareInEncryptedExtensions", [](World &, SimOptions & o) {
         o.ee_extras = {group_only_ext(0x1d)};
-      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   c.push_back({"AlpnWhenNoneWasOffered", [](World &, SimOptions & o) { o.alpn = Bytes{'h', '2'}; },
       GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
   c.push_back({"AlpnNamingAProtocolNotOffered", [](World & w, SimOptions & o) {
