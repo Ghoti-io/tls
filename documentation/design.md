@@ -1343,8 +1343,11 @@ For the TLS 1.2 checks the same rule is set out item by item below: each check,
 the plants that remove it, and the test that fails when they do. A test named
 `Failures12/X` is the `X` case of `Matrix/Failures12.FailWithTheirOwnResultAndAlert`
 in `testNegative12`; `AbbreviatedFailures/X` is the same in `testResume12`.
-Every name in the middle column is a row of `tools/controls.sh`, and every one
-was run and caught.
+Every name in the middle column is a row of `tools/controls.sh`, which
+`make check-controls` plants one at a time and requires its test to fail with
+the plant in place. That gate is not part of `make test`, which checks only
+that each plant still applies; every row of the table was caught in a full
+run of it on 2026-12-05, built with GCC 16.2.0.
 
 A plant marked *same edit as* another makes the same change to code that both
 roles or both flows run (the shared secret's point check, the table of
