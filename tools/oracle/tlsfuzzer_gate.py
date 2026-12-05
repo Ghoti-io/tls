@@ -22,15 +22,22 @@ against web servers), and the scripts run a few at a time.
 
 What runs is tools/oracle/tlsfuzzer-scripts.txt: a block per script, with the
 script's arguments, the server's key and options, and its result pinned: the
-probe counts (total, passed, failed) and, for every probe that fails, its name
-and a word its failure must contain, and for each such word the reason it
+probe counts (total, passed, failed; the passes left unpinned, `*`, only for a
+script that repeats a probe until a random event, and failures the script
+itself expects counted by `xfail`, never asked for with -x) and, for every
+probe that fails, its name and a word its failure must contain (the alert, a
+handshake message by its type, or the failure's whole text), and for each such
+word the reason it
 fails (a feature not built, or a decision this library made, with the RFC
 section that allows it). A probe whose outcome depends on timing rather than
 on the server can be left out, with its reason (`exclude`, run as -e); the
 script must then report exactly that many skipped. A result that differs in any way - a probe that
 passed failing, a pinned failure passing, a failure for another reason, a count
-that moved - fails the gate, naming the script and the probe; so does a
-passing count below the floor.
+that moved, our server dying - fails the gate, naming the script and the probe
+and printing the end of our server's output; so does a passing count below the
+floor. Every other script in the image has a `notrun` line with the reason it
+does not apply, and the gate fails when the image has a script the list does
+not name either way.
 
   --discover     run the listed scripts and print, for each, the totals and
                  fail lines its result would pin (a tool for writing the
@@ -38,11 +45,12 @@ passing count below the floor.
   --plant NAME   build a scratch copy with a defect planted (see PLANTS) and
                  require each script it names to differ from its pinned result,
                  while the unplanted build matches it.
-  --anchors      check the list's form, that every failure word has a reason,
-                 that the list covers what it must, that the floors are what
-                 the list pins, that every plant applies exactly once and is
-                 run by `make tlsfuzzer-plants`, and that the Makefile builds
-                 the image containers/IMAGES pins.
+  --anchors      check the list's form, that every failure word and every
+                 script not run has a reason, that the list covers what it
+                 must, that the floors are what the list pins, that every
+                 plant applies exactly once and is run by `make
+                 tlsfuzzer-plants`, and that the Makefile builds the image
+                 containers/IMAGES pins.
 """
 
 import argparse
@@ -69,8 +77,8 @@ LIST = os.path.join(HERE, "tlsfuzzer-scripts.txt")
 IMAGE = os.environ.get("GHOTI_TLS_TLSFUZZER_IMAGE", "localhost/ghoti-tls-oracle-tlsfuzzer:51aad6e")
 PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
 SCRIPT_TIMEOUT = 1200
-SCRIPT_FLOOR = 97        # runs that must match their pins, every listed one
-PROBE_PASS_FLOOR = 52323 # probes that must pass, over every run
+SCRIPT_FLOOR = 142       # runs that must match their pins, every listed one
+PROBE_PASS_FLOOR = 52524 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
 
 # What the list must cover (each a `covers` word some block carries).
@@ -90,6 +98,7 @@ class Entry:
         self.fails = []           # (probe, word)
         self.because = {}         # word -> reason
         self.excludes = {}        # probe left out (run as -e) -> reason
+        self.xfail = 0            # failures the script itself expects (its own XFAIL, no -x given)
 
     @property
     def key(self):
@@ -97,7 +106,8 @@ class Entry:
 
 
 def read_list(path=LIST):
-    entries, problems = [], []
+    """(the blocks, {script: reason} for each script not run, the problems with the list)."""
+    entries, problems, notrun = [], [], {}
     cur = None
     with open(path) as f:
         lines = f.read().split("\n")
@@ -110,6 +120,18 @@ def read_list(path=LIST):
             continue
         word, _, rest = line.partition(" ")
         rest = rest.strip()
+        if word == "notrun":
+            # A line of its own, outside every block: a script in the image that is not run, and why.
+            script, _, reason = rest.partition("\t")
+            script, reason = script.strip(), reason.strip()
+            if cur is not None:
+                problems.append("line %d: a `notrun` line inside a block (a blank line must come first)" % n)
+            if not reason:
+                problems.append("line %d: no reason for not running %r" % (n, script))
+            if script in notrun:
+                problems.append("line %d: %r is listed as not run twice" % (n, script))
+            notrun[script] = reason
+            continue
         if cur is None:
             cur = Entry(n)
         if word == "script":
@@ -128,10 +150,17 @@ def read_list(path=LIST):
         elif word == "covers":
             cur.covers += rest.split()
         elif word == "totals":
+            # PASSED may be `*`: a script that repeats a probe until a random event happens counts a
+            # number of passes no run can pin (a `because *` says which script and why).
             try:
-                cur.totals = tuple(int(x) for x in rest.split())
+                cur.totals = tuple(None if i == 1 and x == "*" else int(x) for i, x in enumerate(rest.split()))
             except ValueError:
-                problems.append("line %d: `totals` takes three integers, not %r" % (n, rest))
+                problems.append("line %d: `totals` takes three integers (the second may be *), not %r" % (n, rest))
+        elif word == "xfail":
+            try:
+                cur.xfail = int(rest)
+            except ValueError:
+                problems.append("line %d: `xfail` takes an integer, not %r" % (n, rest))
         elif word == "fail":
             probe, _, w = rest.partition("\t")
             cur.fails.append((probe, w.strip()))
@@ -154,40 +183,62 @@ def read_list(path=LIST):
             problems.append("%s: unknown key kind %r" % (e.key, e.kind))
         if e.totals is None or len(e.totals) != 3:
             problems.append("%s: no `totals TOTAL PASSED FAILED`" % e.key)
-        elif e.totals[2] != len(e.fails):
+        elif e.totals[2] + e.xfail != len(e.fails):
             # (TOTAL counts a script's probes and PASS and FAIL its runs of them, so a script that repeats
-            # a probe can pass and fail more often than it has probes.)
-            problems.append("%s: totals %s do not agree with %d fail lines" % (e.key, e.totals, len(e.fails)))
+            # a probe can pass and fail more often than it has probes. A failure the script expects is
+            # pinned by a fail line too, and counted by `xfail`, not by FAIL.)
+            problems.append("%s: totals %s and xfail %d do not agree with %d fail lines"
+                            % (e.key, e.totals, e.xfail, len(e.fails)))
+        if e.totals is not None and len(e.totals) == 3 and e.totals[1] is None and "*" not in e.because:
+            problems.append("%s: passes not pinned (*) with no `because *` saying why" % e.key)
         for _, w in e.fails:
             if w not in e.because:
                 problems.append("%s: no `because` for the failure word %r" % (e.key, w))
         for w in e.because:
-            if w not in {x for _, x in e.fails}:
+            if w != "*" and w not in {x for _, x in e.fails}:
                 problems.append("%s: a `because` for %r, which no failure carries" % (e.key, w))
         for probe, reason in e.excludes.items():
             if not reason:
                 problems.append("%s: no reason for leaving out the probe %r" % (e.key, probe))
+        if "-x" in e.args or "-X" in e.args:
+            problems.append("%s: -x hides a failure's reason; a failure is pinned by a fail line" % e.key)
         if "-e" in e.args:
             problems.append("%s: a probe is left out with `exclude`, which carries the reason, not with -e" % e.key)
         if keys[e.key] > 1:
             problems.append("%s is listed twice" % e.key)
+    for script in sorted(notrun.keys() & {e.script for e in entries if e.script}):
+        problems.append("%s is both run and listed as not run" % script)
     covered = {c for e in entries for c in e.covers}
     for c in COVERAGE:
         if c not in covered:
             problems.append("no script covers %s" % c)
-    return entries, problems
+    return entries, notrun, problems
 
 
 def floor_problems(entries):
     """The floors must be what the list pins, so that a block taken out of the list fails here, and not
     only when the gate runs: every listed run, and the passes their totals pin."""
     problems = []
-    passes = sum(e.totals[1] for e in entries if e.totals and len(e.totals) == 3)
+    passes = sum(e.totals[1] for e in entries if e.totals and len(e.totals) == 3 and e.totals[1] is not None)
     if len(entries) != SCRIPT_FLOOR:
         problems.append("the list has %d runs and SCRIPT_FLOOR is %d: a run was taken out, or the floor was not "
                         "raised with a new one" % (len(entries), SCRIPT_FLOOR))
     if passes != PROBE_PASS_FLOOR:
         problems.append("the list's totals pin %d passes and PROBE_PASS_FLOOR is %d" % (passes, PROBE_PASS_FLOOR))
+    return problems
+
+
+def image_scripts_problems(entries, notrun):
+    """Every script in the image is run or listed as not run, with its reason, and the list names no script
+    the image does not have."""
+    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "ls", "scripts"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return ["could not list the image's scripts (rc %d): %s" % (r.returncode, r.stderr.strip()[:200])]
+    have = {l.strip() for l in r.stdout.splitlines() if l.strip().endswith(".py")}
+    named = {e.script for e in entries} | set(notrun)
+    problems = ["the image has %s, which the list neither runs nor lists as not run" % s
+                for s in sorted(have - named)]
+    problems += ["the list names %s, which the image does not have" % s for s in sorted(named - have)]
     return problems
 
 
@@ -329,12 +380,15 @@ def compare(e, rc, out, died=None):
         return problems + ["the script printed no summary (rc %d): %s"
                            % (rc, out.strip().replace("\n", " ")[-300:])]
     total, passed, nfail, skip, xfail, xpass = totals
-    if (xfail, xpass) != (0, 0):
-        problems.append("XFAIL %d, XPASS %d; nothing is pinned through tlsfuzzer's own -x" % (xfail, xpass))
+    if xpass != 0 or xfail != e.xfail:
+        problems.append("XFAIL %d, XPASS %d; pinned XFAIL %d, XPASS 0 (nothing is pinned through -x; an XFAIL is "
+                        "only a failure the script itself expects)" % (xfail, xpass, e.xfail))
     if skip != len(e.excludes):
         problems.append("SKIP %d, but %d probe(s) are left out with `exclude`" % (skip, len(e.excludes)))
-    if (total, passed, nfail) != e.totals:
-        problems.append("totals %d %d %d, pinned %d %d %d" % ((total, passed, nfail) + e.totals))
+    want_passed = passed if e.totals[1] is None else e.totals[1]
+    if (total, passed, nfail) != (e.totals[0], want_passed, e.totals[2]):
+        problems.append("totals %d %d %d, pinned %s" % (total, passed, nfail, " ".join("*" if x is None else str(x)
+                                                                                     for x in e.totals)))
     if (rc == 0) != (nfail == 0):
         problems.append("exit status %d with %d failed" % (rc, nfail))
     want = collections.Counter(e.fails)
@@ -490,7 +544,7 @@ def main():
     ap.add_argument("--plant")
     ap.add_argument("--anchors", action="store_true")
     args = ap.parse_args()
-    entries, problems = read_list()
+    entries, notrun, problems = read_list()
     if args.anchors:
         problems += floor_problems(entries)
         problems += plant_problems(entries)
@@ -498,8 +552,8 @@ def main():
         for p in problems:
             print("tlsfuzzer: %s" % p, file=sys.stderr)
         if not problems:
-            print("tlsfuzzer: %d runs listed, the floors as pinned; %d plants, each applying exactly once"
-                  % (len(entries), len(PLANTS)))
+            print("tlsfuzzer: %d runs listed, %d scripts not run, each with its reason, the floors as pinned; "
+                  "%d plants, each applying exactly once" % (len(entries), len(notrun), len(PLANTS)))
         return 1 if problems else 0
     if problems and not args.discover:
         for p in problems:
@@ -514,6 +568,11 @@ def main():
         print("The tlsfuzzer gate was NOT run: that is not a pass.", file=sys.stderr)
         return 1
     print("reference: %s in %s (%s)" % (PIN, IMAGE, ENGINE), flush=True)
+    listing = image_scripts_problems(entries, notrun)
+    for p in listing:
+        print("tlsfuzzer: %s" % p, file=sys.stderr)
+    if listing and not args.discover:
+        return 1
     if args.plant:
         return plant_run(args.plant, entries, args)
     chosen = [e for e in entries if not args.only or args.only in e.key]

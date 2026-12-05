@@ -1638,33 +1638,47 @@ built from `tools/oracle/containers/tlsfuzzer` (`make oracle-build-tlsfuzzer`):
 Debian 13 by digest with its Python, `python3-ecdsa` and `ca-certificates` by
 full apt version and every package in the finished image by its
 `packages.lock`, as for GnuTLS, and tlsfuzzer and tlslite-ng checked out at
-pinned commits whose tree hashes the build verifies. `tools/oracle/tlsfuzzer-scripts.txt` lists 97 runs, each
-against a fresh `examples/echo` server (`--keep-serving`, since a script opens
-a connection per probe and expects many to be refused; `--http`, a short web
-answer, since the scripts are written against web servers, or the plain echo
-for the length scripts), with the script's documented options and the result
-pinned: the probe counts, every probe that fails with the word its failure
-shows (the alert this server sent, `closed`, `timeout`, or what it sent
-instead), and for each word the reason, with the RFC section that allows this
-library's answer. A result that differs in any way fails the gate, naming the
-script and the probe: a pinned failure that passes, a pass that fails, a
-failure for another reason, a count that moved. tlsfuzzer's own expected-failure
-flag is not used, since it would accept a failure for any reason. Every script
-that samples its probes at random is given `-n 0`, so a run is the same run
-each time. Three probes are left out (`exclude`, which passes `-e` and carries
-the reason; the script must then report exactly that many skipped), all in
-`test-tls13-multiple-ccs-messages.py`: each sends the ClientHello and a
-ChangeCipherSpec the server refuses without waiting for the server's flight,
-so whether the flight goes out before the alert depends on how the bytes
-arrive, and a refusal discards a flight not yet sent. Both outcomes are the
-refusal; a probe that always sends them together pins it without the race. A
-full run reports 56420 probes, 52323 passes and 4345 failures, all as pinned
-(the figures do not add up because `test-tls13-serverhello-random.py` counts
-each repetition of a probe in its passes and failures, 128 of each, and not in
-its total of 8), and the floors are 97 runs matching their pins and 52323
-passing probes; `--anchors`, in `make test`, requires the list to hold exactly
-97 runs whose totals pin 52323 passes. It also requires the image tag each
-`make oracle-build-*` rule builds to be the one `containers/IMAGES` pins.
+pinned commits whose tree hashes the build verifies.
+`tools/oracle/tlsfuzzer-scripts.txt` lists 142 runs, each against a fresh
+`examples/echo` server (`--keep-serving`, since a script opens a connection per
+probe and expects many to be refused; `--http`, a short web answer, since the
+scripts are written against web servers, or the plain echo for the length
+scripts), with the script's documented options and the result pinned: the probe
+counts, every probe that fails with the word its failure shows (the alert this
+server sent, `closed`, `timeout`, the handshake message it sent instead by its
+type, or else the failure's whole text), and for each word the reason, with the
+RFC section that allows this library's answer. A result that differs in any way
+fails the gate, naming the script and the probe and printing the end of the
+server's output: a pinned failure that passes, a pass that fails, a failure for
+another reason, a count that moved, a server that died. tlsfuzzer's own
+expected-failure flag is not used, since it would accept a failure for any
+reason; a script that marks its own probes as expected to fail
+(`test-sslv2-connection.py`, whose probes are SSL 2.0 connections) has that
+count pinned with `xfail` and each failure pinned as any other.
+`test-tls13-dhe-shared-secret-padding.py` repeats each probe until the shared
+secret it draws has leading zero bytes, so how many connections pass is random:
+its totals and failures are pinned and its passes are not (`*`). Every other
+script in the image has a `notrun` line with its reason (31: three helpers that
+are not tests, four timing measurements that need a capture interface and a
+statistical run, nineteen that need client authentication, and five written for
+DSA, a separate MAC, fuzzed CBC plaintext, ML-KEM, or a server without TLS
+1.3), and the gate fails when the image holds a script the list neither runs
+nor names. Every script that samples its probes at random is given `-n 0`, so a
+run is the same run each time. Three probes are left out (`exclude`, which
+passes `-e` and carries the reason; the script must then report exactly that
+many skipped), all in `test-tls13-multiple-ccs-messages.py`: each sends the
+ClientHello and a ChangeCipherSpec the server refuses without waiting for the
+server's flight, so whether the flight goes out before the alert depends on how
+the bytes arrive, and a refusal discards a flight not yet sent. Both outcomes
+are the refusal; a probe that always sends them together pins it without the
+race. A full run reports 57540 probes and 54249 passes, all as pinned (the
+figures do not add up to the totals because the `*-random.py` and padding
+scripts count each repetition of a probe in their passes and failures and not
+in their totals), and the floors are 142 runs matching their pins and 52524
+passing probes over the runs whose passes are pinned; `--anchors`, in `make
+test`, requires the list to hold exactly 142 runs whose totals pin 52524
+passes. It also requires the image tag each `make oracle-build-*` rule builds
+to be the one `containers/IMAGES` pins.
 
 The list covers the 1.2 and 1.3 sanity scripts, extended master secret,
 renegotiation, the ClientHello fuzzers (version, extensions, cipher list,
@@ -1686,16 +1700,23 @@ key_exchange is `decode_error` (RFC 8446 section 4.2.8 bounds it below at one
 byte), hellos with only groups TLS 1.3 retired get `handshake_failure` (no
 group in common, section 4.1.1), and two dummy ChangeCipherSpec records are
 dropped as section 5 requires (a third is refused, which a second run with
-`--ccs 3` shows). Three scripts are not run, with the reason in the list.
+`--ccs 3` shows). The SSL 2.0, SSLv2-compatible-hello, export, DHE, CCM,
+encrypt-then-MAC and certificate compression scripts run too, pinned as the
+refusals or omissions they meet; `test-tls13-keyupdate-from-server.py`
+expects a KeyUpdate the server sends of its own accord, which RFC 8446
+section 4.6.3 leaves optional; and a ClientHello whose header alone declares
+more than the 16384-byte cap is refused at the header, before its body.
 
-tlsfuzzer found four defects, each fixed with a unit test that failed first: a
+tlsfuzzer found five defects, each fixed with a unit test that failed first: a
 ClientHello without the extensions field refused as malformed (RFC 5246
 section 7.4.1.2 allows it; it is now refused for want of extended master
 secret, with `handshake_failure`), an empty alert record answered with
 `decode_error` instead of `unexpected_message` (RFC 8446 section 5.4), record
 padding not counted toward the 2^14 + 1 bytes of a TLS 1.3 inner plaintext
-(section 5.4), and a second ClientHello whose extensions had changed order
-accepted (section 4.1.2).
+(section 5.4), a second ClientHello whose extensions had changed order
+accepted (section 4.1.2), and, under TLS 1.2, application data between the
+pieces of a renegotiating ClientHello refused with `unexpected_message`, the
+TLS 1.3 rule, where RFC 5246 section 6.2.1 lets record types interleave.
 
 Five plants must each make named scripts differ from their pins
 (`make tlsfuzzer-plants`, `tlsfuzzer_gate.py --plant`): extended master secret

@@ -5,7 +5,11 @@
 #   server   the key kind the server presents (ed, p256, p384, rsa), then options for examples/echo;
 #            `no-http` asks for the plain echo instead of the short web-server answer
 #   covers   what the run stands for in the list's required coverage
-#   totals   the probes tlsfuzzer counts: total, passed, failed
+#   totals   the probes tlsfuzzer counts: total, passed, failed; passed may be `*` for a script
+#            that repeats a probe until a random event, so that no run can pin its passes (a
+#            `because *` says why)
+#   xfail    how many failures the script itself expects (its own XFAIL, never one asked for with
+#            -x); each is pinned by a fail line too
 #   fail     a probe that fails, a tab, and the word its failure must show: the alert this server
 #            sent, `closed`, `timeout`, the message it sent instead (a handshake message by its type,
 #            as `Handshake(server_hello)`), or else the failure's whole text
@@ -13,17 +17,42 @@
 #   exclude  a probe left out (passed to the script as -e), a tab, and why: only a probe whose outcome
 #            depends on timing rather than on the server; the script must report that many skipped
 #
-# Not run:
-#   test-ecdsa-sig-flexibility.py: at the pinned commit the script stops with a NameError when given
-#     -M, and without -M its hellos carry no extended_master_secret, which this server requires, so
-#     every probe would be the same refusal.
-#   test-tls13-non-support.py: written for a server without TLS 1.3.
-#   test-fuzzed-plaintext.py: written for CBC suites, whose MAC it fuzzes (under an AEAD suite the
-#     records it sends are well formed), and its probes are named by random values, so no run can
-#     be pinned against another.
-#
 # Every script that would otherwise run a random sample of its probes is given -n 0, which runs
 # them all: a sample would change from run to run.
+
+# Not run: every other script in the image, one line each, with the reason it does not apply. The
+# gate fails when the image has a script that is neither run nor listed here.
+notrun _stub.py	not a test: the shim tlsfuzzer's packaged entry points load, which stops at once when run as a script
+notrun marvin-ciphertext-generator.py	not a test: it writes ciphertexts for the Bleichenbacher timing scripts to a directory, and talks to no server
+notrun rsa-keys-generator.py	not a test: it writes RSA keys to a file, and talks to no server
+notrun test-bleichenbacher-timing-marvin.py	a timing side-channel measurement of RSA key transport, which is not built (RFC 9325 section 4.2); it also needs a capture interface (-i) and a long statistical run, not a pass or fail
+notrun test-bleichenbacher-timing-pregenerate.py	a timing side-channel measurement of RSA key transport, which is not built (RFC 9325 section 4.2); it also needs a capture interface (-i) and a long statistical run, not a pass or fail
+notrun test-lucky13.py	a timing side-channel measurement of CBC padding, and CBC suites are not built (RFC 9325 section 4.2); it also needs a capture interface (-i) and a long statistical run
+notrun test-tls13-minerva.py	a timing side-channel measurement of ECDSA signing that needs a capture interface (-i), the server's private key and a long statistical run, not a pass or fail
+notrun test-certificate-malformed.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-certificate-verify-malformed.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-certificate-verify-malformed-sig.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-dsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-ecdsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-eddsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-extended-master-secret-extension-with-client-cert.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-renegotiation-disabled-client-cert.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-rsa-pss-sigs-on-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-rsa-sigs-on-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-certificate-request.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-client-certificate-compression.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-ecdsa-brainpool-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-ecdsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-eddsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-mldsa-in-certificate-verify.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built)
+notrun test-tls13-post-handshake-auth.py	needs a client certificate and key (-k, -c) and a server that asks for one; this server never sends a CertificateRequest (client authentication is not built) (post-handshake authentication, RFC 8446 section 4.6.2, is not built either)
+notrun test-dsa-sig-flexibility.py	written for DSA certificates and DHE_DSS suites; DSA is not built (RFC 8446 section 4.2.3 defines no DSA scheme for TLS 1.3, and DHE suites are not built for TLS 1.2)
+notrun test-fuzzed-MAC.py	written for suites with a separate MAC (CBC with HMAC), which it fuzzes; this server builds only AEAD suites (RFC 9325 section 4.2), so the script has no suite to run with
+notrun test-fuzzed-plaintext.py	written for CBC suites, whose MAC it fuzzes (under an AEAD suite the records it sends are well formed), and its probes are named by random values, so no run can be pinned against another
+notrun test-tls13-mlkem.py	ML-KEM key exchange is not built, and the script imports kyber-py, which the pinned image does not hold
+notrun test-tls13-non-support.py	written for a server without TLS 1.3, and this server speaks it
 
 script test-conversation.py
 args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M
@@ -5000,3 +5029,2505 @@ fail no extension in Server Hello	handshake_failure
 fail sanity	handshake_failure
 fail sanity	handshake_failure
 because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-aesccm.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 230 0 230
+fail 0 bytes long ciphertext	handshake_failure
+fail 0 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 1 bytes long ciphertext	handshake_failure
+fail 1 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 1/n-1 record splitting	handshake_failure
+fail 10 bytes long ciphertext	handshake_failure
+fail 11 bytes long ciphertext	handshake_failure
+fail 12 bytes long ciphertext	handshake_failure
+fail 13 bytes long ciphertext	handshake_failure
+fail 14 bytes long ciphertext	handshake_failure
+fail 15 bytes long ciphertext	handshake_failure
+fail 2 bytes long ciphertext	handshake_failure
+fail 2 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 3 bytes long ciphertext	handshake_failure
+fail 3 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 4 bytes long ciphertext	handshake_failure
+fail 4 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 5 bytes long ciphertext	handshake_failure
+fail 5 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 6 bytes long ciphertext	handshake_failure
+fail 6 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 7 bytes long ciphertext	handshake_failure
+fail 7 bytes long ciphertext against _8 ciphers	handshake_failure
+fail 8 bytes long ciphertext	handshake_failure
+fail 9 bytes long ciphertext	handshake_failure
+fail AES-CCM in TLS1.1	protocol_version
+fail empty app data	handshake_failure
+fail empty app data with _8 ciphers	handshake_failure
+fail fuzz tag with 1 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 1 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 128 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 16 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 2 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 32 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 4 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 64 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -1 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -1 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -10 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -11 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -12 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -13 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -14 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -15 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -16 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -2 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -2 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -3 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -3 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -4 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -4 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -5 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -5 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -6 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -6 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -7 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -7 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -8 - using cipher with 16 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -8 - using cipher with 8 byte tag	handshake_failure
+fail fuzz tag with 8 on pos -9 - using cipher with 16 byte tag	handshake_failure
+fail max size plaintext	handshake_failure
+fail max size plaintext with _8 ciphers	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail too big plaintext	handshake_failure
+fail too big plaintext - above TLSCompressed max	handshake_failure
+fail too big plaintext - above TLSCompressed max with _8 ciphers	handshake_failure
+fail too big plaintext - max compress	handshake_failure
+fail too big plaintext - max compress with _8 ciphers	handshake_failure
+fail too big plaintext with _8 ciphers	handshake_failure
+because handshake_failure	the AES-CCM suites are not built (RFC 8446 section 9.1 requires only TLS_AES_128_GCM_SHA256, and RFC 9325 section 4.2 recommends GCM and ChaCha20-Poly1305), so a hello offering only them has no suite in common: handshake_failure
+because protocol_version	the probe offers AES-CCM in a TLS 1.1 hello and expects handshake_failure for the suite; this server speaks nothing below TLS 1.2 (RFC 8996) and answers the version first, with the protocol_version RFC 5246 appendix E.1 names
+
+script test-atypical-padding.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 12 0 12
+fail 256 bytes of padding	handshake_failure
+fail 256 bytes of padding with SHA256	handshake_failure
+fail 256 bytes of padding with SHA384	handshake_failure
+fail 2^14 bytes of AppData with 253 bytes of padding (SHA1)	handshake_failure
+fail 2^14 bytes of AppData with 256 bytes of padding (SHA1 + Encrypt then MAC)	handshake_failure
+fail 2^14 bytes of AppData with 256 bytes of padding (SHA256)	handshake_failure
+fail 2^14 bytes of AppData with 256 bytes of padding (SHA384)	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - SHA256 HMAC	handshake_failure
+fail sanity - SHA384 HMAC	handshake_failure
+fail sanity - encrypt then MAC	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-certificate-request.py
+args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
+server rsa --tickets 1
+totals 4 0 4
+fail check cert types in cert request	Handshake(server_hello_done)
+fail check sigalgs in cert request	Handshake(server_hello_done)
+fail sanity	Handshake(server_hello_done)
+fail sanity	Handshake(server_hello_done)
+because Handshake(server_hello_done)	the script expects a CertificateRequest; this server does no client authentication and sends none, which RFC 5246 section 7.4.4 leaves to the server's choice, so the ServerHelloDone comes where the script wanted the request
+
+script test-client-compatibility.py
+args -d -n 0
+server rsa --tickets 1
+totals 141 34 107
+fail 100: IE 6 on XP	unexpected_message
+fail 101: IE 8 on XP	protocol_version
+fail 102: IE 11 on Win 7	handshake_failure
+fail 103: Firefox 37 on OS X	handshake_failure
+fail 104: IE 11 on Win 8.1	handshake_failure
+fail 106: IE 11 on Win Phone 8.1 Update	handshake_failure
+fail 109: Firefox 39 on OS X	handshake_failure
+fail 10: Chrome 27 on Win 7	protocol_version
+fail 111: Safari 9 on OS X 10.11	handshake_failure
+fail 112: Apple ATS 9 on iOS 9	handshake_failure
+fail 113: IE 8-10 on Win 7	protocol_version
+fail 114: Safari 9 on iOS 9	handshake_failure
+fail 116: Firefox 41 on OS X	handshake_failure
+fail 118: Firefox 42 on OS X	handshake_failure
+fail 11: Chrome 28 on Win 7	protocol_version
+fail 121: OpenSSL 1.0.2e on unknown	handshake_failure
+fail 123: Firefox 44 on OS X	handshake_failure
+fail 127: Firefox 45 on Win 7	handshake_failure
+fail 12: Chrome 29 on Win 7	protocol_version
+fail 133: IE 11 on Win 7	handshake_failure
+fail 134: IE 11 on Win 8.1	handshake_failure
+fail 13: Firefox 21 on Win 7	protocol_version
+fail 143: IE 11 on Win 7	handshake_failure
+fail 146: Java 8u111 on unknown	handshake_failure
+fail 14: Firefox 10.0.12 ESR on Win 7	protocol_version
+fail 15: Firefox 17.0.7 ESR on Win 7	protocol_version
+fail 16: Firefox 21 on Fedora 19	protocol_version
+fail 17: Firefox 22 on Win 7	protocol_version
+fail 18: IE 6 on XP	unexpected_message
+fail 19: IE 7 on Vista	protocol_version
+fail 20: IE 8 on XP	protocol_version
+fail 21: IE 8 on Win 7	protocol_version
+fail 22: IE 9 on Win 7	protocol_version
+fail 23: IE 8-10 on Win 7	protocol_version
+fail 24: IE 11 on Win 8.1	handshake_failure
+fail 25: Java 6u45 on unknown	unexpected_message
+fail 26: Java 7u25 on unknown	protocol_version
+fail 27: OpenSSL 0.9.8y on unknown	protocol_version
+fail 28: OpenSSL 1.0.1h on unknown	handshake_failure
+fail 29: Opera 12.15 on Win 7	protocol_version
+fail 30: Opera 15 on Win 7	protocol_version
+fail 31: Safari 5 on iOS 5.1.1	handshake_failure
+fail 32: Safari 5.1.9 on OS X 10.6.8	protocol_version
+fail 33: Safari 6 on iOS 6.0.1	handshake_failure
+fail 34: Safari 6.0.4 on OS X 10.8.4	protocol_version
+fail 35: Safari 7 on OS X 10.9	handshake_failure
+fail 36: IE 11 on Win 7	handshake_failure
+fail 37: Firefox 24 on Win 7	protocol_version
+fail 38: Chrome 30 on Win 7	handshake_failure
+fail 39: Opera 16 on Win 7	protocol_version
+fail 40: Googlebot Oct 2013 on unknown	protocol_version
+fail 41: BingBot Dec 2013 on unknown	protocol_version
+fail 42: Yahoo Slurp Oct 2013 on unknown	protocol_version
+fail 43: Opera 17 on Win 7	handshake_failure
+fail 44: Tor 17.0.9 on Win 7	protocol_version
+fail 46: Chrome 31 on Win 7	handshake_failure
+fail 47: BingPreview Dec 2013 on unknown	protocol_version
+fail 48: Firefox 24.2.0 ESR on Win 7	protocol_version
+fail 49: Chrome 32 on Win 7	handshake_failure
+fail 50: Firefox 26 on Win 8	protocol_version
+fail 51: Firefox 27 on Win 8	handshake_failure
+fail 52: YandexBot 3.0 on unknown	protocol_version
+fail 53: Java 8b132 on unknown	handshake_failure
+fail 54: Chrome 33 on Win 7	handshake_failure
+fail 56: Android 2.3.7 on unknown	protocol_version
+fail 58: Android 4.0.4 on unknown	protocol_version
+fail 59: Android 4.1.1 on unknown	protocol_version
+fail 60: Android 4.2.2 on unknown	protocol_version
+fail 61: Android 4.3 on unknown	protocol_version
+fail 62: Android 4.4.2 on unknown	handshake_failure
+fail 63: Safari 7 on iOS 7.1	handshake_failure
+fail 64: IE 10 on Win Phone 8.0	protocol_version
+fail 65: IE 11 on Win Phone 8.1	handshake_failure
+fail 66: Chrome 34 on OS X	handshake_failure
+fail 67: Firefox 29 on OS X	handshake_failure
+fail 68: YandexBot May 2014 on unknown	protocol_version
+fail 69: Chrome 35 on Win 7	handshake_failure
+fail 70: Firefox 30 on OS X	handshake_failure
+fail 71: IE 11 on Win 8.1	handshake_failure
+fail 72: Googlebot Jun 2014 on unknown	protocol_version
+fail 73: Yahoo Slurp Jun 2014 on unknown	handshake_failure
+fail 74: BingPreview Jun 2014 on unknown	protocol_version
+fail 75: Safari 8 on iOS 8.0 Beta	handshake_failure
+fail 76: Chrome 36 on Win 7	handshake_failure
+fail 77: Firefox 31 on OS X	handshake_failure
+fail 78: YandexBot Sep 2014 on unknown	handshake_failure
+fail 79: Firefox 32 on OS X	handshake_failure
+fail 80: Chrome 37 on OS X	handshake_failure
+fail 81: IE 11 on Win 10 Preview	handshake_failure
+fail 82: Chrome 39 on OS X	handshake_failure
+fail 83: Firefox 34 on OS X	handshake_failure
+fail 84: Firefox 31.3.0 ESR on Win 7	handshake_failure
+fail 85: Safari 8 on iOS 8.4	handshake_failure
+fail 86: Java 8u31 on unknown	handshake_failure
+fail 87: Safari 8 on OS X 10.10	handshake_failure
+fail 88: Android 5.0.0 on unknown	handshake_failure
+fail 90: Firefox 35 on OS X	handshake_failure
+fail 91: BingPreview Jan 2015 on unknown	handshake_failure
+fail 92: Yahoo Slurp Jan 2015 on unknown	handshake_failure
+fail 93: YandexBot Jan 2015 on unknown	handshake_failure
+fail 94: Baidu Jan 2015 on unknown	protocol_version
+fail 95: IE 11 on Win 7	handshake_failure
+fail 96: IE 11 on Win 8.1	handshake_failure
+fail 97: Googlebot Feb 2015 on unknown	handshake_failure
+fail 99: OpenSSL 1.0.1l on unknown	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe's ClientHello has no suite this server builds (RSA key transport, CBC and finite-field DHE are not built; RFC 9325 section 4.2) or no extended_master_secret (required, as RFC 9325 section 3 asks; RFC 7627 section 5.3 lets a server abort), and either ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-clienthello-md5.py
+args -n 0
+server rsa --tickets 1
+totals 4 2 2
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-cve-2004-0079.py
+args -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
+server rsa --tickets 1
+totals 4 4 0
+
+script test-cve-2016-6309.py
+args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
+server rsa --tickets 1
+totals 4 0 4
+fail Large ClientHello padding	decode_error
+fail Large incorrect ClientHello length	decode_error
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because decode_error	a ClientHello past GTLS_Limits::max_client_hello (16384 bytes of body by default), a cap on what a peer can make the server hold before it has authenticated anything; RFC 8446 section 4.1.2 and RFC 5246 section 7.4.1.2 bound a hello only by its length fields, and a cap reached is decode_error here; for the probe whose header alone declares the excess, the refusal comes at the header, before the body, and the script expected to wait
+because handshake_failure	the script's hello carries neither renegotiation_info nor TLS_EMPTY_RENEGOTIATION_INFO_SCSV; this server requires one of them (RFC 5746 section 4.3 lets a server refuse such a hello, and RFC 9325 section 3.5 asks for RFC 5746 support) and ends the handshake with handshake_failure
+
+script test-dhe-key-share-random.py
+args -n 0
+server rsa --tickets 1
+totals 10 0 320
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-dhe-no-shared-secret-padding.py
+args -M -n 0
+server rsa --tickets 1
+totals 10 0 10
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-dhe-rsa-key-exchange.py
+args -n 0
+server rsa --tickets 1
+totals 2 0 2
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-dhe-rsa-key-exchange-signatures.py
+args -M -n 0
+server rsa --tickets 1
+totals 27 0 27
+fail TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA sha1 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA sha224 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA sha256 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA sha384 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA sha512 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA sha1 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA sha224 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA sha256 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA sha384 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA sha512 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA256 sha1 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA256 sha224 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA256 sha256 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA256 sha384 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_128_CBC_SHA256 sha512 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA sha1 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA sha224 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA sha256 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA sha384 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA sha512 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA256 sha1 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA256 sha224 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA256 sha256 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA256 sha384 signature	handshake_failure
+fail TLS_DHE_RSA_WITH_AES_256_CBC_SHA256 sha512 signature	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-dhe-rsa-key-exchange-with-bad-messages.py
+args -M -n 0
+server rsa --tickets 1
+totals 10 0 10
+fail invalid dh_Yc value - 0	handshake_failure
+fail invalid dh_Yc value - 1	handshake_failure
+fail invalid dh_Yc value - 8192b	handshake_failure
+fail invalid dh_Yc value - missing	handshake_failure
+fail invalid dh_Yc value - p	handshake_failure
+fail invalid dh_Yc value - p-1	handshake_failure
+fail padded Client Key Exchange	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail truncated dh_Yc value	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-ecdhe-padded-shared-secret.py
+args -n 0
+server rsa --tickets 1
+totals 22 0 22
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-ecdhe-rsa-key-exchange.py
+args -n 0
+server rsa --tickets 1
+totals 3 0 3
+fail ECDHE w/o extension	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-ecdhe-rsa-key-share-random.py
+args -n 0
+server rsa --tickets 1
+totals 22 0 704
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp256r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp384r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with secp521r1 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x25519 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 1) with x448 group	protocol_version
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp256r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp384r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with secp521r1 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x25519 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 2) with x448 group	protocol_version
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp256r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp384r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with secp521r1 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x25519 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail Protocol (3, 3) with x448 group	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-encrypt-then-mac.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 3 0 3
+fail Encrypt-then-MAC smoke test	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-encrypt-then-mac-renegotiation.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 3 0 3
+fail Encrypt-then-MAC renegotiation crash	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-export-ciphers-rejected.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 154 76 78
+fail TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DHE_DSS_EXPORT1024_WITH_RC4_56_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DHE_DSS_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_DH_anon_EXPORT_WITH_RC4_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_DH_anon_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_DES_CBC_40_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC2_CBC_40_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_RC4_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail TLS_KRB5_EXPORT_WITH_RC4_40_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_KRB5_EXPORT_WITH_RC4_40_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_RSA_EXPORT1024_WITH_RC4_56_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_RSA_EXPORT1024_WITH_RC4_56_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in SSLv3	protocol_version
+fail TLS_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.0	protocol_version
+fail TLS_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.1	protocol_version
+fail TLS_RSA_EXPORT_WITH_DES40_CBC_SHA with AES_128 in TLSv1.2	handshake_failure
+fail TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail TLS_RSA_EXPORT_WITH_RC4_40_MD5 with AES_128 in SSLv3	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.0	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.1	protocol_version
+fail TLS_RSA_EXPORT_WITH_RC4_40_MD5 with AES_128 in TLSv1.2	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	each probe offers an export suite beside a CBC AES-128 one and expects the AES suite to be chosen; CBC is not built (RFC 9325 section 4.2) and export suites never were, so there is no suite in common: handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+
+script test-ffdhe-expected-params.py
+args -M -n 0
+server rsa --tickets 1
+totals 3 0 3
+fail FFDH parameters check	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-ffdhe-negotiation.py
+args -M -n 0
+server rsa --tickets 1
+totals 41 0 41
+fail Check if DHE preferred	handshake_failure
+fail fallback to non-ffdhe	handshake_failure
+fail fallback to non-ffdhe with secp256r1 advertised	handshake_failure
+fail ffdhe2048 negotiation	handshake_failure
+fail ffdhe2048 or ffdhe3072 negotiation	handshake_failure
+fail ffdhe2048 or ffdhe4096 negotiation	handshake_failure
+fail ffdhe2048 or ffdhe6144 negotiation	handshake_failure
+fail ffdhe2048 or ffdhe8192 negotiation	handshake_failure
+fail ffdhe3072 negotiation	handshake_failure
+fail ffdhe3072 or ffdhe2048 negotiation	handshake_failure
+fail ffdhe3072 or ffdhe4096 negotiation	handshake_failure
+fail ffdhe3072 or ffdhe6144 negotiation	handshake_failure
+fail ffdhe3072 or ffdhe8192 negotiation	handshake_failure
+fail ffdhe4096 negotiation	handshake_failure
+fail ffdhe4096 or ffdhe2048 negotiation	handshake_failure
+fail ffdhe4096 or ffdhe3072 negotiation	handshake_failure
+fail ffdhe4096 or ffdhe6144 negotiation	handshake_failure
+fail ffdhe4096 or ffdhe8192 negotiation	handshake_failure
+fail ffdhe6144 negotiation	handshake_failure
+fail ffdhe6144 or ffdhe2048 negotiation	handshake_failure
+fail ffdhe6144 or ffdhe3072 negotiation	handshake_failure
+fail ffdhe6144 or ffdhe4096 negotiation	handshake_failure
+fail ffdhe6144 or ffdhe8192 negotiation	handshake_failure
+fail ffdhe8192 negotiation	handshake_failure
+fail ffdhe8192 or ffdhe2048 negotiation	handshake_failure
+fail ffdhe8192 or ffdhe3072 negotiation	handshake_failure
+fail ffdhe8192 or ffdhe4096 negotiation	handshake_failure
+fail ffdhe8192 or ffdhe6144 negotiation	handshake_failure
+fail no overlap between groups	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail tolerate ECC curve in groups without ECC cipher, negotiate ffdhe2048 	handshake_failure
+fail tolerate ECC curve in groups without ECC cipher, negotiate ffdhe3072 	handshake_failure
+fail tolerate ECC curve in groups without ECC cipher, negotiate ffdhe4096 	handshake_failure
+fail tolerate ECC curve in groups without ECC cipher, negotiate ffdhe6144 	handshake_failure
+fail tolerate ECC curve in groups without ECC cipher, negotiate ffdhe8192 	handshake_failure
+fail unassigned tolerance, ffdhe2048 negotiation	handshake_failure
+fail unassigned tolerance, ffdhe3072 negotiation	handshake_failure
+fail unassigned tolerance, ffdhe4096 negotiation	handshake_failure
+fail unassigned tolerance, ffdhe6144 negotiation	handshake_failure
+fail unassigned tolerance, ffdhe8192 negotiation	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-fuzzed-padding.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 13 0 13
+fail XOR position -1 with 0x1	handshake_failure
+fail XOR position -1 with 0xff	handshake_failure
+fail XOR position -12 with 0x1	handshake_failure
+fail XOR position -12 with 0xff	handshake_failure
+fail XOR position -2 with 0x1	handshake_failure
+fail XOR position -2 with 0xff	handshake_failure
+fail XOR position -20 with 0x1	handshake_failure
+fail XOR position -20 with 0xff	handshake_failure
+fail XOR position -6 with 0x1	handshake_failure
+fail XOR position -6 with 0xff	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail zero-filled	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-interleaved-application-data-and-fragmented-handshakes-in-renegotiation.py
+args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
+server rsa --tickets 1
+totals 5 2 3
+fail Application data inside Client Hello	no_renegotiation
+fail Application data inside Client Key Exchange	no_renegotiation
+fail Application data inside Finished	no_renegotiation
+because no_renegotiation	renegotiation is not built (RFC 9325 section 3.5 leaves a server free to refuse it), so a ClientHello after the handshake is answered with the warning no_renegotiation of RFC 5246 section 7.2.2; the script expected the renegotiation to go ahead
+
+script test-invalid-server-name-extension-resumption.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 6 1 5
+fail Sanity check, SNI	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail session resume with different SNI	handshake_failure
+fail session resume with malformed SNI	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-no-mlkem-in-old-tls.py
+args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
+server rsa --tickets 1
+totals 12 12 0
+
+script test-ocsp-stapling.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 4 0 4
+fail renegotiate	handshake_failure
+fail renegotiate with large responder_id_list	decode_error
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because decode_error	a ClientHello past GTLS_Limits::max_client_hello (16384 bytes of body by default), a cap on what a peer can make the server hold before it has authenticated anything; RFC 8446 section 4.1.2 and RFC 5246 section 7.4.1.2 bound a hello only by its length fields, and a cap reached is decode_error here
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-openssl-3712.py
+args -n 0
+server rsa --tickets 1
+totals 3 0 3
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail weaved app data and handshake proto	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-resumption-with-wrong-ciphers.py
+args -d -n 0
+server rsa --tickets 1
+totals 6 0 6
+fail resumption of safe session with NULL cipher	handshake_failure
+fail resumption with cipher from old CH but not selected by server	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - aes-256 cipher	handshake_failure
+fail sanity - session ID resume	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-serverhello-random.py
+args -n 0
+server rsa --tickets 1
+totals 10 0 320
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0)	protocol_version
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 0) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1)	protocol_version
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 1) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2)	protocol_version
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 2) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3)	handshake_failure
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail Protocol (3, 3) in SSLv2 compatible ClientHello	unexpected_message
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+because protocol_version	the probe offers TLS 1.1 or lower; this server speaks TLS 1.2 and 1.3 only (RFC 8996 deprecates 1.0 and 1.1), and with no version in common RFC 8446 section 4.2.1 and RFC 5246 appendix E.1 answer protocol_version
+because unexpected_message	the SSLv2-compatible ClientHello is not accepted: RFC 5246 appendix E.2 lets a TLS 1.2 server accept it and does not require it, and RFC 6176 retires SSL 2.0
+
+script test-sig-algs-renegotiation-resumption.py
+args -d -M -n 0
+server rsa --tickets 1
+totals 14 1 13
+fail renegotiation with only rsa+sha-1 in signature_algorithms ext	handshake_failure
+fail renegotiation with session_id resumption without signature_algorithms and signature_algorithms_cert ext	handshake_failure
+fail renegotiation with session_id resumption without signature_algorithms ext	handshake_failure
+fail renegotiation with session_id resumption without signature_algorithms_cert ext	handshake_failure
+fail renegotiation without signature_algorithms and sig_algs_cert ext	handshake_failure
+fail renegotiation without signature_algorithms ext	handshake_failure
+fail renegotiation without signature_algorithms_cert ext	handshake_failure
+fail rsa+sha1 in signature_algorithms ext	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - renegotiation	handshake_failure
+fail sanity - renegotiation with session_id resumption	handshake_failure
+fail without signature_algorithms and signature_algorithms_cert ext	handshake_failure
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-sslv2-connection.py
+args -n 0
+server rsa --tickets 1
+totals 3 0 0
+xfail 3
+fail Connect with SSLv2 DES-CBC3-MD5	unexpected_message
+fail Connect with SSLv2 EXP-RC4-MD5	unexpected_message
+fail Connect with SSLv2 RC4-MD5	unexpected_message
+because unexpected_message	an SSL 2.0 ClientHello is not accepted (RFC 6176 prohibits SSL 2.0) and is refused as a record of no known type; the script itself expects each probe to fail (its XFAIL), so this pins how
+
+script test-sslv2-force-cipher-3des.py
+args -n 0
+server rsa --tickets 1
+totals 3 3 0
+
+script test-sslv2-force-cipher-non3des.py
+args -n 0
+server rsa --tickets 1
+totals 18 18 0
+
+script test-sslv2-force-cipher.py
+args -n 0
+server rsa --tickets 1
+totals 21 21 0
+
+script test-sslv2-force-export-cipher.py
+args -n 0
+server rsa --tickets 1
+totals 6 6 0
+
+script test-SSLv3-padding.py
+args -n 0
+server rsa --tickets 1
+totals 6 0 6
+fail excessive padding in SSLv3 (valid in TLS 1.0)	protocol_version
+fail max Application Data in SSLv3	protocol_version
+fail max acceptable padding in SSLv3	protocol_version
+fail sanity	protocol_version
+fail sanity	protocol_version
+fail zero-filled padding in SSLv3	protocol_version
+because protocol_version	the script speaks SSL 3.0, which RFC 7568 prohibits; this server speaks TLS 1.2 and 1.3 only, and with no version in common RFC 5246 appendix E.1 answers protocol_version
+
+script test-tls13-certificate-compression.py
+args -M -n 0
+server rsa --tickets 1
+totals 31 11 20
+fail duplicated algos	Handshake(certificate)
+fail empty list	Handshake(server_hello)
+fail odd len of list	Handshake(server_hello)
+fail odd length of extension	Handshake(server_hello)
+fail padded extension	Handshake(server_hello)
+fail sending extension in TLS-1.2	handshake_failure
+fail smoke, brotli	Handshake(certificate)
+fail smoke, zlib	Handshake(certificate)
+fail truncated extension	Handshake(server_hello)
+fail unreasonable algorithm 0, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 10, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 16383, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 16384, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 16385, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 256, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 65534, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 65535, fall back to zlib	Handshake(certificate)
+fail unreasonable algorithm 770, fall back to zlib	Handshake(certificate)
+fail zero len in extension	Handshake(server_hello)
+fail zlib is preferred	Handshake(certificate)
+because Handshake(certificate)	certificate compression (RFC 8879) is not built, so the server sends its Certificate uncompressed, as a server that does not support the client's algorithms does (RFC 8879 section 3 makes compression the server's choice); the script expected a CompressedCertificate
+because Handshake(server_hello)	certificate compression (RFC 8879) is not built, so compress_certificate is an extension this server does not know and passes over, as it does any unknown extension (RFC 8446 section 4.2); the script expected the malformed value to be refused
+because handshake_failure	the probe offers no suite this server has: RSA key transport, CBC and finite-field DHE are not built (RFC 9325 section 4.2 recommends ECDHE with an AEAD), and with no suite in common RFC 5246 section 7.4.1.3 ends the handshake with handshake_failure
+
+script test-tls13-dhe-shared-secret-padding.py
+args -n 0
+server rsa --tickets 1
+totals 8 * 4
+fail TLS 1.3 with ffdhe2048	handshake_failure
+fail TLS 1.3 with ffdhe3072	handshake_failure
+fail TLS 1.3 with secp521r1	handshake_failure
+fail TLS 1.3 with x448	handshake_failure
+because *	the script repeats each probe until the shared secret it draws has leading zero bytes, so how many connections pass is random; the totals and the failures are pinned, the passes are not
+because handshake_failure	the finite-field groups, secp521r1 and X448 are not built (RFC 8446 section 9.1 asks for secp256r1 and X25519); a hello whose only group is one of them has no group in common, which RFC 8446 section 4.1.1 answers with handshake_failure
+
+script test-tls13-ecdhe-brainpool-curves.py
+args -n 0
+server rsa --tickets 1
+totals 23 0 23
+fail brainpoolP256r1tls13 - key share from other curve	handshake_failure
+fail brainpoolP256r1tls13 - point at infinity	handshake_failure
+fail brainpoolP256r1tls13 - point outside curve	handshake_failure
+fail brainpoolP256r1tls13 - right 0-padded key_share	handshake_failure
+fail brainpoolP256r1tls13 - right-truncated key_share	handshake_failure
+fail brainpoolP256r1tls13 - x=0, y=0	handshake_failure
+fail brainpoolP384r1tls13 - key share from other curve	handshake_failure
+fail brainpoolP384r1tls13 - point at infinity	handshake_failure
+fail brainpoolP384r1tls13 - point outside curve	handshake_failure
+fail brainpoolP384r1tls13 - right 0-padded key_share	handshake_failure
+fail brainpoolP384r1tls13 - right-truncated key_share	handshake_failure
+fail brainpoolP384r1tls13 - x=0, y=0	handshake_failure
+fail brainpoolP512r1tls13 - key share from other curve	handshake_failure
+fail brainpoolP512r1tls13 - point at infinity	handshake_failure
+fail brainpoolP512r1tls13 - point outside curve	handshake_failure
+fail brainpoolP512r1tls13 - right 0-padded key_share	handshake_failure
+fail brainpoolP512r1tls13 - right-truncated key_share	handshake_failure
+fail brainpoolP512r1tls13 - x=0, y=0	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - brainpoolP256r1tls13	handshake_failure
+fail sanity - brainpoolP384r1tls13	handshake_failure
+fail sanity - brainpoolP512r1tls13	handshake_failure
+because handshake_failure	the brainpool groups for TLS 1.3 (RFC 8734) are not built (RFC 8446 section 9.1 asks for secp256r1 and X25519); a hello whose only group is one of them has no group in common, which RFC 8446 section 4.1.1 answers with handshake_failure
+
+script test-tls13-ffdhe-groups.py
+args -n 0
+server rsa --tickets 1
+totals 62 5 57
+fail ffdhe2048 - 0 as key share	handshake_failure
+fail ffdhe2048 - 0 as one byte	handshake_failure
+fail ffdhe2048 - 1 as key share	handshake_failure
+fail ffdhe2048 - all bits set key share	handshake_failure
+fail ffdhe2048 - empty key share entry in key_share ext	decode_error
+fail ffdhe2048 - key share from other group	handshake_failure
+fail ffdhe2048 - p as key share	handshake_failure
+fail ffdhe2048 - p-1 as key share	handshake_failure
+fail ffdhe2048 - right 0-padded key_share	handshake_failure
+fail ffdhe2048 - right-truncated key_share	handshake_failure
+fail ffdhe3072 - 0 as key share	handshake_failure
+fail ffdhe3072 - 0 as one byte	handshake_failure
+fail ffdhe3072 - 1 as key share	handshake_failure
+fail ffdhe3072 - all bits set key share	handshake_failure
+fail ffdhe3072 - empty key share entry in key_share ext	decode_error
+fail ffdhe3072 - key share from other group	handshake_failure
+fail ffdhe3072 - p as key share	handshake_failure
+fail ffdhe3072 - p-1 as key share	handshake_failure
+fail ffdhe3072 - right 0-padded key_share	handshake_failure
+fail ffdhe3072 - right-truncated key_share	handshake_failure
+fail ffdhe4096 - 0 as key share	handshake_failure
+fail ffdhe4096 - 0 as one byte	handshake_failure
+fail ffdhe4096 - 1 as key share	handshake_failure
+fail ffdhe4096 - all bits set key share	handshake_failure
+fail ffdhe4096 - empty key share entry in key_share ext	decode_error
+fail ffdhe4096 - key share from other group	handshake_failure
+fail ffdhe4096 - p as key share	handshake_failure
+fail ffdhe4096 - p-1 as key share	handshake_failure
+fail ffdhe4096 - right 0-padded key_share	handshake_failure
+fail ffdhe4096 - right-truncated key_share	handshake_failure
+fail ffdhe6144 - 0 as key share	handshake_failure
+fail ffdhe6144 - 0 as one byte	handshake_failure
+fail ffdhe6144 - 1 as key share	handshake_failure
+fail ffdhe6144 - all bits set key share	handshake_failure
+fail ffdhe6144 - empty key share entry in key_share ext	decode_error
+fail ffdhe6144 - key share from other group	handshake_failure
+fail ffdhe6144 - p as key share	handshake_failure
+fail ffdhe6144 - p-1 as key share	handshake_failure
+fail ffdhe6144 - right 0-padded key_share	handshake_failure
+fail ffdhe6144 - right-truncated key_share	handshake_failure
+fail ffdhe8192 - 0 as key share	handshake_failure
+fail ffdhe8192 - 0 as one byte	handshake_failure
+fail ffdhe8192 - 1 as key share	handshake_failure
+fail ffdhe8192 - all bits set key share	handshake_failure
+fail ffdhe8192 - empty key share entry in key_share ext	decode_error
+fail ffdhe8192 - key share from other group	handshake_failure
+fail ffdhe8192 - p as key share	handshake_failure
+fail ffdhe8192 - p-1 as key share	handshake_failure
+fail ffdhe8192 - right 0-padded key_share	handshake_failure
+fail ffdhe8192 - right-truncated key_share	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - ffdhe2048	handshake_failure
+fail sanity - ffdhe3072	handshake_failure
+fail sanity - ffdhe4096	handshake_failure
+fail sanity - ffdhe6144	handshake_failure
+fail sanity - ffdhe8192	handshake_failure
+because decode_error	a key_share entry with an empty key_exchange: RFC 8446 section 4.2.8 bounds the field below at one byte, so the extension does not decode, which section 6.2 calls decode_error; the script expected illegal_parameter
+because handshake_failure	the finite-field groups are not built (RFC 8446 section 9.1 asks for secp256r1 and X25519); a hello offering only one has no group in common, which RFC 8446 section 4.1.1 answers with handshake_failure
+
+script test-tls13-ffdhe-sanity.py
+args -n 0
+server rsa --tickets 1
+totals 7 0 7
+fail ffdhe2048	handshake_failure
+fail ffdhe3072	handshake_failure
+fail ffdhe4096	handshake_failure
+fail ffdhe6144	handshake_failure
+fail ffdhe8192	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the finite-field groups are not built (RFC 8446 section 9.1 asks for secp256r1 and X25519); a hello offering only one has no group in common, which RFC 8446 section 4.1.1 answers with handshake_failure
+
+script test-tls13-keyupdate-from-server.py
+args -n 0
+server rsa --tickets 1
+totals 3 2 1
+fail post-handshake KeyUpdate msg from server	ApplicationData
+because ApplicationData	the script expects the server to send a KeyUpdate of its own accord after the handshake; RFC 8446 section 4.6.3 lets either side send one and requires neither to, and this server updates its sending key only when asked or at its key-usage limit, so what the script gets instead is the server's answer to its request
+
+script test-tls13-psk_dhe_ke.py
+args -n 0
+server rsa --tickets 1
+totals 4 0 4
+fail ffdhe2048	missing_extension
+fail sanity	missing_extension
+fail sanity	missing_extension
+fail x25519	missing_extension
+because missing_extension	external PSKs are not built, so the server ignores the script's PSK and must authenticate with its certificate, for which the hello carries no signature_algorithms; RFC 8446 section 4.2.3 makes a server authenticating with a certificate abort such a hello with missing_extension
+
+script test-tls13-psk_ke.py
+args -n 0
+server rsa --tickets 1
+totals 2 0 2
+fail sanity	missing_extension
+fail sanity	missing_extension
+because missing_extension	external PSKs are not built, so the server ignores the script's PSK and must authenticate with its certificate, for which the hello carries no signature_algorithms; RFC 8446 section 4.2.3 makes a server authenticating with a certificate abort such a hello with missing_extension
+
+script test-cve-2016-7054.py
+args -C TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 -M -n 0
+server rsa --tickets 1
+totals 130 0 130
+fail XOR position -1 with 0x1	handshake_failure
+fail XOR position -1 with 0x10	handshake_failure
+fail XOR position -1 with 0x2	handshake_failure
+fail XOR position -1 with 0x20	handshake_failure
+fail XOR position -1 with 0x4	handshake_failure
+fail XOR position -1 with 0x40	handshake_failure
+fail XOR position -1 with 0x8	handshake_failure
+fail XOR position -1 with 0x80	handshake_failure
+fail XOR position -10 with 0x1	handshake_failure
+fail XOR position -10 with 0x10	handshake_failure
+fail XOR position -10 with 0x2	handshake_failure
+fail XOR position -10 with 0x20	handshake_failure
+fail XOR position -10 with 0x4	handshake_failure
+fail XOR position -10 with 0x40	handshake_failure
+fail XOR position -10 with 0x8	handshake_failure
+fail XOR position -10 with 0x80	handshake_failure
+fail XOR position -11 with 0x1	handshake_failure
+fail XOR position -11 with 0x10	handshake_failure
+fail XOR position -11 with 0x2	handshake_failure
+fail XOR position -11 with 0x20	handshake_failure
+fail XOR position -11 with 0x4	handshake_failure
+fail XOR position -11 with 0x40	handshake_failure
+fail XOR position -11 with 0x8	handshake_failure
+fail XOR position -11 with 0x80	handshake_failure
+fail XOR position -12 with 0x1	handshake_failure
+fail XOR position -12 with 0x10	handshake_failure
+fail XOR position -12 with 0x2	handshake_failure
+fail XOR position -12 with 0x20	handshake_failure
+fail XOR position -12 with 0x4	handshake_failure
+fail XOR position -12 with 0x40	handshake_failure
+fail XOR position -12 with 0x8	handshake_failure
+fail XOR position -12 with 0x80	handshake_failure
+fail XOR position -13 with 0x1	handshake_failure
+fail XOR position -13 with 0x10	handshake_failure
+fail XOR position -13 with 0x2	handshake_failure
+fail XOR position -13 with 0x20	handshake_failure
+fail XOR position -13 with 0x4	handshake_failure
+fail XOR position -13 with 0x40	handshake_failure
+fail XOR position -13 with 0x8	handshake_failure
+fail XOR position -13 with 0x80	handshake_failure
+fail XOR position -14 with 0x1	handshake_failure
+fail XOR position -14 with 0x10	handshake_failure
+fail XOR position -14 with 0x2	handshake_failure
+fail XOR position -14 with 0x20	handshake_failure
+fail XOR position -14 with 0x4	handshake_failure
+fail XOR position -14 with 0x40	handshake_failure
+fail XOR position -14 with 0x8	handshake_failure
+fail XOR position -14 with 0x80	handshake_failure
+fail XOR position -15 with 0x1	handshake_failure
+fail XOR position -15 with 0x10	handshake_failure
+fail XOR position -15 with 0x2	handshake_failure
+fail XOR position -15 with 0x20	handshake_failure
+fail XOR position -15 with 0x4	handshake_failure
+fail XOR position -15 with 0x40	handshake_failure
+fail XOR position -15 with 0x8	handshake_failure
+fail XOR position -15 with 0x80	handshake_failure
+fail XOR position -16 with 0x1	handshake_failure
+fail XOR position -16 with 0x10	handshake_failure
+fail XOR position -16 with 0x2	handshake_failure
+fail XOR position -16 with 0x20	handshake_failure
+fail XOR position -16 with 0x4	handshake_failure
+fail XOR position -16 with 0x40	handshake_failure
+fail XOR position -16 with 0x8	handshake_failure
+fail XOR position -16 with 0x80	handshake_failure
+fail XOR position -2 with 0x1	handshake_failure
+fail XOR position -2 with 0x10	handshake_failure
+fail XOR position -2 with 0x2	handshake_failure
+fail XOR position -2 with 0x20	handshake_failure
+fail XOR position -2 with 0x4	handshake_failure
+fail XOR position -2 with 0x40	handshake_failure
+fail XOR position -2 with 0x8	handshake_failure
+fail XOR position -2 with 0x80	handshake_failure
+fail XOR position -3 with 0x1	handshake_failure
+fail XOR position -3 with 0x10	handshake_failure
+fail XOR position -3 with 0x2	handshake_failure
+fail XOR position -3 with 0x20	handshake_failure
+fail XOR position -3 with 0x4	handshake_failure
+fail XOR position -3 with 0x40	handshake_failure
+fail XOR position -3 with 0x8	handshake_failure
+fail XOR position -3 with 0x80	handshake_failure
+fail XOR position -4 with 0x1	handshake_failure
+fail XOR position -4 with 0x10	handshake_failure
+fail XOR position -4 with 0x2	handshake_failure
+fail XOR position -4 with 0x20	handshake_failure
+fail XOR position -4 with 0x4	handshake_failure
+fail XOR position -4 with 0x40	handshake_failure
+fail XOR position -4 with 0x8	handshake_failure
+fail XOR position -4 with 0x80	handshake_failure
+fail XOR position -5 with 0x1	handshake_failure
+fail XOR position -5 with 0x10	handshake_failure
+fail XOR position -5 with 0x2	handshake_failure
+fail XOR position -5 with 0x20	handshake_failure
+fail XOR position -5 with 0x4	handshake_failure
+fail XOR position -5 with 0x40	handshake_failure
+fail XOR position -5 with 0x8	handshake_failure
+fail XOR position -5 with 0x80	handshake_failure
+fail XOR position -6 with 0x1	handshake_failure
+fail XOR position -6 with 0x10	handshake_failure
+fail XOR position -6 with 0x2	handshake_failure
+fail XOR position -6 with 0x20	handshake_failure
+fail XOR position -6 with 0x4	handshake_failure
+fail XOR position -6 with 0x40	handshake_failure
+fail XOR position -6 with 0x8	handshake_failure
+fail XOR position -6 with 0x80	handshake_failure
+fail XOR position -7 with 0x1	handshake_failure
+fail XOR position -7 with 0x10	handshake_failure
+fail XOR position -7 with 0x2	handshake_failure
+fail XOR position -7 with 0x20	handshake_failure
+fail XOR position -7 with 0x4	handshake_failure
+fail XOR position -7 with 0x40	handshake_failure
+fail XOR position -7 with 0x8	handshake_failure
+fail XOR position -7 with 0x80	handshake_failure
+fail XOR position -8 with 0x1	handshake_failure
+fail XOR position -8 with 0x10	handshake_failure
+fail XOR position -8 with 0x2	handshake_failure
+fail XOR position -8 with 0x20	handshake_failure
+fail XOR position -8 with 0x4	handshake_failure
+fail XOR position -8 with 0x40	handshake_failure
+fail XOR position -8 with 0x8	handshake_failure
+fail XOR position -8 with 0x80	handshake_failure
+fail XOR position -9 with 0x1	handshake_failure
+fail XOR position -9 with 0x10	handshake_failure
+fail XOR position -9 with 0x2	handshake_failure
+fail XOR position -9 with 0x20	handshake_failure
+fail XOR position -9 with 0x4	handshake_failure
+fail XOR position -9 with 0x40	handshake_failure
+fail XOR position -9 with 0x8	handshake_failure
+fail XOR position -9 with 0x80	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+because handshake_failure	the script's hello carries neither renegotiation_info nor TLS_EMPTY_RENEGOTIATION_INFO_SCSV; this server requires one of them (RFC 5746 section 4.3 lets a server refuse such a hello, and RFC 9325 section 3.5 asks for RFC 5746 support) and ends the handshake with handshake_failure
+
+script test-ecdsa-sig-flexibility.py
+args -C TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 -n 0
+server p256 --tickets 1
+totals 11 3 8
+fail connect with sha1+ecdsa only	handshake_failure
+fail connect with sha224+ecdsa only	handshake_failure
+fail connect with sha256+ecdsa only	handshake_failure
+fail connect with sha384+ecdsa only	handshake_failure
+fail connect with sha512+ecdsa only	handshake_failure
+fail sanity	handshake_failure
+fail sanity	handshake_failure
+fail sanity - strongest to weakest	handshake_failure
+because handshake_failure	at the pinned commit the script stops with a NameError when given -M, so its hellos carry no extended_master_secret, which this server requires (RFC 9325 section 3; RFC 7627 section 5.3 lets a server abort such a handshake)
