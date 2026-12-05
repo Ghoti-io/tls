@@ -1599,14 +1599,15 @@ exchange and group it reports, `This is a resumed session`, the echo it
 received) beside what this side reports, and a refusal is judged on the alert
 this side sent or was sent, as with OpenSSL.
 
-One difference is declared, in `tools/oracle/DIFFERENCES.gnutls`:
-`gnutls-serv` asks for a client certificate unless told not to, and this
-library's client, which has no client authentication, refuses a
-CertificateRequest with `handshake_failure` in both versions (RFC 8446 section
-4.4.2 and RFC 5246 section 7.4.6 would have it answer with an empty
-Certificate; RFC 8446 section 4.3.2 and RFC 5246 section 7.4.4 leave the
-request optional, and a server that requires a certificate refuses either
-way). Every other case runs `gnutls-serv -a`. What GnuTLS has no documented way
+One difference is declared, in `tools/oracle/DIFFERENCES.gnutls`, and it is
+not one the RFCs permit: `gnutls-serv` asks for a client certificate unless
+told not to, and this library's client, which has no client authentication,
+refuses a CertificateRequest with `handshake_failure` in both versions. That
+is a known deviation from a MUST in each, RFC 8446 section 4.4.2 and RFC 5246
+section 7.4.6, which require a client with no certificate to answer with an
+empty Certificate and let the server decide; it is planned to end with client
+authentication, in both versions, and is declared so that it is measured
+rather than hidden. Every other case runs `gnutls-serv -a`. What GnuTLS has no documented way
 to make happen is not a case: `gnutls-serv` has no option to send a
 HelloRequest, so this library's client refusing a renegotiation is measured
 against OpenSSL alone. Twenty-one interop plants are run against the GnuTLS
