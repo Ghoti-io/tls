@@ -906,6 +906,63 @@ TEST(Resume, AServerHelloThatSelectsAPskNeverOfferedIsIllegalParameter) {
 
 namespace {
 
+/** @p wire with @p ext appended to the extensions of the hello at its start, its three lengths fixed. */
+Bytes with_hello_ext(const Bytes & wire, const Bytes & ext) {
+  Bytes out = wire;
+  const size_t rec_len = (static_cast<size_t>(wire[3]) << 8) | wire[4];
+  const size_t msg_len = 4 + ((static_cast<size_t>(wire[6]) << 16) | (static_cast<size_t>(wire[7]) << 8) | wire[8]);
+  EXPECT_LE(msg_len, rec_len);
+  out.insert(out.begin() + 5 + static_cast<long>(msg_len), ext.begin(), ext.end());
+  out[3] = static_cast<unsigned char>((rec_len + ext.size()) >> 8);
+  out[4] = static_cast<unsigned char>(rec_len + ext.size());
+  const size_t body = msg_len - 4 + ext.size();
+  out[6] = static_cast<unsigned char>(body >> 16);
+  out[7] = static_cast<unsigned char>(body >> 8);
+  out[8] = static_cast<unsigned char>(body);
+  const size_t sid = wire[5 + 4 + 2 + 32];
+  const size_t at = 5 + 4 + 2 + 32 + 1 + sid + 2 + 1;
+  const size_t old_ext = (static_cast<size_t>(wire[at]) << 8) | wire[at + 1];
+  out[at] = static_cast<unsigned char>((old_ext + ext.size()) >> 8);
+  out[at + 1] = static_cast<unsigned char>(old_ext + ext.size());
+  return out;
+}
+
+}  // namespace
+
+/* RFC 8446 section 4.2: a pre_shared_key belongs in a ServerHello, not a
+ * HelloRetryRequest; one the client offered is illegal_parameter there, and
+ * one it did not offer is unsupported_extension. */
+TEST(Resume, AHelloRetryRequestWithAPreSharedKeyIsRefusedByWhetherOneWasOffered) {
+  static const GTLS_Group server_groups[] = {GTLS_GROUP_SECP256R1};
+  Env e;
+  ASSERT_NO_FATAL_FAILURE(run_full(e.p));
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(h.take(e.p));
+  for (bool offered : {true, false}) {
+    SCOPED_TRACE(offered);
+    Next n(e);
+    n.p.scfg.groups = server_groups;   /* the client's first share is X25519: a retry */
+    n.p.scfg.group_count = 1;
+    if (offered) {
+      n.p.offer = h.s;
+    }
+    ASSERT_EQ(n.p.build(), GTLS_OK);
+    Bytes hello = stream_out(n.p.c.conn);
+    size_t used = 0;
+    ASSERT_EQ(gtls_conn_stream_feed(n.p.s.conn, hello.data(), hello.size(), n.p.now, &used), GTLS_OK);
+    Bytes wire = stream_out(n.p.s.conn);
+    ASSERT_EQ(wire[0], 22);
+    ASSERT_TRUE(gtls_conn_retried(n.p.s.conn));
+    Bytes hacked = with_hello_ext(wire, {0x00, 0x29, 0x00, 0x02, 0x00, 0x00});
+    EXPECT_EQ(gtls_conn_stream_feed(n.p.c.conn, hacked.data(), hacked.size(), n.p.now, &used),
+        GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(gtls_conn_alert(n.p.c.conn),
+        offered ? GTLS_ALERT_ILLEGAL_PARAMETER : GTLS_ALERT_UNSUPPORTED_EXTENSION);
+  }
+}
+
+namespace {
+
 /** The server's first flight to a client that offered @p session, with the pre_shared_key's identity changed to @p index. */
 GTLS_Result client_meets_selection(Env & e, const GTLS_Session * session, unsigned index,
     unsigned * alert, bool* wiped) {

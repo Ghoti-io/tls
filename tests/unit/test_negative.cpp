@@ -647,6 +647,21 @@ static std::vector<Case> retry_cases() {
         return hand_hello(sid, 0x1301, {group_only_ext(0x17), versions13(),
             put_ext(GTLS_EXT_SUPPORTED_GROUPS, Bytes{0, 2, 0, 0x17})}, hrr_random());
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
+  // One never offered (pre_shared_key, from a client with no session) is
+  // unsupported_extension.
+  c.push_back({"AnHrrWithAnUnofferedPreSharedKey", hrr_with([sid]() {
+        return hand_hello(sid, 0x1301, {group_only_ext(0x17), versions13(),
+            put_ext(GTLS_EXT_PRE_SHARED_KEY, Bytes{0, 0})}, hrr_random());
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  // The client sent the retry's cookie back, so a cookie in the second
+  // ServerHello is offered and not for that message: illegal_parameter.
+  c.push_back({"ACookieInTheSecondServerHello", [](World &, SimOptions & o) {
+        o.cookie = Bytes{1, 2, 3};
+        o.mut_sh = [](Bytes & m) {
+          m = hand_hello({}, 0x1301, {key_share_ext(0x1d, Bytes(32, 3)), versions13(),
+              put_ext(GTLS_EXT_COOKIE, Bytes{0, 1, 1})});
+        };
+      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   return c;
 }
 

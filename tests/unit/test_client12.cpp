@@ -869,7 +869,8 @@ TEST(Tls13Unchanged, ATls13ServerHelloWithAnExtensionItDoesNotTakeIsRefused) {
    * illegal_parameter. */
   for (unsigned type : {unsigned{GTLS_EXT_EXTENDED_MASTER_SECRET},
            unsigned{GTLS_EXT_RENEGOTIATION_INFO}, unsigned{GTLS_EXT_EC_POINT_FORMATS},
-           unsigned{GTLS_EXT_ALPN}, unsigned{GTLS_EXT_SERVER_NAME}}) {
+           unsigned{GTLS_EXT_ALPN}, unsigned{GTLS_EXT_SERVER_NAME},
+           unsigned{GTLS_EXT_SESSION_TICKET}}) {
     World w;
     w.build();
     SimOptions o = w.server_options();

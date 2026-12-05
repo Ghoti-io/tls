@@ -908,7 +908,15 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
   if (result == GTLS_OK) {
     result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, h2.data, h2.len);
   }
-  gtls_buf_free(&h2);
+  if (result == GTLS_OK) {
+    /* From here on "what was offered" is the retried hello: it carries the
+     * cookie, and it may have dropped early_data or the PSK (RFC 8446
+     * 4.1.2), so the second ServerHello is judged against it. */
+    gtls_buf_free(&c->hello);
+    c->hello = h2;
+  } else {
+    gtls_buf_free(&h2);
+  }
   (void)gsec_wipe(&share, sizeof share);
   if (result != GTLS_OK) {
     return c->state == GTLS_STATE_FAILED

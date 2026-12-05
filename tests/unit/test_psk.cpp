@@ -795,6 +795,22 @@ TEST(PskOffer, AMalformedKeyExchangeModesBesideAPskIsADecodeError) {
   }
 }
 
+/* The modes are read in every TLS 1.3 hello, offer or not (they decide
+ * whether tickets go out), so a malformed list is a decode_error without a
+ * pre_shared_key too. */
+TEST(PskOffer, AMalformedKeyExchangeModesWithNoPskIsADecodeErrorToo) {
+  const Bytes bodies[] = {Bytes{0}, Bytes{5, 1}, Bytes{1, 1, 0}, Bytes()};
+  for (const Bytes & body : bodies) {
+    One t;
+    ASSERT_EQ(t.srv.build(), GTLS_OK);
+    HelloSpec h;
+    h.psk_modes = false;
+    h.extra.push_back(ext_of(GTLS_EXT_PSK_KEY_EXCHANGE_MODES, body));
+    EXPECT_EQ(t.srv.hello(h.build()), GTLS_ERR_CORRUPT) << body.size();
+    EXPECT_EQ(t.srv.alert(), GTLS_ALERT_DECODE_ERROR);
+  }
+}
+
 TEST(EarlySkip, AHandshakeFragmentInFlightRefusesEarlyData) {
   Retry r;
   ASSERT_EQ(r.srv.build(), GTLS_OK);

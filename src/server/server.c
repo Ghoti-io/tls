@@ -1979,7 +1979,11 @@ static GTLS_Result seal_ticket(GTLS_Conn * c, int64_t now, size_t * ticket_len) 
  * Send the tickets (section 4.6.1): each stands for its own PSK, derived from
  * the resumption master secret and a nonce of its own, sealed with the state
  * a resumption needs. They go out under the application keys, queued at that
- * epoch. A server with no key valid now sends none.
+ * epoch. A server with no key valid now sends none, nor does one whose
+ * ticket_count is 0, nor one whose client's last hello listed no psk_dhe_ke
+ * mode: this server resumes with psk_dhe_ke alone, and RFC 8446 section
+ * 4.2.9 says not to send a ticket the client cannot use under the modes it
+ * advertised.
  */
 GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   const GTLS_Context * x = c->context;
