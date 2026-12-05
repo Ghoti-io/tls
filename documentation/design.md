@@ -756,12 +756,23 @@ asks whether that object is zero after the call.
   of it reaches (a wrapper around the handler where it has several exits). A second
   wipe of the same bytes would hide the first from a test, so there is not one.
 - **What reaches freed memory** is looked at too: the tests copy each block a
-  connection frees and search the copies for the record keys of both ends and the
-  master secret, over a TLS 1.3 conversation (`WipeStream`), a TLS 1.2 full and
-  resumed one, and a TLS 1.2 server that fails holding its master secret and keys
-  (`WipeTls12`); a control plants a secret in a freed block and requires the scan
-  to find it. `gtls_conn_free` wipes the whole connection in one call, secrets
-  included, and so does not wipe them separately first.
+  connection frees and search the copies for the record keys and IVs of both ends
+  and the master secret, over a TLS 1.3 conversation (`WipeStream`), a TLS 1.2 full
+  and resumed one, and a TLS 1.2 server that fails holding its master secret and
+  keys (`WipeTls12`); a control plants a secret in a freed block and requires the
+  scan to find it, and another requires each secret looked for to be present, while
+  the conversation runs, in a block the scan will see. `gtls_conn_free` wipes the
+  whole connection in one call, secrets included, and so does not wipe them
+  separately first.
+- **Plaintext is wiped as well as keys.** `gtls_buf_free` wipes every buffer it
+  frees (a connection's input, stored ClientHello and outputs, the stream's record,
+  application and early-data buffers, each message built in a temporary), and
+  growth wipes too: it allocates the larger block, copies, and wipes and frees the
+  old one, because a reallocation would free the old contents unwiped. The peer's
+  certificate is wiped before its free. `WipePlaintext` searches every freed block
+  for an ALPN name from the handshake, slices of application data in both
+  directions and the middle of the server's certificate, and requires none; a
+  control shows each is present in a live block first.
 
 What is still on the stack, and is not claimed to be seen: values that are not secrets
 (hello parameters and key shares, the hash of nothing, the all-zero IKM, the
