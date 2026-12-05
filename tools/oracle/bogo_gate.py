@@ -364,9 +364,9 @@ SHIM_TARGET = "build/linux/release/apps/bogo/shim"
 # name: (an interop.py plant whose edit is made here too, or (file, old, new) of its own;
 #        the runner tests that must pass unplanted, as pinned, and fail planted).
 PLANTS = {
-    # The record nonce: every AEAD record of either version is sealed wrong.
-    "record-nonce": ("record-nonce",
-                     ["Basic-Client-TLS-Sync", "ExtendedMasterSecret-TLS12-Client"]),
+    # The record nonce no longer carries the sequence number, so every TLS 1.3
+    # record after the first under a key is sealed wrong.
+    "record-nonce": ("record-nonce", ["KeyUpdate-ToClient", "KeyUpdate-ToServer"]),
     # The server's TLS 1.2 downgrade sentinel (RFC 8446 section 4.1.3) is not written.
     "server-downgrade-sentinel": ("tls12-server-sentinel-written",
                                   ["Downgrade-TLS12-Server-TLS"]),
@@ -393,7 +393,7 @@ PLANTS = {
         ("src/schedule/schedule.c",
          'gtls_hkdf_expand_label(hash, base_key, hlen, "finished", NULL, 0,',
          'gtls_hkdf_expand_label(hash, base_key, hlen, "finishee", NULL, 0,'),
-        ["Basic-Client-TLS-Sync"]),
+        ["KeyUpdate-ToClient", "KeyUpdate-ToServer"]),
 }
 
 

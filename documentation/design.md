@@ -1851,7 +1851,8 @@ with `decode_error` instead of being answered with a full handshake.
 
 **The plants.** `make bogo-plants` builds the shim with one defect planted
 at a time and requires the runner tests each names, pinned as passes, to
-fail: the record nonce (every AEAD record of either version sealed wrong),
+fail: the record nonce (without the sequence number, every TLS 1.3 record
+after the first under a key sealed wrong),
 the server's TLS 1.2 downgrade sentinel left out, the client's check for it
 removed, the extended master secret's label, TLS 1.2's server Finished
 label, and TLS 1.3's finished key label. `make test` checks that each
