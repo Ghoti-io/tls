@@ -216,7 +216,11 @@ typedef struct GTLS_ContextConfig {
   const GTLS_Limits * limits;     ///< NULL for the defaults. Copied.
   /**
    * A server's identities. Either this list, or the single chain below, and
-   * not both. A server needs at least one.
+   * not both. A server needs at least one. The client's server_name picks
+   * among them, an exact name before a wildcard; among identities that tie,
+   * one whose chain the client listed the signatures of
+   * (signature_algorithms_cert, else signature_algorithms) is preferred, then
+   * the first listed that can serve the handshake; failing all, the default.
    */
   const GTLS_Identity * identities;
   size_t identity_count;          ///< Length of @p identities.

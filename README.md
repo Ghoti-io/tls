@@ -76,7 +76,8 @@ A server is the same loop with a context made from identities and
 ```c
 GTLS_Identity identity = {chain, chain_lens, chain_count, key, names, name_count};
 config.role = GTLS_ROLE_SERVER;
-config.identities = &identity;       /* more than one: chosen by the client's server_name */
+config.identities = &identity;       /* more than one: chosen by the client's server_name,
+                                        preferring a chain whose signatures it listed */
 config.identity_count = 1;
 config.alpn = ..., config.alpn_count = ...;   /* the first the client offered is selected */
 gtls_context_new(NULL, &config, &context);

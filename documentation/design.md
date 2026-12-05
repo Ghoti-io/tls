@@ -48,6 +48,7 @@ accepts.
 | RFC 8422 | ECDHE key exchange over X25519, P-256 and P-384, named curves only, uncompressed points; ECDSA and Ed25519 under the ECDHE_ECDSA suites; a server's ECDSA key on a curve the client offered | a server requires `supported_groups` (every suite here is ECDHE) |
 | RFC 9325 | the profile: AEAD suites with ECDHE only, extended master secret required, the GCM explicit nonce from the sequence number, the key-usage limit | |
 | RFC 9155 | no MD5 or SHA-1 signature is offered or accepted under TLS 1.2 | |
+| RFC 7507, RFC 8996 | `TLS_FALLBACK_SCSV` | not built: RFC 8996 section 1.1 obsoletes RFC 7507, since nothing below TLS 1.2 is negotiated, and the downgrade sentinel of RFC 8446 section 4.1.3 does its work; a client never sends the SCSV, and a server ignores it as an unknown suite |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM and ChaCha20-Poly1305 TLS 1.2 suites' key and IV lengths, and their record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
 
 Algorithms are what `security` has: AES-128-GCM, AES-256-GCM,
@@ -125,8 +126,12 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
 
 - **Identity and signature scheme**: an identity whose names include the
   client's `server_name` (case-insensitively, a leading `*.` standing for
-  exactly one label). An exact name is preferred to a wildcard, and among equal
-  matches the first listed. A match that cannot sign with any scheme the client
+  exactly one label). An exact name is preferred to a wildcard. Among equal
+  matches, one whose chain the client listed the signatures of
+  (`signature_algorithms_cert`, or `signature_algorithms` when it sent none;
+  RFC 8446 section 4.4.2.2) is preferred, and failing that any; within each,
+  the first listed. With one identity the list decides nothing and is not
+  read. A match that cannot sign with any scheme the client
   listed is passed over for the next one that can; if none can, the default
   (the first identity, or `default_identity`) is tried, and if it cannot
   either, `GTLS_ERR_NO_COMMON`. The `server_name` is acknowledged (an empty
