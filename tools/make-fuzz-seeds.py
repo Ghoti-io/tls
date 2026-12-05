@@ -987,6 +987,10 @@ def main():
         rs_or_pm["tls12-rsa-aes256"] = tls12(0x0d, 0x43)
         rs_or_pm["tls12-ed25519-chacha"] = tls12(0x0e, 0x40)
         rs_or_pm["tls12-p256-only-server"] = tls12(0x1f, 0x40)
+        # A client limited to a group that is not the ECDSA key's curve: it
+        # offers the curve too, or no TLS 1.2 server could serve it.
+        rs_or_pm["tls12-p256-key-x25519-client"] = tls12(0x00, 0x41)
+        rs_or_pm["tls12-p384-key-p256-client"] = tls12(0x04, 0x42)
         rs_or_pm["tls12-bytewise"] = tls12(0x2f, 0x40)
         rs_or_pm["tls12-threes"] = tls12(0x4f, 0x41)
         rs_or_pm["tls12-server-enables-13"] = tls12(0x0f, 0xc0)

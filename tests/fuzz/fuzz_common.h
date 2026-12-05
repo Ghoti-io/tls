@@ -1968,7 +1968,8 @@ struct PumpRandom {
  * endpoints TLS 1.2 ones. The hostile modes and bits 3-5 are TLS 1.3's (early
  * data) and are not read then; instead bits 0-1 pick the server's key kind
  * (Ed25519, P-256, P-384, RSA, from tests/data/pki, the client naming that
- * leaf), the suite bits of the options byte pick AES-128-GCM, AES-256-GCM or
+ * leaf, and a client limited to one group offering an ECDSA key's curve as
+ * well), the suite bits of the options byte pick AES-128-GCM, AES-256-GCM or
  * ChaCha20-Poly1305 of the suites that key signs for (3 the default order),
  * and bit 7 has the server enable TLS 1.3 as well, so its 1.2 ServerHello
  * carries the RFC 8446 sentinel to a client that offered 1.2 alone. An RSA
@@ -2065,10 +2066,18 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       ccfg.sig_alg_count = 3;
     }
   }
-  GTLS_Group group = groups[((opt >> 2) & 3u) % 3u];
+  GTLS_Group cgroups[2] = {groups[((opt >> 2) & 3u) % 3u], GTLS_GROUP_X25519};
   if (((opt >> 2) & 3u) != 3u) {
-    ccfg.groups = &group;
+    ccfg.groups = cgroups;
     ccfg.group_count = 1;
+    /* Under TLS 1.2 an ECDSA key's curve has to be one the client offers
+     * (RFC 8422 section 5.1.3), so a client limited to another group could not
+     * be served at all; it offers the key's curve as well, behind its own. */
+    const GTLS_Group curve = kind == 1 ? GTLS_GROUP_SECP256R1 : GTLS_GROUP_SECP384R1;
+    if (tls12 && (kind == 1 || kind == 2) && cgroups[0] != curve) {
+      cgroups[1] = curve;
+      ccfg.group_count = 2;
+    }
   }
   GTLS_Group p256only[1] = {GTLS_GROUP_SECP256R1};
   if ((opt & 0x10u) != 0) {
