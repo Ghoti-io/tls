@@ -1766,12 +1766,22 @@ the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
 runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 732
-pass, 617 fail and 6767 are unimplemented. A test is
+pass, 613 fail and 6771 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
-`tests/bogo/reasons.txt`. `make check-bogo` fails, naming the test, on any
-result that differs from its pin, and on fewer passes than the floor,
+`tests/bogo/reasons.txt`. The runner tells the shim the test's name when it
+is given a transcript directory, and the shim logs its reason under that
+name, so the gate requires exactly one reason for each unimplemented test,
+and none for any other. Each failure is pinned with its signature: how it
+failed (an unexpected success, a crash, a timeout, a failure where success
+was expected, the wrong error) and the shim's own error line, which names
+the library's result and the alerts sent and received, and the shim's exit
+status. The runner's own read error is left out where the shim has spoken,
+because which it meets first, a reset or the alert, depends on timing.
+`make check-bogo` fails, naming the test, on any result that differs from
+its pin, on a pinned failure whose signature changed, and on fewer passes
+than the floor,
 732 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
@@ -1799,7 +1809,7 @@ answers go out depends on how the runner's five KeyUpdate records are split
 across reads, and the runner wants exactly one.
 
 **Why the rest fail or are skipped.** Most failures and almost every skip
-are features this library does not have: TLS 1.0 and 1.1 (331
+are features this library does not have: TLS 1.0 and 1.1 (330
 of the failures), DTLS and QUIC, RSA key exchange and CBC suites, client
 certificates, renegotiation, session-id resumption, early data on the
 server, Encrypted ClientHello, raw public keys, OCSP stapling, certificate
@@ -1819,7 +1829,9 @@ require, what this library does:
   window is unencrypted and the runner, reading under the handshake key,
   reports `bad record MAC` instead of the alert (the runner's own
   `UnexpectedUnencryptedExtension-Client-TLS13` notes the same). Each such
-  test is listed by name, with the alert it carries.
+  test is listed by name, its pinned signature names the alert it sent,
+  and the gate holds that alert to the one the runner wanted, read from its
+  error: an ErrorMap pair it lists, or the alert it expected to read.
 - The server sends its compatibility ChangeCipherSpec only when the
   client's session id says it is in middlebox compatibility mode (RFC 8446
   appendix D.4).
@@ -1850,17 +1862,29 @@ and a server certificate whose keyUsage leaves out digitalSignature was
 accepted, where section 4.4.2.2 requires that a present keyUsage allow
 signing.
 
-Two known defects are pinned rather than fixed. In `RSA-PSS-Large` the server
-picks RSA-PSS with SHA-512 for a 1024-bit RSA key, which is too short to
-carry it, because the scheme check knows a key's type and not its size, and
-the signing then fails with `internal_error` where `handshake_failure` at
-selection is right. In `SecondServerHelloNoVersion-TLS13` a ServerHello
-after a HelloRetryRequest that carries no `supported_versions` is answered
-with `protocol_version`, where section 4.1.4 makes the changed version an
-`illegal_parameter`. And one failure is pinned undiagnosed,
-`Resume-Server-TLS12-TLS13-TLS`, where a TLS 1.3 ClientHello that carries a
-TLS 1.2 ticket both as `session_ticket` and as a PSK identity is refused
-with `decode_error` instead of being answered with a full handshake.
+Going over the pins found five more, each fixed with a unit test that
+failed first and a control: an extension the client had offered that the
+ServerHello parser does not name (`supported_groups`,
+`signature_algorithms`, `psk_key_exchange_modes`), in a ServerHello or
+HelloRetryRequest, was answered with `unsupported_extension` where section
+4.2 requires `illegal_parameter`; after a HelloRetryRequest the second
+ServerHello was judged against the first ClientHello, so a cookie the
+client had echoed counted as never offered; a second ServerHello without
+`supported_versions` was answered with `protocol_version` where section
+4.1.4 makes the changed version an `illegal_parameter`; the server chose an
+RSA-PSS scheme its key was too short to carry (`RSA-PSS-Large`: a 1024-bit
+key cannot carry PSS with SHA-512, RFC 8017 section 9.1.1), and failed with
+`internal_error` at signing where another scheme, or `handshake_failure`
+at selection, is right; and a caller could not ask whether a connection
+used the extended master secret, which `gtls_conn_extended_master_secret`
+now reports.
+
+No known defect is pinned. `Resume-Server-TLS12-TLS13-TLS` fails because
+the runner offers its TLS 1.2 session as a TLS 1.3 PSK too, with a 12-byte
+binder (the length of a TLS 1.2 verify_data); section 4.2.11 defines
+`PskBinderEntry` as `<32..255>`, so the ClientHello does not parse, and
+section 6.2 makes that a `decode_error`, where the runner expects the PSK
+to be ignored and a full handshake.
 
 **The plants.** `make bogo-plants` builds the shim with one defect planted
 at a time and requires the runner tests each names, pinned as passes, to
@@ -1870,6 +1894,10 @@ the server's TLS 1.2 downgrade sentinel left out, the client's check for it
 removed, the extended master secret's label, TLS 1.2's server Finished
 label, and TLS 1.3's finished key label. `make test` checks that each
 plant's text still occurs exactly once and that the rule runs every plant.
+
+A plant counts as caught only when the test fails with the shim's own error
+line: a shim that crashed, never started or said nothing has not shown the
+defect.
 
 `make check-bogo` needs `PREFIX`, the fetched runner as fetched and the Go
 image; with any of them missing it says which, says that the gate was not

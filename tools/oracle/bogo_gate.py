@@ -27,18 +27,24 @@ and without it the gate is not run.
 
 What is pinned is tests/bogo/results.txt: the result of every test the runner
 has, PASS, FAIL or UNIMPLEMENTED (the shim exits 89 for a test that needs what
-the library does not have). The runner's configuration is tests/bogo/
-config.json, in its own format: the tests it does not run, each with its
-reason, the map from the runner's error names to what the shim prints, and
-the half-RTT ticket count. tests/bogo/reasons.txt gives the reasons JSON
+the library does not have), and for each FAIL its signature: how it failed
+(an unexpected success, a crash, a timeout, the wrong error) and the shim's
+own error line, with the library's result and the alerts sent and received,
+and its exit status. A test that still fails, but differently, has moved.
+The runner's configuration is tests/bogo/config.json, in its own format:
+the tests it does not run, each with its reason, the map from the runner's
+error names to what the shim prints, and the half-RTT ticket count. tests/bogo/reasons.txt gives the reasons JSON
 cannot carry: one for every entry of the error map (`map`), every pinned
 failure (`fail`, by glob) and every reason the shim gives for a test it
 cannot run (`unimplemented`). A run whose results differ from the pins in any
-way - a test that passed failing, a pinned failure passing, a test added or
-gone - fails, naming each test that moved; so does a passing count below the
-floor, an unimplemented test without exactly one reason logged under its
-name (the runner passes the name to the shim when given -transcript-dir),
-and a reason reasons.txt does not list.
+way - a test that passed failing, a pinned failure passing or failing with
+another signature, a test added or gone - fails, naming each test that
+moved; so does a passing count below the floor, an unimplemented test
+without exactly one reason logged under its name (the runner passes the
+name to the shim when given -transcript-dir), and a reason reasons.txt does
+not list. A failure pinned for the plaintext alert of RFC 8446 appendix A.1
+must name the alert it sent, and that alert must be the one the runner
+expects unless its reason says what the runner wants instead.
 
   --only P       run only the tests matching P (the runner's -test syntax:
                  globs, separated by `;`); the floor is then not applied, and
@@ -49,7 +55,9 @@ and a reason reasons.txt does not list.
                  stdout (a tool for writing the pins; it checks nothing).
   --plant NAME   build a scratch copy of the tree with a defect planted (see
                  PLANTS), and require each runner test it names to pass
-                 unplanted, as pinned, and to fail planted.
+                 unplanted, as pinned, and to fail planted with the shim's
+                 own error line: a crash or a shim that never started is
+                 not the defect caught.
   --anchors      check the pins' form and that they agree with each other,
                  that the floor is what results.txt pins, that every reason
                  reasons.txt gives is one the shim can give, that the runner
@@ -100,16 +108,19 @@ UNKNOWN_FLAG = "a flag this shim does not know"
 # ----------------------------------------------------------------------------- the pins
 
 def read_results(path=RESULTS):
-    """{test: result} from results.txt, and the problems with its form."""
-    results, problems = {}, []
+    """({test: result}, {test: failure signature}) from results.txt, and the problems with its form."""
+    results, sigs, problems = {}, {}, []
     with open(path) as f:
         for n, line in enumerate(f, 1):
             line = line.rstrip("\n")
             if not line or line.startswith("#"):
                 continue
             parts = line.split("\t")
-            if len(parts) != 2 or parts[0] not in RESULT_WORDS:
-                problems.append("results.txt:%d: not `<%s><TAB><test>`" % (n, "|".join(RESULT_WORDS)))
+            if parts[0] == "FAIL" and len(parts) == 3 and parts[2].strip():
+                sigs[parts[1]] = parts[2]
+            elif len(parts) != 2 or parts[0] not in ("PASS", "UNIMPLEMENTED"):
+                problems.append("results.txt:%d: not `PASS|UNIMPLEMENTED<TAB><test>` or "
+                                "`FAIL<TAB><test><TAB><signature>`" % n)
                 continue
             if parts[1] in results:
                 problems.append("results.txt:%d: %s is pinned twice" % (n, parts[1]))
@@ -117,7 +128,62 @@ def read_results(path=RESULTS):
     names = [l.split("\t")[1] for l in open(path) if l.strip() and not l.startswith("#") and "\t" in l]
     if names != sorted(names):
         problems.append("results.txt is not sorted by test name")
-    return results, problems
+    return results, sigs, problems
+
+
+# ------------------------------------------------------------------- failure signatures
+
+def shim_lines(err):
+    """The lines the shim wrote to stderr, as the runner's error quotes them."""
+    m = re.search(r"\tstderr:\n((?:\t\t.*\n)*)", err)
+    return [l.strip() for l in m.group(1).splitlines() if l.strip()] if m else []
+
+
+def shim_error(err):
+    """The shim's own `gtls:` line in a failure, or None (it crashed, did not start, or said nothing)."""
+    for l in shim_lines(err):
+        if l.startswith("gtls: "):
+            return l
+    return None
+
+
+def normalize(text):
+    """What may differ between two runs of the same failure: the runner's temporary file names."""
+    text = re.sub(r"/tmp/\S+", "<file>", text or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def signature(err):
+    """
+    A failure, reduced to what must stay the same from run to run: how the
+    test failed (an unexpected success, a crash, the wrong error, a failure
+    where success was expected) and the shim's own line, which names the
+    library's result and the alerts sent and received, and its exit status.
+    The runner's side of the story (its own read error) is left out where
+    the shim has spoken, because which error the runner meets first, a
+    reset or the alert, depends on timing; where the shim said nothing, it
+    is all there is.
+    """
+    first = err.split("\n", 1)[0].strip()
+    if first.startswith("unexpected success"):
+        return "unexpected success"
+    if first.startswith("test failure"):
+        return "test failure"
+    if first.startswith("unexpected error output"):
+        return "stderr on success: " + normalize(" / ".join(err.splitlines()[1:3]))
+    child = re.search(r'\tchild: "([^"]*)"', err)
+    child = child.group(1) if child else "?"
+    if child.startswith("signal"):
+        return "crash: " + child
+    kind = "failure" if first.startswith("unexpected failure") else "wrong error"
+    line = shim_error(err)
+    if line is not None:
+        return "%s: %s; %s" % (kind, normalize(line), child)
+    local = re.search(r'\tlocal: "([^"]*)"\n\tchild', err)
+    local = local.group(1) if local else ""
+    if "timeout" in local:
+        return "%s: timeout; %s" % (kind, child)
+    return "%s: the shim said nothing; runner: %s; %s" % (kind, normalize(local), child)
 
 
 def read_reasons(path=REASONS):
@@ -170,10 +236,20 @@ def fail_reason(name, reasons):
     return None
 
 
-def pins_problems(results, reasons, config):
+A1 = "appendix A.1"
+
+
+def pins_problems(results, sigs, reasons, config):
     """What must hold among the pins, without running anything."""
     problems = []
     fails = [t for t, r in results.items() if r == "FAIL"]
+    for t in sorted(fails):
+        if t not in sigs:
+            problems.append("%s is pinned as FAIL with no signature" % t)
+        why = fail_reason(t, reasons) or ""
+        if A1 in why and not re.search(r"sent=(?!none)\w+", sigs.get(t, "")):
+            problems.append("%s fails for the plaintext alert of %s, and its signature names no alert sent: "
+                            "the alert itself is what must be pinned" % (t, A1))
     for t in sorted(fails):
         if fail_reason(t, reasons) is None:
             problems.append("%s is pinned as FAIL with no `fail` line in reasons.txt to say why" % t)
@@ -366,12 +442,57 @@ def first_lines(text, n=6):
     return " / ".join(l.strip() for l in lines[:n])[:400]
 
 
-def compare(results, errors, pinned, scope=None):
-    """The tests whose result is not the pinned one, as lines naming each."""
+# The runner's text for each alert it reads (its alert.go), by the alert's name.
+ALERT_TEXT = {
+    "close notify": "close_notify", "unexpected message": "unexpected_message",
+    "bad record MAC": "bad_record_mac", "record overflow": "record_overflow",
+    "handshake failure": "handshake_failure", "bad certificate": "bad_certificate",
+    "unsupported certificate": "unsupported_certificate", "revoked certificate": "certificate_revoked",
+    "expired certificate": "certificate_expired", "unknown certificate": "certificate_unknown",
+    "illegal parameter": "illegal_parameter", "unknown certificate authority": "unknown_ca",
+    "access denied": "access_denied", "error decoding message": "decode_error",
+    "error decrypting message": "decrypt_error", "protocol version not supported": "protocol_version",
+    "insufficient security level": "insufficient_security", "internal error": "internal_error",
+    "inappropriate fallback": "inappropriate_fallback", "user canceled": "user_canceled",
+    "no renegotiation": "no_renegotiation", "missing extension": "missing_extension",
+    "unsupported extension": "unsupported_extension", "unrecognized name": "unrecognized_name",
+    "unknown PSK identity": "unknown_psk_identity", "certificate required": "certificate_required",
+    "no application protocol": "no_application_protocol",
+}
+
+
+def wanted_alerts(err):
+    """The shim lines the runner would have accepted for this failure, from its error text: the
+    ErrorMap entries its expected error maps to, or, when it wanted to read an alert itself
+    (`local: "remote error: <text>"`), that alert as the shim would name it sent."""
+    m = re.search(r"mapped to one of:\n((?:\t\t.*\n)*)", err)
+    if m:
+        return [l.strip() for l in m.group(1).splitlines() if l.strip()]
+    m = re.search(r'\nwant:\n\tlocal: "remote error: ([^"]*)"', err)
+    if m and m.group(1) in ALERT_TEXT:
+        return ["sent=" + ALERT_TEXT[m.group(1)]]
+    return []
+
+
+def compare(results, errors, pinned, pinned_sigs, reasons, scope=None):
+    """The tests whose result, or failure signature, is not the pinned one, as lines naming each."""
     diffs = []
     names = set(results) | (set(pinned) if scope is None else set())
     for t in sorted(names):
         have, want = results.get(t), pinned.get(t)
+        if have == want == "FAIL":
+            sig = signature(errors.get(t, ""))
+            if sig != pinned_sigs.get(t):
+                diffs.append("%s: still FAIL, but differently: pinned %r, now %r" % (t, pinned_sigs.get(t), sig))
+            why = fail_reason(t, reasons) or ""
+            alerts = re.findall(r"sent=\w+", sig)
+            accepted = wanted_alerts(errors.get(t, ""))
+            if A1 in why and "the runner wants" not in why and not any(
+                    a in w for a in alerts for w in accepted):
+                diffs.append("%s: fails for the plaintext alert of %s, and the alert it sent (%s) is not the one "
+                             "the runner expects (%s)" % (t, A1, ", ".join(alerts) or "none",
+                                                          " or ".join(accepted) or "none named"))
+            continue
         if have == want:
             continue
         if want is None:
@@ -491,9 +612,14 @@ def plant_run(name, pinned, args):
             elif bad.get(t) != "FAIL":
                 print("plant %s: %s is still %s with the defect planted" % (name, t, bad.get(t)))
                 status = 1
+            elif shim_error(berr.get(t, "")) is None:
+                print("plant %s: %s fails with the defect planted, but not with the shim's own error line "
+                      "(a crash, a shim that did not start, or one that said nothing), so the defect was not "
+                      "what was caught: %s" % (name, t, signature(berr.get(t, ""))))
+                status = 1
             else:
                 print("plant %s: %s passes, and fails with the defect planted (%s)"
-                      % (name, t, first_lines(berr.get(t, ""), 4)[:160]))
+                      % (name, t, signature(berr.get(t, ""))))
         return status
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -505,7 +631,10 @@ def discover(results, errors, unimpl, path):
     with open(path, "w") as f:
         f.write("# What tools/oracle/bogo_gate.py --discover wrote: one line per runner test.\n")
         for t in sorted(results):
-            f.write("%s\t%s\n" % (results[t], t))
+            if results[t] == "FAIL":
+                f.write("FAIL\t%s\t%s\n" % (t, signature(errors.get(t, ""))))
+            else:
+                f.write("%s\t%s\n" % (results[t], t))
     with open(path + ".errors.json", "w") as f:
         json.dump({"errors": errors, "unimplemented": unimpl}, f, indent=1, sort_keys=True)
     counts = collections.Counter(results.values())
@@ -531,12 +660,12 @@ def main():
     ap.add_argument("--anchors", action="store_true")
     args = ap.parse_args()
 
-    results, problems = read_results()
+    results, sigs, problems = read_results()
     reasons, more = read_reasons()
     problems += more
     config, more = read_config()
     problems += more
-    problems += pins_problems(results, reasons, config)
+    problems += pins_problems(results, sigs, reasons, config)
     problems += shim_reasons_problems(reasons)
     problems += fetch_pins_problems()
     problems += plant_problems(results)
@@ -583,7 +712,7 @@ def main():
         discover(have, errors, unimpl, args.discover)
         return 0
 
-    failures = compare(have, errors, results, scope="only" if args.only else None)
+    failures = compare(have, errors, results, sigs, reasons, scope="only" if args.only else None)
     failures += unimplemented_problems(unimpl, reasons, have)
     counts = collections.Counter(have.values())
     print("runner tests: %d run: %s" % (len(have), ", ".join("%d %s" % (counts[w], w.lower()) for w in RESULT_WORDS)))
