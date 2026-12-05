@@ -951,7 +951,12 @@ code names the hash alone, so a P-384 key signs with 0x0403 when that comes
 first. With more than one identity, one whose chain the client listed the
 signatures of (`signature_algorithms_cert`, else `signature_algorithms`) is
 preferred, and failing that, any; with one identity the list decides nothing
-and is not read. ALPN and the `server_name` acknowledgement are as under 1.3.
+and is not read. Each signature on a chain is mapped to a scheme under both
+versions' readings once, when the context is made. A self-issued
+certificate at the top of a chain is taken for the anchor and left
+unchecked; one below the top (a key rollover) is checked like any link, and
+a signature no scheme names is listed by nothing, even by a client that
+lists 0x0000. ALPN and the `server_name` acknowledgement are as under 1.3.
 
 **The flight and the states.** ServerHello, Certificate, ServerKeyExchange
 (a fresh point on the group, signed over both randoms and the parameters,

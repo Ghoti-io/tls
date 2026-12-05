@@ -554,8 +554,8 @@ static int chain_listed(const Offer * o, const GTLS_ServerIdentity * id, int tls
     return 0;
   }
   for (i = 0; i < id->scheme_count; i++) {
-    if (!has_u16(list, count, schemes[i])) {
-      return 0;
+    if (schemes[i] == 0 || !has_u16(list, count, schemes[i])) {
+      return 0; /* a signature no scheme names is listed by nothing, 0x0000 included */
     }
   }
   return 1;

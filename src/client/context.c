@@ -185,10 +185,11 @@ static int bytes_equal_public(const unsigned char * a, const unsigned char * b, 
 
 /**
  * The schemes the signatures on @p id's chain map to, under both versions'
- * readings (see GTLS_ServerIdentity). A certificate past the leaf that issued
- * itself is an anchor, whose signature nobody checks. The last link's issuer
- * is the anchor the chain ends at, which the server does not have, so its
- * key is unknown.
+ * readings (see GTLS_ServerIdentity). The top of the chain, past the leaf,
+ * when it issued itself, is an anchor, whose signature nobody checks. A
+ * self-issued certificate below the top (a key rollover, RFC 5280 section
+ * 6.1) is checked like any other link. The last link's issuer is the anchor
+ * the chain ends at, which the server does not have, so its key is unknown.
  */
 static void map_chain(GTLS_ServerIdentity * id) {
   size_t off = 0;
@@ -207,7 +208,7 @@ static void map_chain(GTLS_ServerIdentity * id) {
       return;
     }
     off += len;
-    if (i > 0 && cert.issuer_len == cert.subject_len &&
+    if (i > 0 && i + 1u == id->chain_count && cert.issuer_len == cert.subject_len &&
         bytes_equal_public(cert.issuer, cert.subject, cert.issuer_len)) {
       continue;
     }

@@ -600,6 +600,73 @@ TEST(Server12Choice, AChainIsMappedAsTheVersionReadsIt) {
   }
 }
 
+namespace {
+
+/** The identity the chain preference picks between ed and @p other, under each version. */
+void expect_preferred(const Cred & ed, const Cred & other, const std::vector<unsigned> & listed,
+    size_t want12, size_t want13) {
+  {
+    StreamSrv s(std::vector<Cred *>{const_cast<Cred *>(&ed), const_cast<Cred *>(&other)});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.has_sni = true;
+    h.sni = "example.test";
+    h.sigs_cert = listed;
+    ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
+    size_t index = 9;
+    EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
+    EXPECT_EQ(index, want12) << "TLS 1.2";
+  }
+  {
+    Srv s(std::vector<Cred *>{const_cast<Cred *>(&ed), const_cast<Cred *>(&other)});
+    ASSERT_EQ(s.build(), GTLS_OK);
+    HelloSpec h;
+    h.has_sni = true;
+    h.sni = "example.test";
+    Bytes l;
+    for (unsigned v : listed) put16(l, v);
+    h.extra.push_back(ext_of(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, lp16(l)));
+    ASSERT_EQ(s.hello(h.build()), GTLS_OK);
+    size_t index = 9;
+    EXPECT_EQ(gtls_conn_identity(s.conn, &index), GTLS_OK);
+    EXPECT_EQ(index, want13) << "TLS 1.3";
+  }
+}
+
+}  // namespace
+
+TEST(Server12Choice, OnlyTheTopOfAChainIsTakenForTheAnchor) {
+  /* The second identity's leaf is signed by a P-256 key under SHA-256
+   * (0x0403 either way). Above it, self-issued certificates of that key
+   * signed under SHA-384, which a client listing 0x0403 alone cannot check. */
+  std::unique_ptr<Cred> ed = ed_cred("example.test");
+  const Bytes self384 = ecdsa_signed_cert("ecdsa root", "ecdsa root", true, 9, 9, false, true);
+  {
+    SCOPED_TRACE("at the top, it is the anchor and goes unchecked");
+    std::unique_ptr<Cred> c = ecdsa_root_cred(false, false);
+    c->chain.push_back(self384);
+    expect_preferred(*ed, *c, {0x0403}, 1, 1);
+  }
+  {
+    SCOPED_TRACE("below the top, a key rollover, it is checked like any link");
+    std::unique_ptr<Cred> c = ecdsa_root_cred(false, false);
+    c->chain.push_back(self384);
+    c->chain.push_back(self384);
+    expect_preferred(*ed, *c, {0x0403}, 0, 0);
+    expect_preferred(*ed, *c, {0x0403, 0x0503}, 1, 0);
+  }
+}
+
+TEST(Server12Choice, ASignatureNoSchemeNamesIsListedByNothing) {
+  /* Under 1.3 a P-256 key signing with SHA-384 is no scheme at all; a client
+   * that lists the code 0x0000 has not listed it. */
+  std::unique_ptr<Cred> ed = ed_cred("example.test");
+  std::unique_ptr<Cred> mixed = ecdsa_root_cred(false, true);
+  mixed->chain.push_back(mixed->root);
+  expect_preferred(*ed, *mixed, {0x0000}, 0, 0);
+  expect_preferred(*ed, *mixed, {0x0000, 0x0503}, 1, 0);
+}
+
 TEST(Server12Choice, WithOneIdentitySignatureAlgorithmsCertDecidesNothing) {
   std::unique_ptr<Cred> cred = file_cred("p256");
   StreamSrv s(*cred);
