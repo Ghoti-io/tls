@@ -1577,9 +1577,13 @@ with a requested KeyUpdate (OpenSSL reports the update it was answered with).
 `tools/oracle/interop_gnutls.py`), so that a defect OpenSSL tolerates, or
 shares, has a second chance to be seen. `gnutls-cli` and `gnutls-serv` 3.8.9
 run in an image built from `tools/oracle/containers/gnutls`
-(`make oracle-build-gnutls`): Debian 13 pinned by digest, the packages by full
-apt version, and a version probe the harness checks before it runs a case
-(another version is refused, naming both). The harness is a sibling of the
+(`make oracle-build-gnutls`): Debian 13 pinned by digest; GnuTLS and the
+libraries it loads (nettle, hogweed, libtasn1, p11-kit, libidn2 and what its
+DANE library brings) by full apt version; every package in the finished image
+by the image's `packages.lock`, which the build compares with what is
+installed and refuses to differ from; and a version probe, naming GnuTLS and
+nettle, that the harness checks before it runs a case (another version is
+refused, naming both). The harness is a sibling of the
 OpenSSL one and uses its sockets, credentials, parsing and planted defects;
 GnuTLS is used only through its command lines and documented options, and each
 case names the priority string that selects it. In both roles and in TLS 1.3
@@ -1631,9 +1635,10 @@ with 1.2 alone does not look for it, as `s_client` does not.)
 **tlsfuzzer runs against the server** (`make check-tlsfuzzer`,
 `tools/oracle/tlsfuzzer_gate.py`). Its scripts run as published, in an image
 built from `tools/oracle/containers/tlsfuzzer` (`make oracle-build-tlsfuzzer`):
-Debian 13 by digest with its Python and `python3-ecdsa` by full apt version,
-and tlsfuzzer and tlslite-ng checked out at pinned commits whose tree hashes
-the build verifies. `tools/oracle/tlsfuzzer-scripts.txt` lists 97 runs, each
+Debian 13 by digest with its Python, `python3-ecdsa` and `ca-certificates` by
+full apt version and every package in the finished image by its
+`packages.lock`, as for GnuTLS, and tlsfuzzer and tlslite-ng checked out at
+pinned commits whose tree hashes the build verifies. `tools/oracle/tlsfuzzer-scripts.txt` lists 97 runs, each
 against a fresh `examples/echo` server (`--keep-serving`, since a script opens
 a connection per probe and expects many to be refused; `--http`, a short web
 answer, since the scripts are written against web servers, or the plain echo
