@@ -614,6 +614,33 @@ TEST(FullHandshakeTickets, TheFinishedCoversTheTicket) {
   }
   EXPECT_EQ(u.c.feed(wire), GTLS_ERR_FINISHED);
   EXPECT_EQ(gtls_conn_alert(u.c.conn), GTLS_ALERT_DECRYPT_ERROR);
+  EXPECT_EQ(gtls_conn_session_count(u.c.conn), 0u) << "the ticket the Finished did not cover is not kept";
+}
+
+TEST(FullHandshakeTickets, ATicketIsKeptOnlyOnceTheServersFinishedVerifies) {
+  /* A ticket, in a full handshake or renewing a session in an abbreviated one, becomes a session
+   * only after the server's Finished has verified; a Finished that fails keeps nothing. */
+  for (bool flip : {false, true}) {
+    SCOPED_TRACE(flip);
+    Run12 t("ed");
+    t.o.ack_ticket = true;
+    t.o.send_ticket = true;
+    t.o.bad_finished = flip;
+    EXPECT_EQ(t.go(), flip ? GTLS_ERR_FINISHED : GTLS_OK);
+    EXPECT_EQ(gtls_conn_session_count(t.c.conn), flip ? 0u : 1u) << "full handshake";
+
+    Issued is;
+    issue(&is, "ed", true);
+    ASSERT_NE(is.session, nullptr);
+    Run12 r("ed");
+    r.o.ack_ticket = true;
+    r.o.send_ticket = true;
+    r.o.bad_finished = flip;
+    r.offer = is.session;
+    EXPECT_EQ(r.resume(is.master), flip ? GTLS_ERR_FINISHED : GTLS_OK);
+    EXPECT_EQ(gtls_conn_resumed(r.c.conn), 1);
+    EXPECT_EQ(gtls_conn_session_count(r.c.conn), flip ? 0u : 1u) << "a renewal";
+  }
 }
 
 int main(int argc, char ** argv) {

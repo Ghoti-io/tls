@@ -705,6 +705,7 @@ server-resume12-ems	src/server/server.c	  if (t->ems != 1) {\n    return 0; /* R
 server12-alpn-quiet	src/server/server.c	  resume = select_alpn(c, o) \&\& try_resume12(c, o, now);	  resume = choose_alpn(c, o) == GTLS_OK \&\& try_resume12(c, o, now);	testServerresume12	Fallbacks12.AHelloThatDoesNotResume*
 session-version-before-length	src/session/session.c	if (len >= 1u \&\& p[0] != SESSION_VERSION) {	if (len >= 1u \&\& len < 4096u \&\& p[0] != SESSION_VERSION) {	testServerresume12	ServerResume12Loopback.ASessionThroughItsBlob*
 retry-drops-session	src/client/client.c	    } else {\n      gtls_session_free(c->offer);\n      c->offer = NULL;\n    }	    } else {\n    }	testServerresume12	ServerResume12Loopback.ARetryDropsATls12Session*
+ticket12-kept-before-finished	src/client/client.c	    c->pending12 = session12(c, t.ticket, t.ticket_len, lifetime, now);\n    if (c->pending12 == NULL) {\n      return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);\n    }	    result = keep_session(c, session12(c, t.ticket, t.ticket_len, lifetime, now));	testResume12	FullHandshakeTickets.*
 PLANTS
 }
 
