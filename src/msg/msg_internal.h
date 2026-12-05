@@ -647,6 +647,16 @@ typedef struct GTLS_PskOffer {
 GTLS_Result gtls_msg_parse_ch_psk_offer(const GTLS_Ext * e,
     const GTLS_Limits * limits, GTLS_PskOffer * out);
 
+/**
+ * Walk the identities of a pre_shared_key that ::gtls_msg_parse_ch_psk_offer
+ * accepted, all of them, not only the ::GTLS_PSK_MAX it keeps views of. Start
+ * with @p *off at 0; each call that returns 1 sets @p id and @p id_len to the
+ * next identity and moves @p *off past it and its age. 0 when none is left.
+ * Only for an extension the parser accepted: nothing is checked again.
+ */
+int gtls_msg_psk_identity_next(const GTLS_Ext * e, size_t * off,
+    const unsigned char ** id, size_t * id_len);
+
 /** early_data in a ClientHello (section 4.2.10): an empty body, else ::GTLS_ERR_CORRUPT. */
 GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e);
 

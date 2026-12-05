@@ -1566,6 +1566,22 @@ GTLS_Result gtls_msg_parse_ch_psk_offer(const GTLS_Ext * e,
   return GTLS_OK;
 }
 
+int gtls_msg_psk_identity_next(const GTLS_Ext * e, size_t * off,
+    const unsigned char ** id, size_t * id_len) {
+  size_t end = 2u + (((size_t)e->data[0] << 8) | e->data[1]);
+  size_t at = 2u + *off;
+  size_t len;
+
+  if (at >= end) {
+    return 0;
+  }
+  len = ((size_t)e->data[at] << 8) | e->data[at + 1u];
+  *id = e->data + at + 2u;
+  *id_len = len;
+  *off += 2u + len + 4u; /* the identity, then its obfuscated_ticket_age */
+  return 1;
+}
+
 GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e) {
   return e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;
 }

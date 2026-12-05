@@ -67,6 +67,7 @@ struct HelloSpec {
   size_t psk_binder_len = 32;
   size_t psk_last_identity_len = static_cast<size_t>(-1);   /* the last identity's length, when not the same as the others' */
   size_t psk_first_binder_len = 0;   /* nonzero: the first binder's length, the others keeping psk_binder_len */
+  std::vector<Bytes> psk_ids;    /* nonempty: these identities instead of psk_identities made-up ones */
   std::vector<Bytes> extra;      /* whole extensions, appended */
   std::vector<Bytes> before;     /* whole extensions, put first */
   bool no_extensions_field = false;   /* end the hello after its compression methods */
@@ -74,7 +75,13 @@ struct HelloSpec {
   /** The body of a pre_shared_key: the identities, then the binders (RFC 8446 section 4.2.11). */
   Bytes psk_body() const {
     Bytes ids, binders;
-    for (int i = 0; i < psk_identities; i++) {
+    for (const Bytes & id : psk_ids) {
+      put16(ids, id.size());
+      ids.insert(ids.end(), id.begin(), id.end());
+      put16(ids, 0);
+      put16(ids, 0x1234);   /* obfuscated_ticket_age */
+    }
+    for (int i = 0; psk_ids.empty() && i < psk_identities; i++) {
       size_t n = (i == psk_identities - 1 && psk_last_identity_len != static_cast<size_t>(-1)) ? psk_last_identity_len : psk_identity_len;
       Bytes id(n, static_cast<unsigned char>(0x50 + i));
       put16(ids, id.size());
@@ -144,7 +151,7 @@ struct HelloSpec {
     if (early_data) {
       exts.push_back(ext_of(GTLS_EXT_EARLY_DATA, Bytes()));
     }
-    if (psk_identities != 0 || psk_binders != 0) {
+    if (psk_identities != 0 || psk_binders != 0 || !psk_ids.empty()) {
       exts.push_back(ext_of(GTLS_EXT_PRE_SHARED_KEY, psk_body()));
     }
     Bytes body;

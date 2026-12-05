@@ -16,6 +16,8 @@
 #include "hello.h"
 #include "rfc_run.h"
 
+#include <map>
+
 using namespace gtlstest;
 
 namespace {
@@ -370,6 +372,130 @@ TEST(PskRetry, TheSecondHelloIsStillCheckedForShape) {
   second.psk_binders = 1;
   EXPECT_EQ(r.srv.hello(second.build()), GTLS_ERR_PROTOCOL);
   EXPECT_EQ(r.srv.alert(), GTLS_ALERT_ILLEGAL_PARAMETER);
+}
+
+/**
+ * A server that holds a ticket key and will retry, and the identities to
+ * offer it: tickets it opens, for each hash, and one it cannot open. The
+ * tickets name a server the hello does not, so none is resumed and their
+ * made-up binders are never checked: what is measured is check_retry alone.
+ */
+struct TicketRetry : Retry {
+  GTLS_TicketKey key;
+  TicketRetry() {
+    std::memset(&key, 0, sizeof key);
+    for (unsigned i = 0; i < GTLS_TICKET_KEY_NAME_LEN; i++) key.name[i] = static_cast<unsigned char>(0x30 + i);
+    for (unsigned i = 0; i < GTLS_TICKET_KEY_LEN; i++) key.key[i] = static_cast<unsigned char>(7 * i + 1);
+    key.not_before = kNow - 1000;
+    key.not_after = kNow + 100000;
+    srv.cfg.ticket_keys = &key;
+    srv.cfg.ticket_key_count = 1;
+  }
+  /** A ticket this server opens, for @p suite. */
+  Bytes ticket(uint32_t suite, unsigned char seed) {
+    GTLS_TicketPlain p;
+    std::memset(&p, 0, sizeof p);
+    p.version = 0x0304;
+    p.suite = suite;
+    p.psk_len = gtls_hash_len(gtls_suite_hash(suite));
+    std::memset(p.psk, seed, p.psk_len);
+    p.issued = kNow - 10;
+    p.lifetime = 3600;
+    std::memcpy(p.sni, "elsewhere.test", 14);
+    p.sni_len = 14;
+    Bytes nonce(12, seed);
+    unsigned char out[GTLS_TICKET_MAX];
+    size_t n = 0;
+    EXPECT_EQ(t_ticket_seal(&key, 1, kNow, nonce.data(), &p, out, sizeof out, &n), GTLS_OK);
+    return Bytes(out, out + n);
+  }
+  /** An identity no key of this server opens. */
+  static Bytes foreign(unsigned char seed) { return Bytes(40, seed); }
+};
+
+/** Answer a first hello offering @p first with a HelloRetryRequest, then send a second offering @p second. */
+GTLS_Result retry_with(TicketRetry & r, const std::vector<Bytes> & first, const std::vector<Bytes> & second) {
+  EXPECT_EQ(r.srv.build(), GTLS_OK);
+  HelloSpec h1 = r.first();
+  h1.psk_ids = first;
+  h1.psk_binders = static_cast<int>(first.size());
+  EXPECT_EQ(r.srv.hello(h1.build()), GTLS_OK);
+  EXPECT_EQ(r.srv.state(), GTLS_STATE_S_WAIT_CH2) << "a HelloRetryRequest";
+  HelloSpec h2 = r.second();
+  h2.psk_ids = second;
+  h2.psk_binders = static_cast<int>(second.size());
+  h2.psk_binder_len = 33;   /* the binders change with the transcript */
+  return r.srv.hello(h2.build());
+}
+
+TEST(PskRetry, TheSecondHellosIdentitiesAreTheFirstsLessOnlyThoseOfAnotherHash) {
+  /* The retry names AES-128-GCM-SHA256. "same" is a SHA-256 ticket this
+   * server opens; "other" a SHA-384 one; "unknown" one it cannot open, whose
+   * hash it cannot know. RFC 8446 section 4.1.2 lets the second hello
+   * recompute ages and binders and remove PSKs incompatible with the suite,
+   * nothing else. */
+  struct Case {
+    const char * what;
+    std::vector<std::string> first;
+    std::vector<std::string> second;
+    bool ok;
+  };
+  const Case cases[] = {
+      {"kept as they were", {"same", "unknown", "other"}, {"same", "unknown", "other"}, true},
+      {"one of another hash left out", {"same", "unknown", "other"}, {"same", "unknown"}, true},
+      {"one this server cannot judge left out", {"same", "unknown", "other"}, {"same", "other"}, true},
+      {"every one left out, none usable", {"unknown", "other"}, {}, true},
+      {"a usable one left out", {"same", "unknown", "other"}, {"unknown", "other"}, false},
+      {"the pre_shared_key left out with a usable one in it", {"same", "other"}, {}, false},
+      {"one added", {"same", "other"}, {"same", "other", "unknown2"}, false},
+      {"one added in front", {"same"}, {"unknown2", "same"}, false},
+      {"one swapped for another", {"same", "unknown", "other"}, {"same", "unknown2", "other"}, false},
+      {"two reordered", {"same", "unknown", "other"}, {"unknown", "same", "other"}, false},
+      {"two reordered, neither usable", {"unknown", "unknown2"}, {"unknown2", "unknown"}, false},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    TicketRetry r;
+    std::map<std::string, Bytes> ids = {
+        {"same", r.ticket(GTLS_SUITE_AES_128_GCM_SHA256, 1)},
+        {"other", r.ticket(GTLS_SUITE_AES_256_GCM_SHA384, 2)},
+        {"unknown", TicketRetry::foreign(3)},
+        {"unknown2", TicketRetry::foreign(4)},
+    };
+    std::vector<Bytes> first, second;
+    for (const std::string & n : k.first) first.push_back(ids[n]);
+    for (const std::string & n : k.second) second.push_back(ids[n]);
+    GTLS_Result got = retry_with(r, first, second);
+    if (k.ok) {
+      EXPECT_EQ(got, GTLS_OK) << result_name(got);
+      EXPECT_EQ(r.srv.state(), GTLS_STATE_S_WAIT_FIN);
+    } else {
+      EXPECT_EQ(got, GTLS_ERR_PROTOCOL) << result_name(got);
+      EXPECT_EQ(r.srv.alert(), GTLS_ALERT_ILLEGAL_PARAMETER);
+    }
+  }
+}
+
+TEST(PskRetry, EveryIdentityIsComparedNotOnlyThoseTheParserKeepsViewsOf) {
+  /* The parser keeps views of the first 16 identities; the comparison walks
+   * all of them, so an identity added, or one changed, past the sixteenth is
+   * refused too. */
+  for (int variant = 0; variant < 3; variant++) {
+    SCOPED_TRACE(variant);
+    TicketRetry r;
+    r.srv.limits.max_tickets = 20;
+    std::vector<Bytes> first;
+    for (unsigned char i = 0; i < 18; i++) first.push_back(TicketRetry::foreign(static_cast<unsigned char>(0x40 + i)));
+    first[17] = r.ticket(GTLS_SUITE_AES_128_GCM_SHA256, 9);   /* a usable one, eighteenth */
+    std::vector<Bytes> second = first;
+    if (variant == 1) {
+      second.push_back(TicketRetry::foreign(0x7f));            /* added, nineteenth */
+    } else if (variant == 2) {
+      second.erase(second.begin() + 17);                       /* the usable eighteenth dropped */
+    }
+    GTLS_Result got = retry_with(r, first, second);
+    EXPECT_EQ(got, variant == 0 ? GTLS_OK : GTLS_ERR_PROTOCOL) << result_name(got);
+  }
 }
 
 /* ---------------------------------------------------------- skipping, live */

@@ -204,11 +204,17 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   without one); else the server's first group the client lists, which is a
   HelloRetryRequest. No cookie is sent: the server is stateful. The second
   ClientHello must be the first, its extensions in the same order, with only
-  the key_share, the padding, an early_data dropped and a pre_shared_key
-  refreshed (or dropped, every identity in it unusable) changed (RFC 8446
-  section 4.1.2), and carry one share, for the group asked for. A second ClientHello
-  that still has no usable share is `unexpected_message`; a share for another
-  group is `illegal_parameter`.
+  the key_share, the padding, an early_data dropped and the pre_shared_key
+  changed (RFC 8446 section 4.1.2), and carry one share, for the group asked
+  for. The pre_shared_key may change only as section 4.1.2 says: new ages
+  and binders, and the identities the first's in their order, less those
+  incompatible with the suite the retry named. An identity this server opens
+  must stay unless its hash is another; one it cannot open (another
+  server's ticket) has a hash it cannot know, so the client may drop it. An
+  identity added, swapped or moved is `illegal_parameter`, and the
+  pre_shared_key may go only when every identity in it may. A second
+  ClientHello that still has no usable share is `unexpected_message`; a share
+  for another group is `illegal_parameter`.
 - **Signature scheme**: the first of the server's own list that TLS 1.3 allows
   in CertificateVerify, that the client listed, and that the key signs.
 - **ALPN**: the first of the server's list that the client offered. Both lists
