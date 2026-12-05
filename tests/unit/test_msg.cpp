@@ -86,6 +86,9 @@ GTLS_Result parse_hello(const Bytes & msg, GTLS_ClientHello * h) {
   GTLS_Limits l = limits();
   return gtls_msg_parse_client_hello(msg.data() + 4, msg.size() - 4, &l, h);
 }
+/* The parsed hello points into msg, so msg has to outlive it: a temporary
+ * would be freed before the hello is read. */
+GTLS_Result parse_hello(Bytes && msg, GTLS_ClientHello * h) = delete;
 
 Bytes body_of(const Bytes & msg) { return Bytes(msg.begin() + 4, msg.end()); }
 
@@ -1499,13 +1502,15 @@ TEST(ClientHello12, SessionTicketFollowsTheThreeWhenAskedAndHoldsTheTicket) {
     /* A session id of any length up to 32 is written as given. */
     for (size_t n : {static_cast<size_t>(1), static_cast<size_t>(16), static_cast<size_t>(32)}) {
       p.session_id_len = n;
-      ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+      m = build(p);
+      ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
       EXPECT_EQ(h.session_id_len, n);
     }
   }
   /* Without the flag nothing is written: a hello is unchanged. */
   GTLS_ClientHello h;
-  ASSERT_EQ(parse_hello(build(params12(GTLS_VERSION_TLS12)), &h), GTLS_OK);
+  const Bytes plain = build(params12(GTLS_VERSION_TLS12));
+  ASSERT_EQ(parse_hello(plain, &h), GTLS_OK);
   EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SESSION_TICKET), nullptr);
 }
 
@@ -1641,7 +1646,8 @@ TEST(ClientHello12, OneTwoOnlyHasNoSupportedVersionsKeyShareOrPsk) {
   const unsigned char alpn[] = {2, 'h', '2'};
   p.alpn = alpn;
   p.alpn_len = 3;
-  ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+  m = build(p);
+  ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
   EXPECT_EQ(ext_data(h, GTLS_EXT_ALPN), (Bytes{0, 3, 2, 'h', '2'}));
 }
 
@@ -1686,12 +1692,14 @@ TEST(ClientHello12, SignatureAlgorithmsCertFollowsSignatureAlgorithmsWhenConfigu
            GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
     GTLS_HelloParams p = params12(v);
     GTLS_ClientHello h;
-    ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+    Bytes m = build(p);
+    ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
     EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT),
         nullptr) << "not sent unless configured";
     p.sig_algs_cert = cert;
     p.sig_alg_cert_count = 2;
-    ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+    m = build(p);
+    ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
     EXPECT_EQ(ext_data(h, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT),
         (Bytes{0, 4, 0x08, 0x07, 0x04, 0x01}));
     std::vector<unsigned> order = ext_order(h);
