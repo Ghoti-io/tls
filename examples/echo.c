@@ -95,6 +95,19 @@
  *                    again: a store in memory, a caller's job)   (server)
  *   --no-echo        do not wait for the echo: send the line and close, for a
  *                    peer that does not send one back (client)
+ *   --keep-serving   serve connections one after another until killed, from
+ *                    one context, and carry on after one that fails: the
+ *                    peer for a test suite that opens a connection for each
+ *                    test and expects many to be refused (server). Each
+ *                    connection is closed by shutting down its sending side
+ *                    and reading what the peer still sends, for at most two
+ *                    seconds, so that bytes left unread do not reset the
+ *                    connection and take the alert with them
+ *   --http           answer each request that ends with an empty line with
+ *                    one record holding a short HTTP response, instead of
+ *                    echoing: what a test suite written against web servers
+ *                    expects, and one answer however the request was cut
+ *                    into records (server)
  *   --early-text T   the bytes a client sends as early data on a resumed
  *                    connection; if the server refuses them it sends them
  *                    again as ordinary data (client)
@@ -215,6 +228,8 @@ typedef struct Options {
   const char * early_text;
   int replay;   /* 0 accept, 1 reject, 2 once */
   int no_echo;
+  int keep_serving;
+  int http;
 } Options;
 
 /* A server's replay store, for --replay once. The library keeps none: this is
@@ -378,6 +393,14 @@ static int parse_options(int argc, char ** argv, Options * o) {
       o->no_echo = 1;
       continue;
     }
+    if (word_is(a, "--keep-serving")) {
+      o->keep_serving = 1;
+      continue;
+    }
+    if (word_is(a, "--http")) {
+      o->http = 1;
+      continue;
+    }
     if (word_is(a, "--rekey")) {
       o->rekey = 1;
       continue;
@@ -498,7 +521,7 @@ static int parse_options(int argc, char ** argv, Options * o) {
       return -1;
     }
   }
-  if (o->port <= 0 || o->port > 65535 || (!o->server && o->host == NULL)) {
+  if (o->port <= 0 || o->port > 65535 || (!o->server && (o->host == NULL || o->keep_serving))) {
     return -1;
   }
   if (o->expect == NULL) {
@@ -531,17 +554,21 @@ static int listen_on(const Options * o) {
   }
   fill_addr(o, &addr);
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 1) != 0) {
+  if (bind(fd, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(fd, 16) != 0) {
     close(fd);
     return -1;
   }
   return fd;
 }
 
-static int accept_on(int listener) {
+static int accept_on(int listener, int forever) {
   struct pollfd p = {listener, POLLIN, 0};
+  int ready;
 
-  if (poll(&p, 1, 30000) <= 0) {
+  do {
+    ready = poll(&p, 1, 30000);
+  } while (forever && ready == 0);
+  if (ready <= 0) {
     return -1;
   }
   return accept(listener, NULL, NULL);
@@ -575,6 +602,41 @@ static int connect_to(const Options * o) {
 }
 
 /** Send everything the connection has queued. A short write is only a short write. */
+/**
+ * Close the sending side and read until the peer closes, or for two seconds.
+ * A refused peer is often still sending (the rest of an oversized hello) when
+ * the alert goes out; closing a socket with bytes unread resets the
+ * connection, and a reset can reach the peer before it has read the alert.
+ */
+static void linger_close(int fd) {
+  unsigned char sink[16384];
+  struct timespec start;
+  struct timespec now;
+
+  (void)shutdown(fd, SHUT_WR);
+  if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) {
+    return;
+  }
+  for (;;) {
+    struct pollfd p = {fd, POLLIN, 0};
+    long waited_ms;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+      return;
+    }
+    waited_ms = (long)(now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
+    if (waited_ms >= 2000L) {
+      return;
+    }
+    if (poll(&p, 1, (int)(2000L - waited_ms)) <= 0) {
+      return;
+    }
+    if (recv(fd, sink, sizeof sink, 0) <= 0) {
+      return;
+    }
+  }
+}
+
 static int flush_out(GTLS_Conn * conn, int fd) {
   for (;;) {
     const unsigned char * p = NULL;
@@ -876,7 +938,31 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       }
       continue;
     }
-    if (o->server && echo_len > 0) {
+    if (o->server && o->http && echo_len > 0) {
+      /* A request is answered once it is whole; what follows it waits for its own end. A buffer
+       * filled with no end in it is dropped, so that reading goes on. */
+      static const char reply[] = "HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n";
+      const char * end = find_text((const char *)echo, echo_len, "\r\n\r\n");
+      size_t cut = end != NULL ? (size_t)(end - (const char *)echo) + 4u : 0u;
+
+      if (end == NULL && (end = find_text((const char *)echo, echo_len, "\n\n")) != NULL) {
+        cut = (size_t)(end - (const char *)echo) + 2u;
+      }
+      if (cut != 0) {
+        size_t w = 0;
+
+        if (gtls_conn_write(conn, reply, sizeof reply - 1u, &w) != GTLS_OK || w != sizeof reply - 1u) {
+          say_err("failed\nwrite refused\n");
+          goto done;
+        }
+        memmove(echo, echo + cut, echo_len - cut);
+        echo_len -= cut;
+        continue;
+      }
+      if (echo_len == sizeof echo) {
+        echo_len = 0;
+      }
+    } else if (o->server && echo_len > 0) {
       size_t w = 0;
 
       if (gtls_conn_write(conn, echo, echo_len, &w) != GTLS_OK) {
@@ -887,7 +973,7 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       echo_len -= w;
       continue;
     }
-    if (o->server && gtls_conn_peer_closed(conn) && !closed && echo_len == 0) {
+    if (o->server && gtls_conn_peer_closed(conn) && !closed && (echo_len == 0 || o->http)) {
       (void)gtls_conn_close(conn);
       closed = 1;
       (void)flush_out(conn, fd);
@@ -1038,7 +1124,7 @@ int main(int argc, char ** argv) {
       goto out;
     }
   }
-  for (n = 0; n < (o.server ? o.connections : (o.resume ? 1u + o.resumes : 1u)); n++) {
+  for (n = 0; o.keep_serving || n < (o.server ? o.connections : (o.resume ? 1u + o.resumes : 1u)); n++) {
     int64_t now = o.now + (n > 0 ? o.advance : 0);
     int fd;
     int result;
@@ -1063,15 +1149,18 @@ int main(int argc, char ** argv) {
         nanosleep(&ts, NULL);
       }
     }
-    fd = o.server ? accept_on(listener) : connect_to(&o);
+    fd = o.server ? accept_on(listener, o.keep_serving) : connect_to(&o);
     if (fd < 0) {
       say_err("failed\ncould not open the socket\n");
       goto out;
     }
     result = run_connection(&o, context, fd, now, n > 0 ? session : NULL,
         (!o.server && o.resume && n == 0) ? &session : NULL);
+    if (o.keep_serving) {
+      linger_close(fd);
+    }
     close(fd);
-    if (result != 0) {
+    if (result != 0 && !o.keep_serving) {
       goto out;
     }
     if (!o.server && o.resume && n == 0 && session == NULL) {
