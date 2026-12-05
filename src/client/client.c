@@ -1163,6 +1163,11 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
     return gtls_conn_illegal(c);
   }
   if ((sh.flags & GTLS_SH_FLAG_VERSION) == 0) {
+    if (c->state == GTLS_STATE_WAIT_SH2) {
+      /* After a HelloRetryRequest the version was chosen, and RFC 8446
+       * section 4.1.4 makes a change to it an illegal_parameter. */
+      return gtls_conn_illegal(c);
+    }
     /* No supported_versions: a server that speaks something older. */
     return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_PROTOCOL_VERSION);
   }

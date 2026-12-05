@@ -653,6 +653,11 @@ static std::vector<Case> retry_cases() {
         return hand_hello(sid, 0x1301, {group_only_ext(0x17), versions13(),
             put_ext(GTLS_EXT_PRE_SHARED_KEY, Bytes{0, 0})}, hrr_random());
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  // RFC 8446 section 4.1.4: the version a retry chose may not change, and a
+  // second ServerHello without supported_versions changes it.
+  c.push_back({"SecondServerHelloWithoutSupportedVersions", [](World &, SimOptions & o) {
+        o.mut_sh = [](Bytes & m) { m = hand_hello({}, 0x1301, {key_share_ext(0x1d, Bytes(32, 3))}); };
+      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   // The client sent the retry's cookie back, so a cookie in the second
   // ServerHello is offered and not for that message: illegal_parameter.
   c.push_back({"ACookieInTheSecondServerHello", [](World &, SimOptions & o) {
