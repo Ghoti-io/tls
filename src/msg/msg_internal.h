@@ -76,6 +76,7 @@
 #define GTLS_EXT_SERVER_CERT_TYPE 20u
 #define GTLS_EXT_PADDING 21u
 #define GTLS_EXT_EXTENDED_MASTER_SECRET 23u
+#define GTLS_EXT_SESSION_TICKET 35u
 #define GTLS_EXT_RECORD_SIZE_LIMIT 28u
 #define GTLS_EXT_PRE_SHARED_KEY 41u
 #define GTLS_EXT_EARLY_DATA 42u
@@ -230,10 +231,14 @@ typedef struct GTLS_PskParams {
  * - TLS 1.3 and 1.2: the same, with the TLS 1.2 suites after the 1.3 ones,
  *   supported_versions {0x0304, 0x0303}, and ec_point_formats
  *   {uncompressed}, an empty extended_master_secret and an empty
- *   renegotiation_info after the key share;
- * - TLS 1.2 only: the TLS 1.2 suites and those three extensions, with no
+ *   renegotiation_info after the key share, then session_ticket (RFC 5077
+ *   section 3.2: holding @p ticket, or empty) when @p session_ticket is set;
+ * - TLS 1.2 only: the TLS 1.2 suites and those extensions, with no
  *   supported_versions, key share, PSK or early data (a PSK or early data is
  *   ::GTLS_ERR_INVALID).
+ *
+ * session_ticket needs 1.2 among the versions, and a ticket in it is never
+ * offered beside a PSK (::GTLS_ERR_INVALID).
  *
  * signature_algorithms_cert follows signature_algorithms when
  * @p sig_alg_cert_count is not 0. Padding and then pre_shared_key end every
@@ -243,7 +248,7 @@ typedef struct GTLS_HelloParams {
   unsigned versions;                /* GTLS_VERSION_* mask, not 0 */
   unsigned char random[32];
   unsigned char session_id[32];
-  size_t session_id_len;            /* 0 or 32 */
+  size_t session_id_len;            /* 0 to 32 */
   const GTLS_Suite * suites;        /* TLS 1.3; needed when 1.3 is offered */
   size_t suite_count;
   const GTLS_Tls12Suite * tls12_suites; /* needed when 1.2 is offered */
@@ -261,6 +266,9 @@ typedef struct GTLS_HelloParams {
   GTLS_KeyShare share;              /* TLS 1.3 only */
   const GTLS_PskParams * psk;       /* a session to resume, or NULL */
   int early_data;                   /* offer early_data (section 4.2.10); needs a psk */
+  int session_ticket;               /* TLS 1.2: write session_ticket */
+  const unsigned char * ticket;     /* ... holding the ticket of a session to resume (RFC 5077); NULL with 0 for an empty one */
+  size_t ticket_len;                /* at most 65535 */
 } GTLS_HelloParams;
 
 /** Build a whole ClientHello message, header included, into @p out. */
@@ -309,9 +317,11 @@ GTLS_Result gtls_msg_retry_client_hello(const void * hello1, size_t hello1_len,
 #define GTLS_SH_FLAG_POINT_FORMATS 0x80u
 #define GTLS_SH_FLAG_ALPN 0x100u
 #define GTLS_SH_FLAG_SERVER_NAME 0x200u
+#define GTLS_SH_FLAG_SESSION_TICKET 0x400u
 /** The flags of extensions that only a TLS 1.2 ServerHello may carry; under 1.3 they are unsupported_extension. */
 #define GTLS_SH_FLAGS_TLS12 (GTLS_SH_FLAG_EMS | GTLS_SH_FLAG_RENEGOTIATION | \
-    GTLS_SH_FLAG_POINT_FORMATS | GTLS_SH_FLAG_ALPN | GTLS_SH_FLAG_SERVER_NAME)
+    GTLS_SH_FLAG_POINT_FORMATS | GTLS_SH_FLAG_ALPN | GTLS_SH_FLAG_SERVER_NAME | \
+    GTLS_SH_FLAG_SESSION_TICKET)
 
 /** A ServerHello or a HelloRetryRequest; @p is_hrr says which. */
 typedef struct GTLS_ServerHello {
@@ -344,6 +354,8 @@ typedef struct GTLS_ServerHello {
   size_t alpn_len;
   const unsigned char * server_name;
   size_t server_name_len;
+  const unsigned char * session_ticket;
+  size_t session_ticket_len;
 } GTLS_ServerHello;
 
 /** 1 when @p random is the fixed value that marks a HelloRetryRequest. */
@@ -505,6 +517,26 @@ GTLS_Result gtls_msg_parse_new_session_ticket(const void * body, size_t len,
 GTLS_Result gtls_msg_build_new_session_ticket(const GTLS_NewSessionTicket * t,
     GTLS_Buf * out);
 
+/** A TLS 1.2 NewSessionTicket (RFC 5077 section 3.3), as views into the message. */
+typedef struct GTLS_NewSessionTicket12 {
+  uint32_t lifetime_hint;           /* seconds; 0: unspecified */
+  const unsigned char * ticket;     /* 0 to 65535 bytes; empty: the server will not renew */
+  size_t ticket_len;
+} GTLS_NewSessionTicket12;
+
+/**
+ * Parse a TLS 1.2 NewSessionTicket body: a u32 lifetime hint and a
+ * u16-length ticket, and nothing after. A length that does not add up or
+ * trailing bytes is ::GTLS_ERR_CORRUPT; a ticket longer than
+ * ::GTLS_Limits::max_ticket_bytes is ::GTLS_ERR_LIMIT.
+ */
+GTLS_Result gtls_msg_parse_new_session_ticket12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_NewSessionTicket12 * out);
+
+/** Build a whole TLS 1.2 NewSessionTicket; a ticket above 65535 bytes is ::GTLS_ERR_INVALID. */
+GTLS_Result gtls_msg_build_new_session_ticket12(uint32_t lifetime_hint,
+    const void * ticket, size_t ticket_len, GTLS_Buf * out);
+
 /* ------------------------------------------- ClientHello, as a server reads it */
 
 /** Most entries read out of one list in a ClientHello extension; more is ::GTLS_ERR_LIMIT. */
@@ -641,6 +673,9 @@ typedef struct GTLS_ClientHello12 {
   size_t renegotiation_len;         /* ... and its renegotiated_connection's length */
   int point_formats;                /* ec_point_formats is present */
   int point_uncompressed;           /* ... and lists uncompressed (0) */
+  int session_ticket;               /* session_ticket (RFC 5077) is present */
+  const unsigned char * ticket;     /* ... and holds this ticket, a view into the message (empty: none) */
+  size_t ticket_len;
 } GTLS_ClientHello12;
 
 /**
@@ -677,8 +712,10 @@ GTLS_Result gtls_msg_build_server_hello(const GTLS_ServerHelloParams * params,
  * It always carries an empty renegotiation_info (RFC 5746 section 3.6) and an
  * empty extended_master_secret (RFC 7627 section 5.2), then ec_point_formats
  * {uncompressed} when @p point_formats is set (RFC 8422 section 5.2), ALPN
- * when a protocol is given, and an empty server_name when @p ack_server_name
- * is set (RFC 6066 section 3). Compression is null.
+ * when a protocol is given, an empty server_name when @p ack_server_name
+ * is set (RFC 6066 section 3), and an empty session_ticket when
+ * @p ack_session_ticket is set (RFC 5077 section 3.2: a NewSessionTicket
+ * follows). Compression is null.
  */
 typedef struct GTLS_ServerHello12Params {
   unsigned char random[32];
@@ -689,6 +726,7 @@ typedef struct GTLS_ServerHello12Params {
   const unsigned char * alpn;       /* the protocol selected; NULL for none */
   size_t alpn_len;
   int ack_server_name;
+  int ack_session_ticket;
 } GTLS_ServerHello12Params;
 
 /** Build a whole TLS 1.2 ServerHello, header included. */

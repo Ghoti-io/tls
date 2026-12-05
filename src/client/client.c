@@ -888,9 +888,10 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   }
   if ((sh->flags & ~GTLS_SH_FLAGS_TLS12) != 0 ||
       ((sh->flags & GTLS_SH_FLAG_ALPN) != 0 && !offered_ext(c, GTLS_EXT_ALPN)) ||
-      ((sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0 && !offered_ext(c, GTLS_EXT_SERVER_NAME))) {
+      ((sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0 && !offered_ext(c, GTLS_EXT_SERVER_NAME)) ||
+      ((sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0 && !offered_ext(c, GTLS_EXT_SESSION_TICKET))) {
     /* key_share, pre_shared_key, cookie: 1.3's; anything else unknown or
-     * not offered (session_ticket is not, before resumption exists). */
+     * not offered. */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
   /* RFC 7627 section 5.2: a client that requires the extension aborts a

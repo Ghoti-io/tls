@@ -161,7 +161,10 @@ TEST(ClientHello, NoServerNameForAnIpLiteralAndAlpnWhenAsked) {
   EXPECT_EQ(Bytes(a->data, a->data + 2), (Bytes{0, 12}));
 }
 
-TEST(ClientHello, SessionIdForMiddleboxCompatibilityIsThirtyTwoBytesAndEchoed) {
+/* A 1.3 hello carries a 32-byte ID for middlebox compatibility (RFC 8446
+ * D.4); a 1.2 hello resuming by ID carries the server's ID, which RFC 5246
+ * 7.4.1.2 allows to be 1 to 32 bytes. Over 32 cannot be encoded. */
+TEST(ClientHello, SessionIdIsUpToThirtyTwoBytesAndEchoed) {
   GTLS_HelloParams p = params();
   p.session_id_len = 32;
   for (int i = 0; i < 32; i++) {
@@ -173,6 +176,11 @@ TEST(ClientHello, SessionIdForMiddleboxCompatibilityIsThirtyTwoBytesAndEchoed) {
   EXPECT_EQ(h.session_id_len, 32u);
   EXPECT_EQ(h.session_id[0], 0xa0);
   p.session_id_len = 31;
+  const Bytes m31 = build(p);
+  ASSERT_EQ(parse_hello(m31, &h), GTLS_OK);
+  EXPECT_EQ(h.session_id_len, 31u);
+  EXPECT_EQ(h.session_id[30], 0xa0 + 30);
+  p.session_id_len = 33;
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 4096);
   EXPECT_EQ(gtls_msg_build_client_hello(&p, &b), GTLS_ERR_INVALID);
@@ -1429,6 +1437,134 @@ TEST(ClientHello12, BothVersionsOfferBothAndPutTheThreeExtensionsAfterTheKeyShar
       GTLS_EXT_RENEGOTIATION_INFO}));
 }
 
+TEST(ClientHello12, SessionTicketFollowsTheThreeWhenAskedAndHoldsTheTicket) {
+  for (unsigned v : {GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    GTLS_HelloParams p = params12(v);
+    p.session_ticket = 1;
+    GTLS_ClientHello h;
+    Bytes m = build(p);
+    ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+    EXPECT_EQ(ext_data(h, GTLS_EXT_SESSION_TICKET), Bytes()) << "empty: asking for a ticket";
+    std::vector<unsigned> order = ext_order(h);
+    auto ri = std::find(order.begin(), order.end(), GTLS_EXT_RENEGOTIATION_INFO);
+    ASSERT_NE(ri, order.end());
+    ASSERT_NE(ri + 1, order.end());
+    EXPECT_EQ(*(ri + 1), GTLS_EXT_SESSION_TICKET);
+    const Bytes ticket(200, 0x5e);
+    p.ticket = ticket.data();
+    p.ticket_len = ticket.size();
+    Bytes id(32, 0x21);
+    std::memcpy(p.session_id, id.data(), id.size());
+    p.session_id_len = 32;
+    m = build(p);
+    ASSERT_EQ(parse_hello(m, &h), GTLS_OK);
+    EXPECT_EQ(ext_data(h, GTLS_EXT_SESSION_TICKET), ticket);
+    EXPECT_EQ(Bytes(h.session_id, h.session_id + h.session_id_len), id);
+    /* A session id of any length up to 32 is written as given. */
+    for (size_t n : {static_cast<size_t>(1), static_cast<size_t>(16), static_cast<size_t>(32)}) {
+      p.session_id_len = n;
+      ASSERT_EQ(parse_hello(build(p), &h), GTLS_OK);
+      EXPECT_EQ(h.session_id_len, n);
+    }
+  }
+  /* Without the flag nothing is written: a hello is unchanged. */
+  GTLS_ClientHello h;
+  ASSERT_EQ(parse_hello(build(params12(GTLS_VERSION_TLS12)), &h), GTLS_OK);
+  EXPECT_EQ(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_SESSION_TICKET), nullptr);
+}
+
+TEST(ClientHello12, ATicketIsRefusedWhereItCannotBeOffered) {
+  const Bytes ticket(16, 1);
+  GTLS_HelloParams p = params12(GTLS_VERSION_TLS13);
+  p.session_ticket = 1;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "session_ticket in a 1.3-only hello";
+  p = params12(GTLS_VERSION_TLS12);
+  p.ticket = ticket.data();
+  p.ticket_len = ticket.size();
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a ticket without the extension";
+  p.session_ticket = 1;
+  EXPECT_EQ(build_into(p), GTLS_OK);
+  p.ticket = nullptr;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a length with no ticket";
+  Bytes huge(65536, 2);
+  p.ticket = huge.data();
+  p.ticket_len = huge.size();
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "more than the extension holds";
+  p = params12(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12);
+  p.session_ticket = 1;
+  p.ticket = ticket.data();
+  p.ticket_len = ticket.size();
+  Bytes id(8, 1);
+  GTLS_PskParams psk;
+  std::memset(&psk, 0, sizeof psk);
+  psk.identity = id.data();
+  psk.identity_len = id.size();
+  psk.binder_len = 32;
+  p.psk = &psk;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a ticket beside a PSK";
+  p.ticket = nullptr;
+  p.ticket_len = 0;
+  EXPECT_EQ(build_into(p), GTLS_OK) << "an empty session_ticket beside a PSK";
+  p = params12(GTLS_VERSION_TLS12);
+  p.session_id_len = 33;
+  EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a session id over 32";
+}
+
+TEST(NewSessionTicket12, TheHintAndTheTicketRoundTripAndAnEmptyTicketIsOne) {
+  GTLS_Limits l = limits();
+  for (size_t n : {static_cast<size_t>(0), static_cast<size_t>(1), static_cast<size_t>(190)}) {
+    Bytes ticket(n, 0x7d);
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 4096);
+    ASSERT_EQ(gtls_msg_build_new_session_ticket12(0x01020304u, n ? ticket.data() : nullptr, n, &b), GTLS_OK);
+    Bytes m(b.data, b.data + b.len);
+    gtls_buf_free(&b);
+    Bytes want{GTLS_HS_NEW_SESSION_TICKET, 0, 0, static_cast<unsigned char>(6 + n), 1, 2, 3, 4, 0,
+        static_cast<unsigned char>(n)};
+    put(want, ticket);
+    EXPECT_EQ(to_hex(m), to_hex(want));
+    GTLS_NewSessionTicket12 t;
+    ASSERT_EQ(gtls_msg_parse_new_session_ticket12(m.data() + 4, m.size() - 4, &l, &t), GTLS_OK);
+    EXPECT_EQ(t.lifetime_hint, 0x01020304u);
+    EXPECT_EQ(Bytes(t.ticket, t.ticket + t.ticket_len), ticket);
+    /* Cut anywhere, or one byte longer, it is a decode error. */
+    for (size_t cut = 0; cut + 4 < m.size(); cut++) {
+      EXPECT_EQ(gtls_msg_parse_new_session_ticket12(m.data() + 4, cut, &l, &t), GTLS_ERR_CORRUPT) << cut;
+    }
+    Bytes longer(m.begin() + 4, m.end());
+    longer.push_back(0);
+    EXPECT_EQ(gtls_msg_parse_new_session_ticket12(longer.data(), longer.size(), &l, &t), GTLS_ERR_CORRUPT);
+  }
+  /* A 1.3 NewSessionTicket is not a 1.2 one. */
+  Bytes v13{0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 1, 9, 0, 0};
+  GTLS_NewSessionTicket12 t;
+  EXPECT_EQ(gtls_msg_parse_new_session_ticket12(v13.data(), v13.size(), &l, &t), GTLS_ERR_CORRUPT);
+}
+
+TEST(NewSessionTicket12, ATicketOverTheLimitIsALimitAtItsEdgeAndTheBuilderChecksItsInput) {
+  GTLS_Limits l = limits();
+  l.max_ticket_bytes = 100;
+  for (size_t n : {static_cast<size_t>(100), static_cast<size_t>(101)}) {
+    Bytes body{0, 0, 0, 0, 0, static_cast<unsigned char>(n)};
+    put(body, Bytes(n, 1));
+    GTLS_NewSessionTicket12 t;
+    std::memset(&t, 0x5a, sizeof t);
+    EXPECT_EQ(gtls_msg_parse_new_session_ticket12(body.data(), body.size(), &l, &t),
+        n == 100 ? GTLS_OK : GTLS_ERR_LIMIT) << n;
+    if (n == 101) {
+      EXPECT_EQ(t.lifetime_hint, 0x5a5a5a5au) << "nothing written on a refusal";
+    }
+  }
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1 << 20);
+  EXPECT_EQ(gtls_msg_build_new_session_ticket12(0, nullptr, 1, &b), GTLS_ERR_INVALID);
+  Bytes huge(65536, 1);
+  EXPECT_EQ(gtls_msg_build_new_session_ticket12(0, huge.data(), huge.size(), &b), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_msg_build_new_session_ticket12(0, huge.data(), 65535, &b), GTLS_OK);
+  EXPECT_EQ(gtls_msg_build_new_session_ticket12(0, nullptr, 0, nullptr), GTLS_ERR_INVALID);
+  gtls_buf_free(&b);
+}
+
 TEST(ClientHello12, WithAPskThePskStaysLastAndPaddingBeforeIt) {
   GTLS_HelloParams p = params12(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12);
   Bytes id(150, 0x44);
@@ -1533,11 +1669,12 @@ TEST(ClientHello12, SignatureAlgorithmsCertFollowsSignatureAlgorithmsWhenConfigu
   EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a count with no list";
 }
 
-TEST(ServerHello12, RecordsTheFiveExtensionsAndTheirBodiesWithoutJudging) {
+TEST(ServerHello12, RecordsTheSixExtensionsAndTheirBodiesWithoutJudging) {
   GTLS_Limits l = limits();
   Bytes body = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes{9}),
       ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{1, 7}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{1, 2}),
-      ext(GTLS_EXT_ALPN, Bytes{0, 3, 2, 'h', '2'}), ext(GTLS_EXT_SERVER_NAME, Bytes{5})},
+      ext(GTLS_EXT_ALPN, Bytes{0, 3, 2, 'h', '2'}), ext(GTLS_EXT_SERVER_NAME, Bytes{5}),
+      ext(GTLS_EXT_SESSION_TICKET, Bytes{6, 6})},
       true, 0xc02b);
   GTLS_ServerHello s;
   ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &s), GTLS_OK);
@@ -1547,6 +1684,8 @@ TEST(ServerHello12, RecordsTheFiveExtensionsAndTheirBodiesWithoutJudging) {
   EXPECT_EQ(Bytes(s.point_formats, s.point_formats + s.point_formats_len), (Bytes{1, 2}));
   EXPECT_EQ(Bytes(s.alpn, s.alpn + s.alpn_len), (Bytes{0, 3, 2, 'h', '2'}));
   EXPECT_EQ(Bytes(s.server_name, s.server_name + s.server_name_len), (Bytes{5}));
+  EXPECT_EQ(Bytes(s.session_ticket, s.session_ticket + s.session_ticket_len), (Bytes{6, 6}))
+      << "a session_ticket acknowledgement with a body is the version's to refuse";
   EXPECT_EQ(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
   Bytes dup = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes()),
       ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes())}, true, 0xc02b);
@@ -1828,6 +1967,23 @@ GTLS_Result read12(const Bytes & body, GTLS_ClientHello12 * out) {
 
 }  // namespace
 
+TEST(ClientHelloFor12, ASessionTicketIsReadAsTheOpaqueTicketItHolds) {
+  GTLS_ClientHello12 t;
+  Bytes body = client_hello_body({0xc02b}, Bytes{0}, {ext(GTLS_EXT_SESSION_TICKET, Bytes())});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.session_ticket, 1);
+  EXPECT_EQ(t.ticket_len, 0u) << "empty: the client asks for a ticket";
+  const Bytes ticket(300, 0x3c);
+  body = client_hello_body({0xc02b}, Bytes{0}, {ext(GTLS_EXT_SESSION_TICKET, ticket)});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.session_ticket, 1);
+  EXPECT_EQ(Bytes(t.ticket, t.ticket + t.ticket_len), ticket);
+  body = client_hello_body({0xc02b}, Bytes{0}, {});
+  ASSERT_EQ(read12(body, &t), GTLS_OK);
+  EXPECT_EQ(t.session_ticket, 0);
+  EXPECT_EQ(t.ticket_len, 0u);
+}
+
 TEST(ClientHelloFor12, ReadsCompressionTheScsvAndTheThreeExtensions) {
   GTLS_ClientHello12 t;
   Bytes body = client_hello_body({0xc02b, 0x00ff}, Bytes{1, 0},
@@ -1920,7 +2076,7 @@ TEST(ServerHello12Builder, TheMinimalHelloCarriesRenegotiationInfoAndEmsAndParse
   EXPECT_EQ(gtls_msg_downgrade_sentinel(sh.random), 0);
 }
 
-TEST(ServerHello12Builder, PointFormatsAlpnAndServerNameWhenAsked) {
+TEST(ServerHello12Builder, PointFormatsAlpnServerNameAndSessionTicketWhenAsked) {
   GTLS_ServerHello12Params p;
   std::memset(&p, 0, sizeof p);
   Bytes sid(32, 0x44);
@@ -1932,6 +2088,7 @@ TEST(ServerHello12Builder, PointFormatsAlpnAndServerNameWhenAsked) {
   p.alpn = h2;
   p.alpn_len = 2;
   p.ack_server_name = 1;
+  p.ack_session_ticket = 1;
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 4096);
   ASSERT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_OK);
@@ -1946,6 +2103,7 @@ TEST(ServerHello12Builder, PointFormatsAlpnAndServerNameWhenAsked) {
   ASSERT_EQ(gtls_msg_parse_alpn_answer(sh.alpn, sh.alpn_len, &name, &name_len), GTLS_OK);
   EXPECT_EQ(Bytes(name, name + name_len), (Bytes{'h', '2'}));
   EXPECT_EQ(sh.server_name_len, 0u);
+  EXPECT_EQ(sh.session_ticket_len, 0u) << "an empty acknowledgement";
   EXPECT_EQ(sh.ems_len, 0u);
   EXPECT_EQ(Bytes(sh.renegotiation, sh.renegotiation + sh.renegotiation_len), (Bytes{0}));
   /* Cut anywhere, it never parses, except where the extension block begins
@@ -1956,6 +2114,27 @@ TEST(ServerHello12Builder, PointFormatsAlpnAndServerNameWhenAsked) {
     EXPECT_NE(gtls_msg_parse_server_hello(b.data + 4, cut, &lim, &sh), GTLS_OK) << cut;
   }
   gtls_buf_free(&b);
+}
+
+TEST(ServerHello12Builder, OnlyTheAcknowledgementsAskedForAreWritten) {
+  for (int sni = 0; sni < 2; sni++) {
+    for (int ticket = 0; ticket < 2; ticket++) {
+      GTLS_ServerHello12Params p;
+      std::memset(&p, 0, sizeof p);
+      p.suite = 0xc02f;
+      p.ack_server_name = sni;
+      p.ack_session_ticket = ticket;
+      GTLS_Buf b;
+      gtls_buf_init(&b, nullptr, 4096);
+      ASSERT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_OK);
+      GTLS_Limits lim = limits();
+      GTLS_ServerHello sh;
+      ASSERT_EQ(gtls_msg_parse_server_hello(b.data + 4, b.len - 4, &lim, &sh), GTLS_OK);
+      EXPECT_EQ((sh.flags & GTLS_SH_FLAG_SERVER_NAME) != 0, sni != 0);
+      EXPECT_EQ((sh.flags & GTLS_SH_FLAG_SESSION_TICKET) != 0, ticket != 0);
+      gtls_buf_free(&b);
+    }
+  }
 }
 
 TEST(ServerHello12Builder, BadParametersAreInvalid) {

@@ -505,7 +505,7 @@ tls12-session-hash	src/client/client.c	    result = gtls_transcript_update(\&c->
 tls12-server-finished-check	src/client/client.c	    result = gtls_tls12_finished_check(hash, c->sec.master12, 0, c->scratch.th, verify,\n        GTLS_TLS12_VERIFY_LEN);	    (void)verify;	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/FinishedFlipped
 tls12-legacy-version-above	src/client/client.c	if (sh->legacy_version != 0x0303u) {	if (0) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/LegacyVersionAboveTls12
 tls12-alpn-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_ALPN) != 0 \&\& !offered_ext(c, GTLS_EXT_ALPN)) \|\|	0 \|\|	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/AlpnNotOffered
-tls12-sni-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SERVER_NAME) != 0 \&\& !offered_ext(c, GTLS_EXT_SERVER_NAME))) {	0) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/ServerNameNotOffered
+tls12-sni-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SERVER_NAME) != 0 \&\& !offered_ext(c, GTLS_EXT_SERVER_NAME)) \|\|	0 \|\|	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/ServerNameNotOffered
 tls12-only-supported-versions	src/client/client.c	if ((c->context->versions \& GTLS_VERSION_TLS13) == 0) {\n      /* A 1.2-only hello	if (0) {\n      /* A 1.2-only hello	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/SupportedVersionsToAClientThatSentNone
 tls12-ske-x25519-length	src/client/client.c	(ske.group == GTLS_GROUP_X25519 \&\& ske.point_len != 32u) \|\|	0 \|\|	testClient12	Handshake12.AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeItsSignatureIsRead
 tls12-ske-p256-length	src/client/client.c	(ske.group == GTLS_GROUP_SECP256R1 \&\& (ske.point_len != 65u \|\| ske.point[0] != 4u)) \|\|	0 \|\|	testClient12	Handshake12.AServerKeyExchangePointOfTheWrongLengthOrFormIsRefusedBeforeItsSignatureIsRead
@@ -632,6 +632,16 @@ ticket12-seal-suite	src/session/ticket.c	    if (!gtls_tls12_suite_params(p->sui
 ticket12-seal-ems	src/session/ticket.c	(p->ems != 0 \&\& p->ems != 1)	0	testTicket	Ticket12.SealingRefusesA12StateItCannotEncode
 ticket12-seal-version	src/session/ticket.c	  } else if (p->version != 0x0304u \|\| gtls_suite_hash	  } else if (gtls_suite_hash	testTicket	Ticket12.SealingRefusesA12StateItCannotEncode
 session-blob-bound-id	src/session/session.c	(l.max_ticket_bytes > 32u ? (size_t)l.max_ticket_bytes : 32u)	(size_t)l.max_ticket_bytes	testTicket
+nst12-ticket-limit	src/msg/msg.c	  if (v.len > limits->max_ticket_bytes) {\n    return GTLS_ERR_LIMIT;\n  }\n  out->lifetime_hint	  if (limits == NULL) {\n    return GTLS_ERR_LIMIT;\n  }\n  out->lifetime_hint	testMsg	NewSessionTicket12.*
+nst12-trailing	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&v);\n  }\n  if (result == GTLS_OK) {\n    result = gtls_reader_end(\&r);\n  }	    result = gtls_reader_vector(\&r, 2, 0, 0, \&v);\n  }	testMsg	NewSessionTicket12.*
+sh-session-ticket-flag	src/msg/msg.c	        s.flags \|= GTLS_SH_FLAG_SESSION_TICKET;	        s.flags \|= GTLS_SH_FLAG_UNKNOWN;	testMsg	ServerHello12*
+ch12-session-ticket-read	src/msg/msg.c	    t.session_ticket = 1;\n    t.ticket = e->data;	    t.ticket = e->data;	testMsg	ClientHelloFor12.*
+sh12-ack-session-ticket	src/msg/msg.c	  if (p->ack_session_ticket) {	  if (0) {	testMsg	ServerHello12Builder.*
+hello-ticket-beside-psk	src/msg/msg.c	(p->ticket_len != 0 \&\& (!p->session_ticket \|\| p->psk != NULL))	(p->ticket_len != 0 \&\& !p->session_ticket)	testMsg	ClientHello12.*
+hello-ticket-needs-12	src/msg/msg.c	      (p->session_ticket \&\& !v12) \|\| 	      	testMsg	ClientHello12.*
+hello-ticket-written	src/msg/msg.c	    (void)gtls_buf_append(b, ticket, ticket_len);	    (void)ticket; (void)ticket_len;	testMsg	ClientHello12.*
+tls12-ticket-ack-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SESSION_TICKET) != 0 \&\& !offered_ext(c, GTLS_EXT_SESSION_TICKET))) {	0) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/SessionTicketNotOffered
+hello-session-id-bound	src/msg/msg.c	p->sig_alg_count == 0 \|\| p->session_id_len > 32u \|\|	p->sig_alg_count == 0 \|\| p->session_id_len > 33u \|\|	testMsg	ClientHello.SessionIdIsUpToThirtyTwoBytesAndEchoed
 PLANTS
 }
 

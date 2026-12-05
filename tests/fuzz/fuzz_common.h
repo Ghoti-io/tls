@@ -1505,11 +1505,12 @@ inline int resume_one(const uint8_t * data, size_t size) {
  * The session blob and the ticket. Input: an options byte (bits 0-1 which:
  * 0 a blob to parse, 1 bytes to open as a ticket, 2 a state to seal and open,
  * 3 a session to serialise and parse; bits 2-3 the suite; bits 4-6 the cap on
- * a ticket, which only 0 reads; bit 6, with 2 and 3, a TLS 1.2 state or
- * session instead of a 1.3 one; bit 7, with 2, the clocks of a freshness
- * check taken from the input), then bytes. The tickets of 1 are opened under a key whose name is
- * 0x42 and whose bytes are 0x24; the seeds hold tickets sealed under it with
- * states the sealer would not write.
+ * a ticket, which only 0 reads; bit 6, with 1, 2 and 3, a TLS 1.2 ticket,
+ * state or session instead of a 1.3 one; bit 7, with 2, the clocks of a
+ * freshness check taken from the input), then bytes. The tickets of 1 are
+ * opened, as the version bit 6 names, under a key whose name is 0x42 and whose
+ * bytes are 0x24; the seeds hold tickets sealed under it with states the
+ * sealer would not write, and a well-formed state of the other version.
  */
 inline int session_one(const uint8_t * data, size_t size) {
   if (size < 1) {
@@ -1559,9 +1560,19 @@ inline int session_one(const uint8_t * data, size_t size) {
     }
     case 1: {
       GTLS_TicketPlain p;
-      if (f_ticket_open(&key, 1, 100, body, len, &p) == GTLS_OK ||
-          f_ticket_open(&key, 1, 100, body, len, &p, 0x0303) == GTLS_OK) {
-        die("arbitrary bytes opened as a ticket");
+      const uint16_t version = (opt & 0x40u) != 0 ? 0x0303 : 0x0304;
+      if (f_ticket_open(&key, 1, 100, body, len, &p, version) == GTLS_OK) {
+        /* Only a ticket the key sealed opens: what opened is a state of the
+         * version asked for, and sealing it again under the same nonce gives
+         * back the very bytes. Anything else opening is a forgery. */
+        unsigned char again[GTLS_TICKET_MAX];
+        size_t again_len = 0;
+        if (p.version != version || len < GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN ||
+            f_ticket_seal(&key, 1, 100, body + GTLS_TICKET_KEY_NAME_LEN, &p, again, sizeof again,
+                &again_len) != GTLS_OK ||
+            again_len != len || std::memcmp(again, body, len) != 0) {
+          die("arbitrary bytes opened as a ticket");
+        }
       }
       /* The same bytes behind the key's own name, which is the one thing a forger has. */
       Bytes named(key.name, key.name + sizeof key.name);
@@ -1572,8 +1583,7 @@ inline int session_one(const uint8_t * data, size_t size) {
             static_cast<std::ptrdiff_t>(named.size()));
         named.swap(joined);
       }
-      if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p) == GTLS_OK ||
-          f_ticket_open(&key, 1, 100, named.data(), named.size(), &p, 0x0303) == GTLS_OK) {
+      if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p, version) == GTLS_OK) {
         die("bytes behind a key's name opened as a ticket");
       }
       break;

@@ -433,13 +433,16 @@ static void write_schemes(GTLS_Buf * b, unsigned type,
 }
 
 /**
- * The three extensions a client offering TLS 1.2 sends: ec_point_formats
+ * The extensions a client offering TLS 1.2 sends: ec_point_formats
  * with uncompressed alone (RFC 8422 section 5.1.2; RFC 9325 section 4.2.1),
- * an empty extended_master_secret (RFC 7627 section 5.1), and
+ * an empty extended_master_secret (RFC 7627 section 5.1),
  * renegotiation_info with an empty renegotiated_connection (RFC 5746 section
- * 3.4), which is never anything else because nothing here renegotiates.
+ * 3.4), which is never anything else because nothing here renegotiates; and
+ * when asked, session_ticket (RFC 5077 section 3.2), holding the ticket of a
+ * session to resume or empty to ask for one.
  */
-static void write_tls12_exts(GTLS_Buf * b) {
+static void write_tls12_exts(GTLS_Buf * b, int session_ticket, const unsigned char * ticket,
+    size_t ticket_len) {
   size_t at;
 
   ext_begin(b, GTLS_EXT_EC_POINT_FORMATS, &at);
@@ -451,6 +454,11 @@ static void write_tls12_exts(GTLS_Buf * b) {
   ext_begin(b, GTLS_EXT_RENEGOTIATION_INFO, &at);
   gtls_buf_u8(b, 0);
   gtls_buf_end(b, at, 2);
+  if (session_ticket) {
+    ext_begin(b, GTLS_EXT_SESSION_TICKET, &at);
+    (void)gtls_buf_append(b, ticket, ticket_len);
+    gtls_buf_end(b, at, 2);
+  }
 }
 
 GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
@@ -473,7 +481,9 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
       (v12 && (p->tls12_suites == NULL || p->tls12_suite_count == 0)) ||
       (!v13 && (p->psk != NULL || p->early_data)) ||
       p->groups == NULL || p->group_count == 0 || p->sig_algs == NULL ||
-      p->sig_alg_count == 0 || (p->session_id_len != 0 && p->session_id_len != 32u) ||
+      p->sig_alg_count == 0 || p->session_id_len > 32u ||
+      (p->ticket == NULL && p->ticket_len != 0) || p->ticket_len > 0xffffu ||
+      (p->session_ticket && !v12) || (p->ticket_len != 0 && (!p->session_ticket || p->psk != NULL)) ||
       (p->sig_algs_cert == NULL && p->sig_alg_cert_count != 0) ||
       (p->host == NULL && p->host_len != 0) ||
       (p->early_data && p->psk == NULL) ||
@@ -543,7 +553,7 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
     write_key_share(out, &p->share);
   }
   if (v12) {
-    write_tls12_exts(out);
+    write_tls12_exts(out, p->session_ticket, p->ticket, p->ticket_len);
   }
   if (p->psk != NULL) {
     write_psk_modes(out);
@@ -810,6 +820,11 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
         s.server_name = exts[i].data;
         s.server_name_len = exts[i].len;
         s.flags |= GTLS_SH_FLAG_SERVER_NAME;
+        break;
+      case GTLS_EXT_SESSION_TICKET:
+        s.session_ticket = exts[i].data;
+        s.session_ticket_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_SESSION_TICKET;
         break;
       default:
         if ((s.flags & GTLS_SH_FLAG_UNKNOWN) == 0) {
@@ -1207,6 +1222,34 @@ GTLS_Result gtls_msg_parse_new_session_ticket(const void * body, size_t len,
   return GTLS_OK;
 }
 
+GTLS_Result gtls_msg_parse_new_session_ticket12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_NewSessionTicket12 * out) {
+  GTLS_Reader r;
+  GTLS_Reader v;
+  const unsigned char * p;
+  GTLS_Result result;
+
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_bytes(&r, 4, &p);
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&r, 2, 0, 0, &v);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if (v.len > limits->max_ticket_bytes) {
+    return GTLS_ERR_LIMIT;
+  }
+  out->lifetime_hint = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+      ((uint32_t)p[2] << 8) | p[3];
+  out->ticket = v.p;
+  out->ticket_len = v.len;
+  return GTLS_OK;
+}
+
 /* ------------------------------------------- ClientHello, as a server reads it */
 
 GTLS_Result gtls_msg_parse_ch_versions(const GTLS_Ext * e, int * has_tls13,
@@ -1579,6 +1622,14 @@ GTLS_Result gtls_msg_parse_ch_tls12(const GTLS_ClientHello * ch, GTLS_ClientHell
     }
     t.point_formats = 1;
   }
+  /* RFC 5077 section 3.2: the extension's data is the ticket, opaque, of any
+   * length the extension can hold; empty asks for one. */
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SESSION_TICKET);
+  if (e != NULL) {
+    t.session_ticket = 1;
+    t.ticket = e->data;
+    t.ticket_len = e->len;
+  }
   *out = t;
   return GTLS_OK;
 }
@@ -1702,6 +1753,10 @@ GTLS_Result gtls_msg_build_server_hello12(const GTLS_ServerHello12Params * p,
   }
   if (p->ack_server_name) {
     ext_begin(out, GTLS_EXT_SERVER_NAME, &at);
+    gtls_buf_end(out, at, 2);
+  }
+  if (p->ack_session_ticket) {
+    ext_begin(out, GTLS_EXT_SESSION_TICKET, &at);
     gtls_buf_end(out, at, 2);
   }
   gtls_buf_end(out, ext_at, 2);
@@ -1907,6 +1962,22 @@ GTLS_Result gtls_msg_build_new_session_ticket(const GTLS_NewSessionTicket * t,
     gtls_buf_end(out, at, 2);
   }
   gtls_buf_end(out, ext_at, 2);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_new_session_ticket12(uint32_t lifetime_hint,
+    const void * ticket, size_t ticket_len, GTLS_Buf * out) {
+  size_t start;
+
+  if (out == NULL || (ticket == NULL && ticket_len != 0) || ticket_len > 0xffffu) {
+    return GTLS_ERR_INVALID;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_NEW_SESSION_TICKET);
+  gtls_buf_u16(out, (unsigned)(lifetime_hint >> 16));
+  gtls_buf_u16(out, (unsigned)(lifetime_hint & 0xffffu));
+  gtls_buf_u16(out, (unsigned)ticket_len);
+  (void)gtls_buf_append(out, ticket, ticket_len);
   return finish_message(out, start);
 }
 

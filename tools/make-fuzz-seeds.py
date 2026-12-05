@@ -769,13 +769,16 @@ def main():
     se["blob12-suite-of-13"] = bytes([0x70]) + blob12(suite=0x1301)
     # Tickets sealed under session_one's key (name 0x42, bytes 0x24) with a state
     # the sealer would not write: each fails a different check of the decode.
-    def bad_ticket(state):
-        return bytes([0x71]) + seal_ticket(0x42, 0x24, state)
+    # The options byte opens it as 1.3 (0x31) or, with bit 6, as 1.2 (0x71); each
+    # well-formed state is opened as the other version, which the decode refuses.
+    def bad_ticket(state, opt=0x31):
+        return bytes([opt]) + seal_ticket(0x42, 0x24, state)
     se["ticket-state-version"] = bad_ticket(ticket_state(version=4))
     se["ticket-state-tls12"] = bad_ticket(ticket12_state())
-    se["ticket-state-tls12-ems-2"] = bad_ticket(ticket12_state(ems=2))
-    se["ticket-state-tls12-version-13"] = bad_ticket(ticket12_state(protocol=0x0304))
-    se["ticket-state-tls12-suite-of-13"] = bad_ticket(ticket12_state(suite=0x1301))
+    se["ticket-state-tls13-as-tls12"] = bad_ticket(ticket_state(), 0x71)
+    se["ticket-state-tls12-ems-2"] = bad_ticket(ticket12_state(ems=2), 0x71)
+    se["ticket-state-tls12-version-13"] = bad_ticket(ticket12_state(protocol=0x0304), 0x71)
+    se["ticket-state-tls12-suite-of-13"] = bad_ticket(ticket12_state(suite=0x1301), 0x71)
     se["seal-tls12"] = bytes([0x72 | 0x40]) + bytes(range(1, 100))
     se["serialise-tls12"] = bytes([0x73 | 0x40]) + bytes(range(1, 70))
     se["ticket-state-v2-without-allowance"] = bad_ticket(ticket_state(version=2))
