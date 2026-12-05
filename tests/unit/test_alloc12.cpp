@@ -277,6 +277,13 @@ void sweep(F run_at, long floor, long ceiling) {
   ASSERT_TRUE(clean.clean) << "the run with no failure did not do everything it asks for";
   EXPECT_EQ(probe.live, 0) << "even the clean run frees everything";
   const long total = probe.count;
+  /* The sweep's indices mean the same allocation in every run only if a run
+   * makes the same allocations each time: a second clean run must count the
+   * same. (The randoms differ from run to run; the sizes they lead to do
+   * not change the number of allocations.) */
+  TestAlloc again;
+  ASSERT_TRUE(run_at(-1, again).clean);
+  ASSERT_EQ(again.count, total) << "the clean run's allocations are not the same from run to run";
   /* The denominator: a sweep over too few allocations measures nothing. */
   ASSERT_GT(total, floor);
   ASSERT_LT(total, ceiling);
