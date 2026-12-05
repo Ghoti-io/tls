@@ -979,7 +979,9 @@ until TLS 1.2 seeds exist.
 every record says 1.2, alert levels count from the ServerHello on, and the
 key-usage close ends the connection where 1.3 would update. A ClientHello
 asks to renegotiate, which this server never does: it is answered with a
-warning `no_renegotiation` (RFC 5746 section 4.2) and discarded unread, so
+warning `no_renegotiation` (RFC 5246 section 7.2.2 defines it for a server
+answering a ClientHello after the handshake; RFC 5746 sections 4.3 and 5
+recommend refusing to renegotiate at all) and discarded unread, so
 that a malformed one costs its sender no more than a well-formed one, up to
 `max_renegotiations`, past which it is `GTLS_ERR_LIMIT` with
 `unexpected_message`. The warning is owed, never sent, until the server's own

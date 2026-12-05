@@ -910,10 +910,12 @@ static GTLS_Result choose12(GTLS_Conn * c, const Offer * o) {
       c->sni_matched = 1;
     }
   }
+  /* The default, as itself: had its names matched, it was tried with that
+   * rank above and could not serve, so what serves here is never a match and
+   * sni_matched stays 0. (1.3's fallback differs: a resumption needs no
+   * scheme, so a matching default that cannot sign can still be used.) */
   if (!found && choose12_among(c, o, 0)) {
     found = 1;
-    c->sni_matched = o->host.len != 0 &&
-        name_rank(&x->identities[x->default_identity], o->host.p, o->host.len) != 0;
   }
   if (!found) {
     return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
@@ -1903,7 +1905,9 @@ static GTLS_Result on_client_finished12(GTLS_Conn * c, const unsigned char * msg
 /**
  * A handshake message on a connected 1.2 connection. A ClientHello asks to
  * renegotiate, which this server never does: it is answered with a warning
- * no_renegotiation (RFC 5746 section 4.2, RFC 5246 section 7.4.1.2) and
+ * no_renegotiation, the alert RFC 5246 section 7.2.2 defines for a server
+ * answering a ClientHello after the handshake (refusing to renegotiate at
+ * all is what RFC 5746 sections 4.3 and 5 recommend), and
  * discarded unread, so many times and no more, since each costs its sender
  * nothing. Anything else is unexpected.
  */
