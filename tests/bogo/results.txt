@@ -276,7 +276,7 @@ UNIMPLEMENTED	ALPS-WrongServerCodepoint-Client-New-TLS-TLS13
 UNIMPLEMENTED	ALPS-WrongServerCodepoint-Client-Old-DTLS-TLS13
 UNIMPLEMENTED	ALPS-WrongServerCodepoint-Client-Old-QUIC-TLS13
 UNIMPLEMENTED	ALPS-WrongServerCodepoint-Client-Old-TLS-TLS13
-UNIMPLEMENTED	Agree-Digest-Default
+PASS	Agree-Digest-Default
 UNIMPLEMENTED	Agree-Digest-SHA1
 UNIMPLEMENTED	Agree-Digest-SHA256
 PASS	Alert
@@ -547,14 +547,14 @@ PASS	CertificateCipherMismatch-Ed25519
 FAIL	CertificateCipherMismatch-PSS	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=handshake_failure; exit status 1
 PASS	CertificateCipherMismatch-RSA
 FAIL	CertificateInResumption-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
-UNIMPLEMENTED	CertificateRequestInResumption-TLS13
+FAIL	CertificateRequestInResumption-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
 UNIMPLEMENTED	CertificateSelection-Client-Async-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-Async-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-Async-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-Async-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-Async-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-Async-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-Async-TLS-TLS13
+FAIL	CertificateSelection-Client-Async-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-Async-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-Async-TLS-TLS12
+PASS	CertificateSelection-Client-Async-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-CertificateType-Default-MatchesX509OverRawPublicKey-MatchDefault-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-CertificateType-Default-MatchesX509OverRawPublicKey-MatchDefault-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-CertificateType-Default-MatchesX509OverRawPublicKey-MatchDefault-DTLS-TLS13
@@ -654,75 +654,75 @@ UNIMPLEMENTED	CertificateSelection-Client-CheckIssuerFallback-MatchSecond-TLS-TL
 UNIMPLEMENTED	CertificateSelection-Client-CheckIssuerFallback-MatchSecond-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-CheckIssuerFallback-MatchSecond-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchDefault-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchDefault-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchDefault-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchFirst-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchFirst-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchFirst-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchNone-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchNone-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchNone-TLS-TLS12	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchSecond-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchSecond-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchSecond-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS12	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchDefault-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchDefault-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchDefault-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchFirst-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchFirst-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchFirst-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchNone-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchNone-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchNone-TLS-TLS12	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchSecond-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchSecond-TLS-TLS12
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchSecond-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS12	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-DTLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS12
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-DontCheckIssuer-TLS-TLS13
+FAIL	CertificateSelection-Client-DontCheckIssuer-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-DontCheckIssuer-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-DontCheckIssuer-TLS-TLS12
+PASS	CertificateSelection-Client-DontCheckIssuer-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-DTLS-TLS1
 UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-TLS-TLS1
-UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-TLS-TLS11
-UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-PreferenceOrder-TLS-TLS13
+FAIL	CertificateSelection-Client-PreferenceOrder-TLS-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	CertificateSelection-Client-PreferenceOrder-TLS-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	CertificateSelection-Client-PreferenceOrder-TLS-TLS12
+PASS	CertificateSelection-Client-PreferenceOrder-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-RawPublicKey-ClientCertificateType-MatchFirst-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-RawPublicKey-ClientCertificateType-MatchFirst-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-RawPublicKey-ClientCertificateType-MatchNone-DTLS-TLS12
@@ -761,30 +761,30 @@ UNIMPLEMENTED	CertificateSelection-Client-RawPublicKey-SignatureAlgorithmKeyPref
 UNIMPLEMENTED	CertificateSelection-Client-RawPublicKey-SignatureAlgorithmKeyPrefs-MatchSecond-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-TLS-TLS12
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchDefault-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-TLS-TLS12
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchFirst-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchNone-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchNone-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS13
+FAIL	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS12	unexpected success
+FAIL	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS13	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-TLS-TLS12
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-TLS-TLS12
+PASS	CertificateSelection-Client-SignatureAlgorithm-MatchSecond-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchDefault-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchDefault-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchDefault-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchFirst-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchFirst-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchFirst-TLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchNone-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchNone-TLS-TLS13
+FAIL	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchNone-TLS-TLS13	unexpected success
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchSecond-DTLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchSecond-TLS-TLS13
-UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmECDSACurve-TLS-TLS12
+PASS	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchSecond-TLS-TLS13
+PASS	CertificateSelection-Client-SignatureAlgorithmECDSACurve-TLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmKeyPrefs-MatchDefault-DTLS-TLS12
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmKeyPrefs-MatchDefault-DTLS-TLS13
 UNIMPLEMENTED	CertificateSelection-Client-SignatureAlgorithmKeyPrefs-MatchDefault-TLS-TLS12
@@ -2202,7 +2202,7 @@ UNIMPLEMENTED	ChannelID-Server-TLS13-TLS-Sync
 UNIMPLEMENTED	ChannelID-Server-TLS13-TLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ChannelID-Server-TLS13-TLS-Sync-PackHandshake
 UNIMPLEMENTED	ChannelID-Server-TLS13-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	CheckClientCertificateTypes
+FAIL	CheckClientCertificateTypes	unexpected success
 PASS	CheckECDSACurve-NotApplicable-TLS13
 UNIMPLEMENTED	CheckECDSACurve-PSK-TLS12
 FAIL	CheckECDSACurve-TLS12	wrong error: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_failure received=none; exit status 1
@@ -2253,8 +2253,8 @@ PASS	Client-InvalidSignature-RSA_PSS_SHA512-TLS12
 PASS	Client-InvalidSignature-RSA_PSS_SHA512-TLS13
 FAIL	Client-RejectJDK11DowngradeRandom	unexpected success
 PASS	Client-ShortSessionID
-UNIMPLEMENTED	Client-Sign-ECDSA-TLS1
-UNIMPLEMENTED	Client-Sign-ECDSA-TLS11
+FAIL	Client-Sign-ECDSA-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	Client-Sign-ECDSA-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 UNIMPLEMENTED	Client-Sign-ECDSA_P256_SHA256-TLS12
 UNIMPLEMENTED	Client-Sign-ECDSA_P256_SHA256-TLS13
 UNIMPLEMENTED	Client-Sign-ECDSA_P384_SHA384-TLS12
@@ -2294,8 +2294,8 @@ UNIMPLEMENTED	Client-Sign-Negotiate-RSA_PSS_SHA384-TLS12
 UNIMPLEMENTED	Client-Sign-Negotiate-RSA_PSS_SHA384-TLS13
 UNIMPLEMENTED	Client-Sign-Negotiate-RSA_PSS_SHA512-TLS12
 UNIMPLEMENTED	Client-Sign-Negotiate-RSA_PSS_SHA512-TLS13
-UNIMPLEMENTED	Client-Sign-RSA-TLS1
-UNIMPLEMENTED	Client-Sign-RSA-TLS11
+FAIL	Client-Sign-RSA-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	Client-Sign-RSA-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 UNIMPLEMENTED	Client-Sign-RSA_PKCS1_SHA1-TLS12
 UNIMPLEMENTED	Client-Sign-RSA_PKCS1_SHA1-TLS13
 UNIMPLEMENTED	Client-Sign-RSA_PKCS1_SHA256-TLS12
@@ -2312,42 +2312,42 @@ UNIMPLEMENTED	Client-Sign-RSA_PSS_SHA384-TLS12
 UNIMPLEMENTED	Client-Sign-RSA_PSS_SHA384-TLS13
 UNIMPLEMENTED	Client-Sign-RSA_PSS_SHA512-TLS12
 UNIMPLEMENTED	Client-Sign-RSA_PSS_SHA512-TLS13
-UNIMPLEMENTED	Client-SignDefault-ECDSA-TLS1
-UNIMPLEMENTED	Client-SignDefault-ECDSA-TLS11
-UNIMPLEMENTED	Client-SignDefault-ECDSA_P256_SHA256-TLS12
-UNIMPLEMENTED	Client-SignDefault-ECDSA_P256_SHA256-TLS13
-UNIMPLEMENTED	Client-SignDefault-ECDSA_P384_SHA384-TLS12
-UNIMPLEMENTED	Client-SignDefault-ECDSA_P384_SHA384-TLS13
+FAIL	Client-SignDefault-ECDSA-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	Client-SignDefault-ECDSA-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	Client-SignDefault-ECDSA_P256_SHA256-TLS12
+PASS	Client-SignDefault-ECDSA_P256_SHA256-TLS13
+FAIL	Client-SignDefault-ECDSA_P384_SHA384-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-ECDSA_P384_SHA384-TLS13	failure: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
 UNIMPLEMENTED	Client-SignDefault-ECDSA_P521_SHA512-TLS12
-UNIMPLEMENTED	Client-SignDefault-ECDSA_P521_SHA512-TLS13
-UNIMPLEMENTED	Client-SignDefault-ECDSA_SHA1-TLS12
-UNIMPLEMENTED	Client-SignDefault-ECDSA_SHA1-TLS13
-UNIMPLEMENTED	Client-SignDefault-Ed25519-TLS12
-UNIMPLEMENTED	Client-SignDefault-Ed25519-TLS13
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-44-TLS12
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-44-TLS13
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-65-TLS12
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-65-TLS13
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-87-TLS12
-UNIMPLEMENTED	Client-SignDefault-ML-DSA-87-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA-TLS1
-UNIMPLEMENTED	Client-SignDefault-RSA-TLS11
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA1-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA1-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA256-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA256-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA384-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA384-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA512-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PKCS1_SHA512-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA256-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA256-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA384-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA384-TLS13
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA512-TLS12
-UNIMPLEMENTED	Client-SignDefault-RSA_PSS_SHA512-TLS13
+FAIL	Client-SignDefault-ECDSA_P521_SHA512-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ECDSA_SHA1-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-ECDSA_SHA1-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+PASS	Client-SignDefault-Ed25519-TLS12
+PASS	Client-SignDefault-Ed25519-TLS13
+FAIL	Client-SignDefault-ML-DSA-44-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-44-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-65-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-65-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-87-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-87-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-RSA-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	Client-SignDefault-RSA-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA1-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA1-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+PASS	Client-SignDefault-RSA_PKCS1_SHA256-TLS12
+FAIL	Client-SignDefault-RSA_PKCS1_SHA256-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS12	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA384-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA384-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA512-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PKCS1_SHA512-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA256-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA256-TLS13	failure: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA384-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA384-TLS13	failure: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA512-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	Client-SignDefault-RSA_PSS_SHA512-TLS13	failure: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
 UNIMPLEMENTED	Client-TLS12-NoSign-RSA_PKCS1_MD5_SHA1
 UNIMPLEMENTED	Client-TLS12-NoVerify-RSA_PKCS1_MD5_SHA1
 UNIMPLEMENTED	Client-TLS13-NoSign-RSA_PKCS1_MD5_SHA1
@@ -2434,14 +2434,14 @@ UNIMPLEMENTED	ClientAuth-ECDSA-Client-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Async
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Sync
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-ECDSA-Client-TLS-Async
+PASS	ClientAuth-ECDSA-Client-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-ECDSA-Client-TLS-Async-PackHandshake
+PASS	ClientAuth-ECDSA-Client-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-ECDSA-Client-TLS-Sync
+PASS	ClientAuth-ECDSA-Client-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-ECDSA-Client-TLS-Sync-PackHandshake
+PASS	ClientAuth-ECDSA-Client-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-DTLS-Async
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-DTLS-Async-PackHandshake
@@ -2452,16 +2452,16 @@ UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-QUIC-Sync
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Async
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Sync
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-Enforced
-UNIMPLEMENTED	ClientAuth-Enforced-TLS13
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Async
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Sync
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-ECDSA-Client-TLS13-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-Enforced
+PASS	ClientAuth-Enforced-TLS13
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Async
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Async-PackHandshake
@@ -2530,27 +2530,27 @@ UNIMPLEMENTED	ClientAuth-NoCertificate-Server-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-NoCertificate-Server-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-Server-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-Server-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Async
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Sync
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-NoCertificate-Server-TLS-Async
+PASS	ClientAuth-NoCertificate-Server-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS-Async-PackHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-NoCertificate-Server-TLS-Sync
+PASS	ClientAuth-NoCertificate-Server-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS-Sync-PackHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-QUIC-Sync
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Async
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-NoFallback-ECDSA
-UNIMPLEMENTED	ClientAuth-NoFallback-RSA
-UNIMPLEMENTED	ClientAuth-NoFallback-TLS13
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Async
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-NoCertificate-Server-TLS13-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-NoFallback-ECDSA
+PASS	ClientAuth-NoFallback-RSA
+FAIL	ClientAuth-NoFallback-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Async
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Async-PackHandshake
@@ -2559,14 +2559,14 @@ UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-OldCallback-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Async
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Sync
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-OldCallback-TLS-Async
+PASS	ClientAuth-OldCallback-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-OldCallback-TLS-Async-PackHandshake
+PASS	ClientAuth-OldCallback-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-OldCallback-TLS-Sync
+PASS	ClientAuth-OldCallback-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-OldCallback-TLS-Sync-PackHandshake
+PASS	ClientAuth-OldCallback-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-DTLS-Async
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-DTLS-Async-PackHandshake
@@ -2577,14 +2577,14 @@ UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-QUIC-Sync
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Async
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Sync
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-OldCallback-TLS13-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-OldCallback-TLS13-TLS-Async
+PASS	ClientAuth-OldCallback-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-OldCallback-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-OldCallback-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-OldCallback-TLS13-TLS-Sync
+PASS	ClientAuth-OldCallback-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-OldCallback-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-OldCallback-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-PSK
 UNIMPLEMENTED	ClientAuth-PeerVerifyPrefs-TLS12
 UNIMPLEMENTED	ClientAuth-PeerVerifyPrefs-TLS13
@@ -2596,14 +2596,14 @@ UNIMPLEMENTED	ClientAuth-RSA-Client-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-RSA-Client-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-RSA-Client-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-RSA-Client-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Async
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Sync
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-RSA-Client-TLS-Async
+PASS	ClientAuth-RSA-Client-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-RSA-Client-TLS-Async-PackHandshake
+PASS	ClientAuth-RSA-Client-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-RSA-Client-TLS-Sync
+PASS	ClientAuth-RSA-Client-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-RSA-Client-TLS-Sync-PackHandshake
+PASS	ClientAuth-RSA-Client-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-DTLS-Async
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-DTLS-Async-PackHandshake
@@ -2614,14 +2614,14 @@ UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-QUIC-Sync
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Async
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Sync
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-RSA-Client-TLS13-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Async
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Sync
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-RSA-Client-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Async
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Async-PackHandshake
@@ -2630,14 +2630,14 @@ UNIMPLEMENTED	ClientAuth-Server-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-Server-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-Server-TLS-Async
-UNIMPLEMENTED	ClientAuth-Server-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-Server-TLS-Sync
-UNIMPLEMENTED	ClientAuth-Server-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS-Sync-SplitHandshakeRecords
+PASS	ClientAuth-Server-TLS-Async
+PASS	ClientAuth-Server-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-Server-TLS-Async-PackHandshake
+PASS	ClientAuth-Server-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-Server-TLS-Sync
+PASS	ClientAuth-Server-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-Server-TLS-Sync-PackHandshake
+PASS	ClientAuth-Server-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-Server-TLS13-DTLS-Async
 UNIMPLEMENTED	ClientAuth-Server-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-Server-TLS13-DTLS-Async-PackHandshake
@@ -2648,16 +2648,16 @@ UNIMPLEMENTED	ClientAuth-Server-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-Server-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-Server-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-Server-TLS13-QUIC-Sync
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Async
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Sync
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ClientAuth-Server-TLS13-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ClientAuth-SignatureType
-UNIMPLEMENTED	ClientAuth-SignatureType-TLS13
+PASS	ClientAuth-Server-TLS13-TLS-Async
+PASS	ClientAuth-Server-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-Server-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-Server-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-Server-TLS13-TLS-Sync
+PASS	ClientAuth-Server-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-Server-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-Server-TLS13-TLS-Sync-SplitHandshakeRecords
+FAIL	ClientAuth-SignatureType	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+FAIL	ClientAuth-SignatureType-TLS13	failure: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
 UNIMPLEMENTED	ClientCertificateType-Client-Explicit-OffersDefaultX509Only-SendsDefaultX509-TLS1
 UNIMPLEMENTED	ClientCertificateType-Client-Explicit-OffersDefaultX509Only-SendsDefaultX509-TLS1-CertCallback
 UNIMPLEMENTED	ClientCertificateType-Client-Explicit-OffersDefaultX509Only-SendsDefaultX509-TLS11
@@ -3141,7 +3141,7 @@ UNIMPLEMENTED	ClientOCSPCallback-Pass-TLS13-TLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientOCSPCallback-Pass-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientShouldNotAllowInTLS12-MLKEM1024
 UNIMPLEMENTED	ClientShouldNotAllowInTLS12-X25519MLKEM768
-UNIMPLEMENTED	ClientSkipCertificateVerify-TLS13
+FAIL	ClientSkipCertificateVerify-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
 UNIMPLEMENTED	Compliance-cnsa1-202603-QUIC-Client-AES_128_GCM_SHA256
 UNIMPLEMENTED	Compliance-cnsa1-202603-QUIC-Client-AES_256_GCM_SHA384
 UNIMPLEMENTED	Compliance-cnsa1-202603-QUIC-Client-CHACHA20_POLY1305_SHA256
@@ -4579,8 +4579,8 @@ PASS	ECDSACurveMismatch-Verify-TLS12
 PASS	ECDSACurveMismatch-Verify-TLS13
 PASS	ECDSAKeyUsage-Client-TLS12
 PASS	ECDSAKeyUsage-Client-TLS13
-UNIMPLEMENTED	ECDSAKeyUsage-Server-TLS12
-UNIMPLEMENTED	ECDSAKeyUsage-Server-TLS13
+PASS	ECDSAKeyUsage-Server-TLS12
+PASS	ECDSAKeyUsage-Server-TLS13
 PASS	EMS-Forbidden-TLS13
 PASS	EarlyChangeCipherSpec-server-1
 PASS	EarlyChangeCipherSpec-server-2
@@ -4919,10 +4919,10 @@ UNIMPLEMENTED	GarbageCertificate-Client-TLS1
 UNIMPLEMENTED	GarbageCertificate-Client-TLS11
 UNIMPLEMENTED	GarbageCertificate-Client-TLS12
 UNIMPLEMENTED	GarbageCertificate-Client-TLS13
-UNIMPLEMENTED	GarbageCertificate-Server-TLS1
-UNIMPLEMENTED	GarbageCertificate-Server-TLS11
-UNIMPLEMENTED	GarbageCertificate-Server-TLS12
-UNIMPLEMENTED	GarbageCertificate-Server-TLS13
+FAIL	GarbageCertificate-Server-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	GarbageCertificate-Server-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	GarbageCertificate-Server-TLS12	wrong error: gtls: result=GTLS_ERR_CERT_INVALID sent=bad_certificate received=none; exit status 1
+FAIL	GarbageCertificate-Server-TLS13	wrong error: gtls: result=GTLS_ERR_CERT_INVALID sent=bad_certificate received=none; exit status 1
 PASS	GarbageInitialRecordVersion-TLS1
 PASS	GarbageInitialRecordVersion-TLS11
 PASS	GarbageInitialRecordVersion-TLS12
@@ -5154,7 +5154,7 @@ PASS	MinorVersionTolerance
 UNIMPLEMENTED	MinorVersionTolerance-DTLS
 PASS	MissingKeyShare-Client-TLS13
 PASS	MissingKeyShare-Server-TLS13
-UNIMPLEMENTED	MissingSignatureAlgorithmsInCertificateRequest-TLS13
+PASS	MissingSignatureAlgorithmsInCertificateRequest-TLS13
 UNIMPLEMENTED	MixCompleteMessageWithFragments-DTLS-TLS1
 UNIMPLEMENTED	MixCompleteMessageWithFragments-DTLS-TLS12
 UNIMPLEMENTED	MixCompleteMessageWithFragments-DTLS-TLS13
@@ -5235,7 +5235,7 @@ FAIL	NoCommonCurves	failure: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_fail
 FAIL	NoCommonSignatureAlgorithms-TLS12-Fallback	failure: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_failure received=none; exit status 1
 UNIMPLEMENTED	NoEarlyKeyingMaterial-Client-InEarlyData-QUIC-TLS13
 UNIMPLEMENTED	NoEarlyKeyingMaterial-Client-InEarlyData-TLS-TLS13
-UNIMPLEMENTED	NoEd25519-TLS11-ClientAuth-Sign
+FAIL	NoEd25519-TLS11-ClientAuth-Sign	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 UNIMPLEMENTED	NoEd25519-TLS11-ClientAuth-Verify
 FAIL	NoEd25519-TLS11-ServerAuth-Sign	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	NoEd25519-TLS11-ServerAuth-Verify	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
@@ -5265,7 +5265,7 @@ PASS	NoSupportedVersions
 UNIMPLEMENTED	NoSupportedVersions-DTLS
 UNIMPLEMENTED	NotJustMLKEMKeyShare-MLKEM1024
 UNIMPLEMENTED	NotJustMLKEMKeyShare-X25519MLKEM768
-UNIMPLEMENTED	Null-Client-CA-List
+PASS	Null-Client-CA-List
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Async
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Async-PackHandshake
@@ -5852,14 +5852,14 @@ FAIL	RSAKeyUsage-Client-WantSignature-GotSignature-TLS1	failure: gtls: result=GT
 FAIL	RSAKeyUsage-Client-WantSignature-GotSignature-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	RSAKeyUsage-Client-WantSignature-GotSignature-TLS12
 PASS	RSAKeyUsage-Client-WantSignature-GotSignature-TLS13
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS1
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS11
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS12
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS13
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS1
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS11
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS12
-UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS13
+FAIL	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS12
+PASS	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS13
+FAIL	RSAKeyUsage-Server-WantSignature-GotSignature-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	RSAKeyUsage-Server-WantSignature-GotSignature-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	RSAKeyUsage-Server-WantSignature-GotSignature-TLS12
+PASS	RSAKeyUsage-Server-WantSignature-GotSignature-TLS13
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Client-DTLS-TLS13
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Client-QUIC-TLS13
 FAIL	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
@@ -5878,10 +5878,10 @@ FAIL	RejectPSSKeyType-Client-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=
 FAIL	RejectPSSKeyType-Client-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	RejectPSSKeyType-Client-TLS12
 PASS	RejectPSSKeyType-Client-TLS13
-UNIMPLEMENTED	RejectPSSKeyType-Server-TLS1
-UNIMPLEMENTED	RejectPSSKeyType-Server-TLS11
-UNIMPLEMENTED	RejectPSSKeyType-Server-TLS12
-UNIMPLEMENTED	RejectPSSKeyType-Server-TLS13
+FAIL	RejectPSSKeyType-Server-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	RejectPSSKeyType-Server-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	RejectPSSKeyType-Server-TLS12
+PASS	RejectPSSKeyType-Server-TLS13
 UNIMPLEMENTED	Renegotiate-Client
 UNIMPLEMENTED	Renegotiate-Client-BadExt
 UNIMPLEMENTED	Renegotiate-Client-BadExt2
@@ -5939,11 +5939,11 @@ UNIMPLEMENTED	ReorderHandshakeFragments-Large-DTLS-TLS13
 UNIMPLEMENTED	ReorderHandshakeFragments-Small-DTLS-TLS1
 UNIMPLEMENTED	ReorderHandshakeFragments-Small-DTLS-TLS12
 UNIMPLEMENTED	ReorderHandshakeFragments-Small-DTLS-TLS13
-UNIMPLEMENTED	RequestContextInHandshake-TLS13
-UNIMPLEMENTED	RequireAnyClientCertificate-TLS1
-UNIMPLEMENTED	RequireAnyClientCertificate-TLS11
-UNIMPLEMENTED	RequireAnyClientCertificate-TLS12
-UNIMPLEMENTED	RequireAnyClientCertificate-TLS13
+FAIL	RequestContextInHandshake-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=illegal_parameter received=none; exit status 1
+FAIL	RequireAnyClientCertificate-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	RequireAnyClientCertificate-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	RequireAnyClientCertificate-TLS12
+PASS	RequireAnyClientCertificate-TLS13
 FAIL	Resume-Client-CipherMismatch	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=handshake_failure; exit status 1
 PASS	Resume-Client-CipherMismatch-TLS13
 UNIMPLEMENTED	Resume-Client-Impossible-TLS13-TLS1-DTLS
@@ -6136,14 +6136,14 @@ UNIMPLEMENTED	SendNoClientCertificateExtensions-TLS13
 UNIMPLEMENTED	SendNoExtensionsOnIntermediate-TLS13
 UNIMPLEMENTED	SendOCSPResponseOnResume-TLS12
 PASS	SendPostHandshakeChangeCipherSpec-TLS13
-UNIMPLEMENTED	SendReceiveIntermediate-Client-TLS1
-UNIMPLEMENTED	SendReceiveIntermediate-Client-TLS11
-UNIMPLEMENTED	SendReceiveIntermediate-Client-TLS12
-UNIMPLEMENTED	SendReceiveIntermediate-Client-TLS13
-UNIMPLEMENTED	SendReceiveIntermediate-Server-TLS1
-UNIMPLEMENTED	SendReceiveIntermediate-Server-TLS11
-UNIMPLEMENTED	SendReceiveIntermediate-Server-TLS12
-UNIMPLEMENTED	SendReceiveIntermediate-Server-TLS13
+FAIL	SendReceiveIntermediate-Client-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	SendReceiveIntermediate-Client-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	SendReceiveIntermediate-Client-TLS12
+PASS	SendReceiveIntermediate-Client-TLS13
+FAIL	SendReceiveIntermediate-Server-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	SendReceiveIntermediate-Server-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	SendReceiveIntermediate-Server-TLS12
+PASS	SendReceiveIntermediate-Server-TLS13
 UNIMPLEMENTED	SendSCTListOnResume-DTLS-TLS1
 UNIMPLEMENTED	SendSCTListOnResume-DTLS-TLS12
 UNIMPLEMENTED	SendSCTListOnResume-DTLS-TLS13
@@ -6216,8 +6216,8 @@ UNIMPLEMENTED	Server-DDoS-Reject-NoResume-TLS13
 UNIMPLEMENTED	Server-DDoS-Reject-Resume
 UNIMPLEMENTED	Server-DDoS-Reject-Resume-TLS13
 PASS	Server-FullSessionID-TLS13
-UNIMPLEMENTED	Server-InvalidSignature-ECDSA-TLS1
-UNIMPLEMENTED	Server-InvalidSignature-ECDSA-TLS11
+FAIL	Server-InvalidSignature-ECDSA-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	Server-InvalidSignature-ECDSA-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	Server-InvalidSignature-ECDSA_P256_SHA256-TLS12
 UNIMPLEMENTED	Server-InvalidSignature-ECDSA_P256_SHA256-TLS13
 UNIMPLEMENTED	Server-InvalidSignature-ECDSA_P384_SHA384-TLS12
@@ -6230,8 +6230,8 @@ UNIMPLEMENTED	Server-InvalidSignature-Ed25519-TLS13
 UNIMPLEMENTED	Server-InvalidSignature-ML-DSA-44-TLS13
 UNIMPLEMENTED	Server-InvalidSignature-ML-DSA-65-TLS13
 UNIMPLEMENTED	Server-InvalidSignature-ML-DSA-87-TLS13
-UNIMPLEMENTED	Server-InvalidSignature-RSA-TLS1
-UNIMPLEMENTED	Server-InvalidSignature-RSA-TLS11
+FAIL	Server-InvalidSignature-RSA-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	Server-InvalidSignature-RSA-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	Server-InvalidSignature-RSA_PKCS1_SHA1-TLS12
 UNIMPLEMENTED	Server-InvalidSignature-RSA_PKCS1_SHA256-TLS12
 UNIMPLEMENTED	Server-InvalidSignature-RSA_PKCS1_SHA256_LEGACY-TLS13
@@ -6378,8 +6378,8 @@ UNIMPLEMENTED	Server-TLS13-NoSign-RSA_PKCS1_MD5_SHA1
 UNIMPLEMENTED	Server-TLS13-NoVerify-RSA_PKCS1_MD5_SHA1
 PASS	Server-TooLongSessionID-TLS12
 PASS	Server-TooLongSessionID-TLS13
-UNIMPLEMENTED	Server-Verify-ECDSA-TLS1
-UNIMPLEMENTED	Server-Verify-ECDSA-TLS11
+FAIL	Server-Verify-ECDSA-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	Server-Verify-ECDSA-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	Server-Verify-ECDSA_P256_SHA256-TLS12
 UNIMPLEMENTED	Server-Verify-ECDSA_P256_SHA256-TLS13
 UNIMPLEMENTED	Server-Verify-ECDSA_P384_SHA384-TLS12
@@ -6396,8 +6396,8 @@ UNIMPLEMENTED	Server-Verify-ML-DSA-65-TLS12
 UNIMPLEMENTED	Server-Verify-ML-DSA-65-TLS13
 UNIMPLEMENTED	Server-Verify-ML-DSA-87-TLS12
 UNIMPLEMENTED	Server-Verify-ML-DSA-87-TLS13
-UNIMPLEMENTED	Server-Verify-RSA-TLS1
-UNIMPLEMENTED	Server-Verify-RSA-TLS11
+FAIL	Server-Verify-RSA-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	Server-Verify-RSA-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	Server-Verify-RSA_PKCS1_SHA1-TLS12
 UNIMPLEMENTED	Server-Verify-RSA_PKCS1_SHA1-TLS13
 UNIMPLEMENTED	Server-Verify-RSA_PKCS1_SHA256-TLS12
@@ -6910,8 +6910,8 @@ UNIMPLEMENTED	ServerPaddingServer-OverMax
 UNIMPLEMENTED	ServerPaddingServer-ResumeSession
 UNIMPLEMENTED	ServerPaddingServer-TLS12
 UNIMPLEMENTED	ServerPaddingServer-ZeroPadding
-UNIMPLEMENTED	ServerSkipCertificateVerify
-UNIMPLEMENTED	ServerSkipCertificateVerify-TLS13
+PASS	ServerSkipCertificateVerify
+PASS	ServerSkipCertificateVerify-TLS13
 UNIMPLEMENTED	SessionTicketsDisabled-Client-DTLS-Async
 UNIMPLEMENTED	SessionTicketsDisabled-Client-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	SessionTicketsDisabled-Client-DTLS-Async-PackHandshake
@@ -7053,10 +7053,10 @@ PASS	SkipChangeCipherSpec-Client-TLS13
 PASS	SkipChangeCipherSpec-Server
 UNIMPLEMENTED	SkipChangeCipherSpec-Server-NPN
 PASS	SkipChangeCipherSpec-Server-TLS13
-UNIMPLEMENTED	SkipClientCertificate-TLS1
-UNIMPLEMENTED	SkipClientCertificate-TLS11
-UNIMPLEMENTED	SkipClientCertificate-TLS12
-UNIMPLEMENTED	SkipClientCertificate-TLS13
+FAIL	SkipClientCertificate-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	SkipClientCertificate-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	SkipClientCertificate-TLS12
+PASS	SkipClientCertificate-TLS13
 PASS	SkipEarlyData-EarlyDataInTLS12-TLS13
 PASS	SkipEarlyData-HRR-FatalAlert-TLS13
 PASS	SkipEarlyData-HRR-Interleaved-TLS13
@@ -7476,33 +7476,33 @@ PASS	TLS-TLS13-AES_256_GCM_SHA384-BadRecord
 PASS	TLS-TLS13-AES_256_GCM_SHA384-LargeRecord
 PASS	TLS-TLS13-CHACHA20_POLY1305_SHA256-BadRecord
 PASS	TLS-TLS13-CHACHA20_POLY1305_SHA256-LargeRecord
-UNIMPLEMENTED	TLS1-Client-CertReq-CA-List
-UNIMPLEMENTED	TLS1-Client-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS1-Client-ClientAuth-RSA
+FAIL	TLS1-Client-CertReq-CA-List	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	TLS1-Client-ClientAuth-ECDSA	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	TLS1-Client-ClientAuth-RSA	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	TLS1-NoTicket-NoAccept	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	TLS1-NoTicket-NoMint	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	TLS1-NoTicket-NoOffer
-UNIMPLEMENTED	TLS1-Server-CertReq-CA-List
-UNIMPLEMENTED	TLS1-Server-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS1-Server-ClientAuth-RSA
-UNIMPLEMENTED	TLS11-Client-CertReq-CA-List
-UNIMPLEMENTED	TLS11-Client-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS11-Client-ClientAuth-RSA
+FAIL	TLS1-Server-CertReq-CA-List	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	TLS1-Server-ClientAuth-ECDSA	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	TLS1-Server-ClientAuth-RSA	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	TLS11-Client-CertReq-CA-List	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	TLS11-Client-ClientAuth-ECDSA	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	TLS11-Client-ClientAuth-RSA	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	TLS11-NoTicket-NoAccept	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	TLS11-NoTicket-NoMint	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	TLS11-NoTicket-NoOffer
-UNIMPLEMENTED	TLS11-Server-CertReq-CA-List
-UNIMPLEMENTED	TLS11-Server-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS11-Server-ClientAuth-RSA
-UNIMPLEMENTED	TLS12-Client-CertReq-CA-List
-UNIMPLEMENTED	TLS12-Client-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS12-Client-ClientAuth-RSA
+FAIL	TLS11-Server-CertReq-CA-List	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	TLS11-Server-ClientAuth-ECDSA	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	TLS11-Server-ClientAuth-RSA	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+PASS	TLS12-Client-CertReq-CA-List
+PASS	TLS12-Client-ClientAuth-ECDSA
+PASS	TLS12-Client-ClientAuth-RSA
 PASS	TLS12-NoTicket-NoAccept
 FAIL	TLS12-NoTicket-NoMint	failure: gtls: check failed: the session was not resumed; exit status 1
 UNIMPLEMENTED	TLS12-NoTicket-NoOffer
-UNIMPLEMENTED	TLS12-Server-CertReq-CA-List
-UNIMPLEMENTED	TLS12-Server-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS12-Server-ClientAuth-RSA
+PASS	TLS12-Server-CertReq-CA-List
+PASS	TLS12-Server-ClientAuth-ECDSA
+PASS	TLS12-Server-ClientAuth-RSA
 UNIMPLEMENTED	TLS12ClientShouldNotOffer-MLKEM1024
 UNIMPLEMENTED	TLS12ClientShouldNotOffer-X25519MLKEM768
 FAIL	TLS12NoSessionID-TLS13	failure: gtls: result=GTLS_ERR_TRUNCATED sent=none received=none; exit status 1
@@ -7548,9 +7548,9 @@ UNIMPLEMENTED	TLS13-1RTT-Server-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	TLS13-CipherPreference-Client
 UNIMPLEMENTED	TLS13-CipherPreference-Server-AES-ChaCha20
 UNIMPLEMENTED	TLS13-CipherPreference-Server-ChaCha20-AES
-UNIMPLEMENTED	TLS13-Client-CertReq-CA-List
-UNIMPLEMENTED	TLS13-Client-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS13-Client-ClientAuth-RSA
+PASS	TLS13-Client-CertReq-CA-List
+PASS	TLS13-Client-ClientAuth-ECDSA
+PASS	TLS13-Client-ClientAuth-RSA
 FAIL	TLS13-Client-EmptyTicketFlags	unexpected success
 UNIMPLEMENTED	TLS13-Client-KnownAndUnknownTicketFlags-0
 UNIMPLEMENTED	TLS13-Client-KnownAndUnknownTicketFlags-1
@@ -7588,7 +7588,7 @@ UNIMPLEMENTED	TLS13-EarlyData-TooMuchData-LargeLimit-Client-TLS-Sync-SplitHandsh
 UNIMPLEMENTED	TLS13-EarlyData-UnfinishedWrite-Client-TLS-Async
 UNIMPLEMENTED	TLS13-EarlyData-UnfinishedWrite-Client-TLS-Async-PackHandshake
 UNIMPLEMENTED	TLS13-EarlyData-UnfinishedWrite-Client-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	TLS13-Empty-Client-CA-List
+PASS	TLS13-Empty-Client-CA-List
 UNIMPLEMENTED	TLS13-EmptyRecords-DTLS
 FAIL	TLS13-EmptyRecords-TLS	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
 PASS	TLS13-ExpectNoSessionTicketOnBadKEMode-Server
@@ -7652,9 +7652,9 @@ PASS	TLS13-SendNoKEMModesWithPSK-Server
 PASS	TLS13-SendTicketEarlyDataSupport
 PASS	TLS13-SendTicketEarlyDataSupport-Disabled
 PASS	TLS13-SendUnknownModeSessionTicket-Server
-UNIMPLEMENTED	TLS13-Server-CertReq-CA-List
-UNIMPLEMENTED	TLS13-Server-ClientAuth-ECDSA
-UNIMPLEMENTED	TLS13-Server-ClientAuth-RSA
+PASS	TLS13-Server-CertReq-CA-List
+PASS	TLS13-Server-ClientAuth-ECDSA
+PASS	TLS13-Server-ClientAuth-RSA
 UNIMPLEMENTED	TLS13-Server-EqualPreference-ClientPrefersFirstInGroup
 UNIMPLEMENTED	TLS13-Server-EqualPreference-ClientPrefersSecondInGroup
 UNIMPLEMENTED	TLS13-Server-MultiGroup-EqualPrefWithinGroupSelected
@@ -7792,10 +7792,10 @@ PASS	TrailingMessageData-CertificateRequest-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateStatus-DTLS
 UNIMPLEMENTED	TrailingMessageData-CertificateStatus-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateVerify-DTLS
-UNIMPLEMENTED	TrailingMessageData-CertificateVerify-TLS
+PASS	TrailingMessageData-CertificateVerify-TLS
 UNIMPLEMENTED	TrailingMessageData-ChannelID-TLS
 UNIMPLEMENTED	TrailingMessageData-ClientCertificate-DTLS
-UNIMPLEMENTED	TrailingMessageData-ClientCertificate-TLS
+PASS	TrailingMessageData-ClientCertificate-TLS
 UNIMPLEMENTED	TrailingMessageData-ClientFinished-DTLS
 FAIL	TrailingMessageData-ClientFinished-TLS	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	TrailingMessageData-ClientHello-DTLS
@@ -7821,10 +7821,10 @@ UNIMPLEMENTED	TrailingMessageData-TLS13-CertificateRequest-QUIC
 FAIL	TrailingMessageData-TLS13-CertificateRequest-TLS	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-DTLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-QUIC
-UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-TLS
+PASS	TrailingMessageData-TLS13-ClientCertificate-TLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificateVerify-DTLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificateVerify-QUIC
-UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificateVerify-TLS
+PASS	TrailingMessageData-TLS13-ClientCertificateVerify-TLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientFinished-DTLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientFinished-QUIC
 FAIL	TrailingMessageData-TLS13-ClientFinished-TLS	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
@@ -7904,7 +7904,7 @@ PASS	UnknownCurve-HelloRetryRequest-TLS13
 PASS	UnknownCurve-TLS13
 PASS	UnknownExtension-Client
 FAIL	UnknownExtension-Client-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unsupported_extension received=none; exit status 1
-UNIMPLEMENTED	UnknownExtensionInCertificateRequest-TLS13
+PASS	UnknownExtensionInCertificateRequest-TLS13
 PASS	UnknownUnencryptedExtension-Client-TLS13
 PASS	UnnecessaryHelloRetryRequest-TLS13
 PASS	UnofferedExtension-Client
@@ -7931,8 +7931,8 @@ PASS	UnsupportedCurve
 PASS	UnsupportedCurve-ServerHello-TLS13
 PASS	V2ClientHello-EmptyRecordPrefix
 FAIL	V2ClientHello-WarningAlertPrefix	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=decompression_failure; exit status 1
-UNIMPLEMENTED	Verify-ClientAuth-SignatureType
-UNIMPLEMENTED	Verify-ClientAuth-SignatureType-TLS13
+PASS	Verify-ClientAuth-SignatureType
+PASS	Verify-ClientAuth-SignatureType-TLS13
 PASS	Verify-ServerAuth-SignatureType
 PASS	Verify-ServerAuth-SignatureType-TLS13
 UNIMPLEMENTED	VerifyPreferences-Advertised
@@ -8061,10 +8061,10 @@ PASS	WrongMessageType-CertificateRequest-TLS
 UNIMPLEMENTED	WrongMessageType-CertificateStatus-DTLS
 UNIMPLEMENTED	WrongMessageType-CertificateStatus-TLS
 UNIMPLEMENTED	WrongMessageType-CertificateVerify-DTLS
-UNIMPLEMENTED	WrongMessageType-CertificateVerify-TLS
+PASS	WrongMessageType-CertificateVerify-TLS
 UNIMPLEMENTED	WrongMessageType-ChannelID-TLS
 UNIMPLEMENTED	WrongMessageType-ClientCertificate-DTLS
-UNIMPLEMENTED	WrongMessageType-ClientCertificate-TLS
+PASS	WrongMessageType-ClientCertificate-TLS
 UNIMPLEMENTED	WrongMessageType-ClientFinished-DTLS
 PASS	WrongMessageType-ClientFinished-TLS
 UNIMPLEMENTED	WrongMessageType-ClientHello-DTLS
@@ -8090,10 +8090,10 @@ UNIMPLEMENTED	WrongMessageType-TLS13-CertificateRequest-QUIC
 FAIL	WrongMessageType-TLS13-CertificateRequest-TLS	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificate-DTLS
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificate-QUIC
-UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificate-TLS
+PASS	WrongMessageType-TLS13-ClientCertificate-TLS
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificateVerify-DTLS
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificateVerify-QUIC
-UNIMPLEMENTED	WrongMessageType-TLS13-ClientCertificateVerify-TLS
+PASS	WrongMessageType-TLS13-ClientCertificateVerify-TLS
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientFinished-DTLS
 UNIMPLEMENTED	WrongMessageType-TLS13-ClientFinished-QUIC
 PASS	WrongMessageType-TLS13-ClientFinished-TLS

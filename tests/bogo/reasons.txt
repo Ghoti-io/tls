@@ -45,7 +45,7 @@ map	:HTTP_REQUEST:	bytes that are not a TLS record type are an unexpected_messag
 map	:INVALID_ALPN_PROTOCOL:	RFC 7301 3.2: a server's protocol the client did not offer, or a malformed one, is refused with illegal_parameter
 map	:INVALID_COMPRESSION_LIST:	RFC 8446 4.1.2: a TLS 1.3 ClientHello whose compression list is not the single null method is an illegal_parameter
 map	:INVALID_OUTER_RECORD_TYPE:	RFC 8446 5: an unknown or misplaced record type is an unexpected_message
-map	:KEY_USAGE_BIT_INCORRECT:	RFC 8446 4.4.2.2: a leaf whose keyUsage does not allow signing is refused, and the library's alert for a certificate it refuses is bad_certificate (RFC 8446 6.2)
+map	:KEY_USAGE_BIT_INCORRECT:	RFC 8446 4.4.2.2: a leaf whose keyUsage does not allow signing is refused; a client's alert for a server certificate it refuses is bad_certificate (RFC 8446 6.2), and a server refusing a client's certificate for its purpose or key usage says unsupported_certificate, a certificate of a kind it does not take
 map	:MISSING_EXTENSION:	RFC 8446 9.2: a required extension that is absent is a missing_extension
 map	:MISSING_KEY_SHARE:	RFC 8446 9.2: a ClientHello with supported_groups and no key_share is a missing_extension
 map	:NO_COMMON_SIGNATURE_ALGORITHMS:	RFC 8446 4.4.2.2 and 6.2: no acceptable parameters is a handshake_failure
@@ -54,7 +54,7 @@ map	:NO_SHARED_GROUP:	RFC 8446 4.1.1 and 9.2: no common group is a handshake_fai
 map	:OLD_SESSION_PRF_HASH_MISMATCH:	RFC 8446 4.2.11: a server's PSK selection whose hash is not the suite's is an illegal_parameter
 map	:OLD_SESSION_VERSION_NOT_RETURNED:	a resumption at a version other than the session's is an illegal_parameter (RFC 8446 4.2.11, RFC 5246 7.4.1.3)
 map	:PARSE_TLSEXT:	an extension block that does not parse is a decode_error (RFC 8446 6.2)
-map	:PEER_DID_NOT_RETURN_A_CERTIFICATE:	RFC 8446 4.4.2.4: a server's empty Certificate fails the handshake; the library reads it as a message it cannot use and answers decode_error
+map	:PEER_DID_NOT_RETURN_A_CERTIFICATE:	RFC 8446 4.4.2.4: a server's empty Certificate fails the handshake; the library reads it as a message it cannot use and answers decode_error. A client's empty Certificate to a server that requires one is GTLS_ERR_CERT_REQUIRED, with certificate_required under TLS 1.3 (RFC 8446 4.4.2.4) and handshake_failure under TLS 1.2 (RFC 5246 7.4.6)
 map	:PRE_SHARED_KEY_MUST_BE_LAST:	RFC 8446 4.2.11: a pre_shared_key that is not the last extension is an illegal_parameter
 map	:PSK_IDENTITY_BINDER_COUNT_MISMATCH:	RFC 8446 4.2.11: identities and binders that do not pair up are an illegal_parameter
 map	:PSK_IDENTITY_NOT_FOUND:	RFC 8446 4.2.11: a selected_identity the client did not offer is an illegal_parameter
@@ -481,7 +481,74 @@ fail	TrailingMessageData-TLS13-EndOfEarlyData-TLS	the server rejects early data 
 fail	WrongMessageType-TLS13-EndOfEarlyData-TLS	the server rejects early data and never reads an EndOfEarlyData
 fail	EarlyDataVersionDowngrade-Client-TLS13*	a client whose early data meets a TLS 1.2 ServerHello answers protocol_version, not the runner's unexpected_message
 fail	TLS1-*	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-Async-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-DontCheckIssuer-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-PreferenceOrder-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Sign-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Sign-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-SignDefault-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-SignDefault-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	GarbageCertificate-Server-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Server-WantSignature-GotSignature-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectPSSKeyType-Server-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RequireAnyClientCertificate-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SendReceiveIntermediate-Client-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SendReceiveIntermediate-Server-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-InvalidSignature-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-InvalidSignature-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Verify-ECDSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Verify-RSA-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SkipClientCertificate-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Client-CertReq-CA-List	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Client-ClientAuth-ECDSA	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Client-ClientAuth-RSA	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Server-CertReq-CA-List	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Server-ClientAuth-ECDSA	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS1-Server-ClientAuth-RSA	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
 fail	TLS11-*	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-Async-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchDefault-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchFirst-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchSecond-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-DontCheckIssuer-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	CertificateSelection-Client-PreferenceOrder-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Sign-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-Sign-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-SignDefault-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Client-SignDefault-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	GarbageCertificate-Server-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	NoEd25519-TLS11-ClientAuth-Sign	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Server-WantSignature-GotEncipherment-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RSAKeyUsage-Server-WantSignature-GotSignature-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectPSSKeyType-Server-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RequireAnyClientCertificate-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SendReceiveIntermediate-Client-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SendReceiveIntermediate-Server-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-InvalidSignature-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-InvalidSignature-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Verify-ECDSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	Server-Verify-RSA-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	SkipClientCertificate-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Client-CertReq-CA-List	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Client-ClientAuth-ECDSA	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Client-ClientAuth-RSA	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Server-CertReq-CA-List	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Server-ClientAuth-ECDSA	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	TLS11-Server-ClientAuth-RSA	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
 fail	NoSSL3-Client-Unsolicited	SSL 3.0 is not built: the runner's server offers only it
 fail	TLS-ECH-Server-ECHInner	Encrypted ClientHello is not built: the server answers the outer hello and sends no ECH confirmation
 fail	TLS-ECH-Server-ECHInner-HelloRetryRequest	Encrypted ClientHello is not built: the server answers the outer hello and sends no ECH confirmation
@@ -570,6 +637,43 @@ fail	WrongMessageType-TLS13-EncryptedExtensions-TLS	before the server's Finished
 fail	WrongMessageType-TLS13-ServerCertificate-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
 fail	WrongMessageType-TLS13-ServerCertificateVerify-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
 fail	WrongMessageType-TLS13-ServerFinished-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC
+fail	CertificateRequestInResumption-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the unexpected_message expected
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-Ed25519-MatchNone-TLS-TLS12	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-ClientCertificateTypes-ECDSA-MatchNone-TLS-TLS12	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-Ed25519-MatchNone-TLS-TLS12	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-ClientCertificateTypes-RSA-MatchNone-TLS-TLS12	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS12	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-SignatureAlgorithm-MatchNone-TLS-TLS13	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CertificateSelection-Client-SignatureAlgorithmECDSACurve-MatchNone-TLS-TLS13	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	CheckClientCertificateTypes	none of the client's credentials fits the request (its certificate_types or signature_algorithms), so it sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require, and the runner's server, which only requests one, completes the handshake; BoringSSL's client aborts instead
+fail	Client-SignDefault-ECDSA_P384_SHA384-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-ECDSA_P384_SHA384-TLS13	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-ECDSA_P521_SHA512-TLS13	P-521 keys are not built (the certificate library refuses them)
+fail	Client-SignDefault-ECDSA_SHA1-TLS12	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-ECDSA_SHA1-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-ML-DSA-*	ML-DSA keys are not built (the certificate library refuses them)
+fail	Client-SignDefault-RSA_PKCS1_SHA1-TLS12	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA1-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA256-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS12	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA256_LEGACY-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA384-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PKCS1_SHA384-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PKCS1_SHA512-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PKCS1_SHA512-TLS13	the runner's server lists only a scheme this client does not sign a CertificateVerify with (SHA-1, which RFC 9155 section 3 retires; PKCS#1 v1.5 under TLS 1.3, which RFC 8446 section 4.4.3 forbids; rsa_pkcs1_sha256_legacy, which this library does not have), so no identity fits and the client sends an empty Certificate, as RFC 8446 section 4.4.2 and RFC 5246 section 7.4.6 require; the runner's server refuses that, where BoringSSL's client aborts with NO_COMMON_SIGNATURE_ALGORITHMS or signs
+fail	Client-SignDefault-RSA_PSS_SHA256-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PSS_SHA256-TLS13	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PSS_SHA384-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PSS_SHA384-TLS13	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PSS_SHA512-TLS12	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	Client-SignDefault-RSA_PSS_SHA512-TLS13	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	ClientAuth-NoFallback-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
+fail	ClientAuth-SignatureType	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	ClientAuth-SignatureType-TLS13	no identity fits: the runner's server lists only the scheme under test, and its client certificate is signed with another, while RFC 8446 section 4.4.2.3 and RFC 5246 section 7.4.6 require the client's certificates to be signed with an algorithm the request lists; the client sends an empty Certificate, as those sections have it do when none fits, and the runner's server, which requires one, refuses it. BoringSSL does not check the chain's signatures here
+fail	ClientSkipCertificateVerify-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the unexpected_message expected
+fail	GarbageCertificate-Server-TLS12	a client certificate that does not parse is refused with bad_certificate, the alert RFC 8446 section 6.2 gives a corrupt certificate and the one this library sends in either role for a chain it cannot read; the runner wants decode_error
+fail	GarbageCertificate-Server-TLS13	a client certificate that does not parse is refused with bad_certificate, the alert RFC 8446 section 6.2 gives a corrupt certificate and the one this library sends in either role for a chain it cannot read; the runner wants decode_error
+fail	RequestContextInHandshake-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is illegal_parameter, where the runner wants decode_error: RFC 8446 section 4.3.2 says the request's context SHALL be empty in the handshake, and a field that decodes but breaks that rule is illegal_parameter (section 6.2)
 
 unimplemented	(context)	the configuration the flags ask for is one gtls_context_new refuses
 unimplemented	*	too many flags
@@ -585,7 +689,6 @@ unimplemented	-application-settings	ALPS (application_settings) is not built
 unimplemented	-available-client-cert-types	raw public keys (RFC 7250) are not built
 unimplemented	-available-trust-anchors	trust anchor identifiers are not built
 unimplemented	-cbc-record-splitting	CBC suites are not built
-unimplemented	-cert-file	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-cert-properties	trust anchor identifiers are not built
 unimplemented	-cipher	TLS 1.2 suites for a context without TLS 1.2
 unimplemented	-cipher	a repeated suite, which the context refuses
@@ -608,10 +711,12 @@ unimplemented	-enable-grease	GREASE is not sent
 unimplemented	-enable-ocsp-stapling	OCSP stapling (status_request) is not built
 unimplemented	-enable-signed-cert-timestamps	signed certificate timestamps are not built
 unimplemented	-expect-advertised-alpn	the API reports no such value
-unimplemented	-expect-certificate-types	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-expect-certificate-types	a client-authentication flag of the other role
+unimplemented	-expect-certificate-types	the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have
 unimplemented	-expect-channel-id	Channel ID is not built
 unimplemented	-expect-cipher-aes	the API reports no such value
-unimplemented	-expect-client-ca-list	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-expect-client-ca-list	a client-authentication flag of the other role
+unimplemented	-expect-client-ca-list	the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have
 unimplemented	-expect-early-data-reason	a reason for refusing early data that the API does not report
 unimplemented	-expect-msg-callback	the API has no such callback
 unimplemented	-expect-no-session	the API reports no such value
@@ -622,6 +727,7 @@ unimplemented	-expect-peer-verify-pref	the API reports no such value
 unimplemented	-expect-resumable-across-names	the API reports no such value
 unimplemented	-expect-secure-renegotiation	the API reports no such value
 unimplemented	-expect-session-id	a server resumes by ticket alone and issues no session ids
+unimplemented	-expect-sha256-client-cert	keeping only the SHA-256 of a client's certificate is BoringSSL's own: the library keeps the chain
 unimplemented	-expect-ticket-age-skew	the API reports no such value
 unimplemented	-expect-ticket-renewal	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-expect-verify-result	the API has no such callback
@@ -668,7 +774,7 @@ unimplemented	-on-handshaker-cipher	the split handshake and its hints are Boring
 unimplemented	-on-handshaker-curves	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-initial-application-settings	ALPS (application_settings) is not built
 unimplemented	-on-initial-new-psk-credential	external PSKs are not built (the PSK fields are reserved)
-unimplemented	-on-initial-retain-only-sha256-client-cert	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-on-initial-retain-only-sha256-client-cert	keeping only the SHA-256 of a client's certificate is BoringSSL's own: the library keeps the chain
 unimplemented	-on-initial-session-id-context	a server resumes by ticket alone and issues no session ids
 unimplemented	-on-resume-allow-hint-mismatch	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-resume-application-settings	ALPS (application_settings) is not built
@@ -678,7 +784,7 @@ unimplemented	-on-resume-expect-no-session	the API reports no such value
 unimplemented	-on-resume-export-keying-material	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
 unimplemented	-on-resume-new-spake2plusv1-credential	PAKE credentials are not built
 unimplemented	-on-resume-read-with-unfinished-write	an option of BoringSSL's own shim
-unimplemented	-on-resume-retain-only-sha256-client-cert	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-on-resume-retain-only-sha256-client-cert	keeping only the SHA-256 of a client's certificate is BoringSSL's own: the library keeps the chain
 unimplemented	-on-resume-shim-initial-write	an option of BoringSSL's own shim
 unimplemented	-on-resume-verify-fail	the API has no such callback
 unimplemented	-on-retry-*	a retry-scoped flag that changes the configuration: the retry is the same connection
@@ -699,9 +805,10 @@ unimplemented	-renegotiate-ignore	renegotiation is never done (RFC 5746 signalle
 unimplemented	-renegotiate-once	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
 unimplemented	-request-server-padding	the server padding extension is not built
 unimplemented	-requested-trust-anchors	trust anchor identifiers are not built
-unimplemented	-require-any-client-certificate	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-require-any-client-certificate	a client-authentication flag of the other role
 unimplemented	-resume-count	more resumptions than the shim makes
 unimplemented	-resumption-across-names-enabled	the API reports no such value
+unimplemented	-retain-only-sha256-client-cert	keeping only the SHA-256 of a client's certificate is BoringSSL's own: the library keeps the chain
 unimplemented	-reverify-on-resume	the API has no such callback
 unimplemented	-select-empty-next-proto	NPN is not built (ALPN is)
 unimplemented	-select-next-proto	NPN is not built (ALPN is)
@@ -711,6 +818,7 @@ unimplemented	-server-supported-groups-hint	the client sends one key share, for 
 unimplemented	-server-supports-padding	the server padding extension is not built
 unimplemented	-session-id-context	a server resumes by ticket alone and issues no session ids
 unimplemented	-signed-cert-timestamps	signed certificate timestamps are not built
+unimplemented	-signing-prefs	a context has one signature-scheme list (sig_algs), which it both offers and signs with: a client's signing list apart from the one it offers, or a server's CertificateRequest list apart from the one it signs with, cannot be set
 unimplemented	-signing-prefs	a repeated signature scheme, which the context refuses
 unimplemented	-signing-prefs	a signature scheme this library does not have
 unimplemented	-signing-prefs	signing preferences of one credential among several: the context has one list for all
@@ -719,18 +827,19 @@ unimplemented	-ticket-key	the API takes ticket keys, not ticket callbacks, and d
 unimplemented	-tls-unique	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
 unimplemented	-tls13-ciphers	the TLS 1.3 suite list is not set from BoringSSL's flag
 unimplemented	-trust-cert	a client needs an anchor: there is no mode that skips the chain check
+unimplemented	-use-client-ca-list	a client-authentication flag of the other role
 unimplemented	-use-custom-verify-callback	the API has no such callback
 unimplemented	-use-early-callback	the API has no such callback
 unimplemented	-use-exporter-between-reads	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
 unimplemented	-use-ocsp-callback	OCSP stapling (status_request) is not built
-unimplemented	-use-old-client-cert-callback	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-use-old-client-cert-callback	a client-authentication flag of the other role
+unimplemented	-use-old-client-cert-callback	the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have
 unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-use-ticket-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-verify-fail	the API has no such callback
 unimplemented	-verify-peer	a client always verifies the server, so -verify-peer cannot be scoped to some connections
-unimplemented	-verify-peer	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
+unimplemented	-verify-prefs	a context has one signature-scheme list (sig_algs), which it both offers and signs with: a client's signing list apart from the one it offers, or a server's CertificateRequest list apart from the one it signs with, cannot be set
 unimplemented	-verify-prefs	a repeated signature scheme, which the context refuses
 unimplemented	-verify-prefs	a signature scheme this library does not have
-unimplemented	-verify-prefs	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
 unimplemented	-write-different-record-sizes	the API has no record size setting

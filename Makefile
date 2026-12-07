@@ -596,7 +596,7 @@ check-interop: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run the OpenSSL inter
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION)
 
 interop-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the interop cases to fail
-	@status=0; for p in record-nonce key-update-label server-cv-label client-finished alpn-failure supported-versions no-common-scheme plaintext-alert-rule sni-selection early-skip-off psk-refused retry-skip-ends resume-binder-transcript resume-client-binder resume-client-binder-retry resume-age-window resume-sni resume-alpn resume-key-name resume-client-assumes resume-selected early-server-never-accepts early-server-ignores-callback early-server-alpn-tie early-server-eoed-not-awaited early-client-eoed-not-in-transcript early-client-retry-keeps-early tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-no-renegotiation tls12-sentinel-only-client tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-written tls12-server-sentinel-only-dual tls12-client-resume-master tls12-client-resume-echo tls12-server-resume-master tls12-server-ticket-age tls12-server-ticket-alpn tls12-server-ticket-unasked; do \
+	@status=0; for p in record-nonce key-update-label server-cv-label client-finished alpn-failure supported-versions no-common-scheme plaintext-alert-rule sni-selection early-skip-off psk-refused retry-skip-ends resume-binder-transcript resume-client-binder resume-client-binder-retry resume-age-window resume-sni resume-alpn resume-key-name resume-client-assumes resume-selected early-server-never-accepts early-server-ignores-callback early-server-alpn-tie early-server-eoed-not-awaited early-client-eoed-not-in-transcript early-client-retry-keeps-early tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-no-renegotiation tls12-sentinel-only-client tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-written tls12-server-sentinel-only-dual tls12-client-resume-master tls12-client-resume-echo tls12-server-resume-master tls12-server-ticket-age tls12-server-ticket-alpn tls12-server-ticket-unasked client-cv-label tls12-client-cv-transcript server-takes-refused-chain require-alert server-resumed-identity tls12-server-resumed-identity client-resumed-identity pha-server-transcript pha-client-transcript; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
 	done; exit $$status
 
@@ -619,7 +619,7 @@ check-interop-gnutls: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run the GnuTLS
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop_gnutls.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION)
 
 interop-gnutls-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the GnuTLS cases to fail
-	@status=0; for p in record-nonce client-finished server-cv-label key-update-label alpn-failure no-common-scheme supported-versions resume-binder-transcript resume-client-binder resume-client-binder-retry tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-sentinel-only-client tls12-client-resume-master tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-only-dual tls12-server-resume-master; do \
+	@status=0; for p in record-nonce client-finished server-cv-label key-update-label alpn-failure no-common-scheme supported-versions resume-binder-transcript resume-client-binder resume-client-binder-retry tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-sentinel-only-client tls12-client-resume-master tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-only-dual tls12-server-resume-master client-cv-label tls12-client-cv-transcript server-takes-refused-chain require-alert server-resumed-identity tls12-server-resumed-identity client-resumed-identity pha-server-transcript; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop_gnutls.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
 	done; exit $$status
 
@@ -631,7 +631,8 @@ check-tlsfuzzer: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run tlsfuzzer's lis
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/tlsfuzzer_gate.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION)
 
 tlsfuzzer-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the tlsfuzzer scripts it names to differ
-	@status=0; for p in tls12-server-ems-required tls12-early-ccs tls13-ccs-anywhere tls12-server-finished tls13-server-finished; do \
+	@status=0; for p in tls12-server-ems-required tls12-early-ccs tls13-ccs-anywhere tls12-server-finished tls13-server-finished \
+		cv-empty-signature client-cv-label pha-server-transcript require-alert; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/tlsfuzzer_gate.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
 	done; exit $$status
 
@@ -656,7 +657,8 @@ check-bogo: $(BOGO_SHIM) ## Run BoringSSL's test runner against the shim, every 
 	@PREFIX="$(PREFIX)" python3 tools/oracle/bogo_gate.py --shim $(BOGO_SHIM)
 
 bogo-plants: $(BOGO_SHIM) ## Plant a defect, one at a time, and require the runner tests it names to fail
-	@status=0; for p in record-nonce server-downgrade-sentinel client-downgrade-sentinel ems-label tls12-finished-label tls13-finished-label; do \
+	@status=0; for p in record-nonce server-downgrade-sentinel client-downgrade-sentinel ems-label tls12-finished-label tls13-finished-label \
+		client-cv-label tls12-client-cv-transcript server-takes-refused-chain require-alert; do \
 		PREFIX="$(PREFIX)" python3 tools/oracle/bogo_gate.py --shim $(BOGO_SHIM) --plant $$p || status=1; \
 	done; exit $$status
 

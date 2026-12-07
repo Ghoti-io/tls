@@ -35,12 +35,29 @@
  *   echo client [options] HOST PORT      connect, send a line, print the echo
  *
  * Options (repeat --chain, --ca and --alpn for more than one):
- *   --chain FILE     a DER certificate to present, leaf first   (server)
- *   --key FILE       the leaf's private key, PKCS#8 DER         (server)
+ *   --chain FILE     a DER certificate to present, leaf first: a server's
+ *                    identity, or a client's for a server that asks for one
+ *   --key FILE       the leaf's private key, PKCS#8 DER
  *   --name NAME      a server name the identity answers to      (server)
  *   --next-identity  start another identity: the --chain, --key and --name
- *                    that follow are its; the first is the default (server)
- *   --ca FILE        a DER trust anchor                         (client)
+ *                    that follow are its; a server's first is its default, a
+ *                    client answers with the first that fits the request
+ *   --ca FILE        a DER trust anchor: the server's chain is checked
+ *                    against it (client), or a client's (server, with
+ *                    --client-auth or --post-handshake-auth, and only then)
+ *   --client-auth MODE  ask for a client certificate in the handshake:
+ *                    request (an empty answer goes on unauthenticated) or
+ *                    require (server)
+ *   --post-handshake-auth  offer post-handshake authentication (client), or
+ *                    allow asking for it (server; TLS 1.3)
+ *   --pha MODE       ask for a client certificate once the handshake is done,
+ *                    request or require, if the client offered post-handshake
+ *                    authentication (server, with --post-handshake-auth)
+ *   --pha-path TEXT  with --pha and --http: ask when a request containing TEXT
+ *                    arrives, rather than at once, and answer it once the
+ *                    client's answer is in (server)
+ *   --refuse-peer    a policy callback that refuses the peer's chain after
+ *                    the library's checks pass (access_denied)
  *   --server-name N  the name to send and verify, default HOST  (client)
  *   --alpn NAME      a protocol to offer (client) or accept (server)
  *   --suites LIST    the TLS 1.3 suites, comma-separated: aes128, aes256,
@@ -117,10 +134,14 @@
  *
  * On success it prints one line, `ok`, then what was negotiated: the suite,
  * group and ALPN protocol, the resumption and early-data counts, `sni=1` when
- * the server acknowledged the name (a client) or `sni=0`, and the version
- * last, as its code point (0304 or 0303); and exits 0
+ * the server acknowledged the name (a client) or `sni=0`, the version as its
+ * code point (0304 or 0303), and then client authentication: `auth=` the
+ * ::GTLS_ClientAuthStatus number, `id=` the index of the identity a client
+ * sent (or `-`), `peer=` the first 16 hex digits of the SHA-256 of the peer's
+ * certificate (or `-`), and `pha=1` when a server's client authenticated
+ * after the handshake; and exits 0
  * (one line for each connection, when there are several). On failure it
- * prints `failed`, the reason, and the alerts, and exits 1.
+ * prints `failed`, the reason, the alerts and `auth=`, and exits 1.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -128,6 +149,7 @@
 #include <ghoti.io/tls/tls.h>
 
 #include <ghoti.io/security/random.h>
+#include <ghoti.io/security/sha256.h>
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -235,6 +257,12 @@ typedef struct Options {
   int no_echo;
   int keep_serving;
   int http;
+  GTLS_ClientAuthMode client_auth;
+  int post_handshake_auth;
+  GTLS_ClientAuthMode pha;
+  const char * pha_path;
+  int refuse_peer;
+  int name_given;
 } Options;
 
 /* A server's replay store, for --replay once. The library keeps none: this is
@@ -418,6 +446,14 @@ static int parse_options(int argc, char ** argv, Options * o) {
       o->resume = 1;
       continue;
     }
+    if (word_is(a, "--post-handshake-auth")) {
+      o->post_handshake_auth = 1;
+      continue;
+    }
+    if (word_is(a, "--refuse-peer")) {
+      o->refuse_peer = 1;
+      continue;
+    }
     if (word_is(a, "--next-identity")) {
       if (o->id_count >= MAX_IDS) {
         return -1;
@@ -435,6 +471,24 @@ static int parse_options(int argc, char ** argv, Options * o) {
       o->id[o->id_count - 1].key = v;
     } else if (word_is(a, "--name")) {
       o->id[o->id_count - 1].name = v;
+      o->name_given = 1;
+    } else if (word_is(a, "--client-auth") || word_is(a, "--pha")) {
+      GTLS_ClientAuthMode mode;
+
+      if (word_is(v, "request")) {
+        mode = GTLS_CLIENT_AUTH_REQUEST;
+      } else if (word_is(v, "require")) {
+        mode = GTLS_CLIENT_AUTH_REQUIRE;
+      } else {
+        return -1;
+      }
+      if (word_is(a, "--pha")) {
+        o->pha = mode;
+      } else {
+        o->client_auth = mode;
+      }
+    } else if (word_is(a, "--pha-path")) {
+      o->pha_path = v;
     } else if (word_is(a, "--ca") && o->ca_count < MAX_FILES) {
       o->ca[o->ca_count++] = v;
     } else if (word_is(a, "--server-name")) {
@@ -533,6 +587,21 @@ static int parse_options(int argc, char ** argv, Options * o) {
   /* Options that mean nothing for the role, or say two things about how
    * many connections to serve, are refused rather than ignored. */
   if ((!o->server && o->http) || (o->keep_serving && o->connections_given)) {
+    return -1;
+  }
+  /* Client authentication: a client names no server name and asks for nothing; a server's trust
+   * store is for client certificates and is given exactly when it will check one; a request after
+   * the handshake needs the setting that allows it, and a path needs a request to make and the
+   * HTTP framing to find it in. */
+  if (!o->server && (o->name_given || o->client_auth != GTLS_CLIENT_AUTH_NONE ||
+                        o->pha != GTLS_CLIENT_AUTH_NONE || o->pha_path != NULL)) {
+    return -1;
+  }
+  if (o->server && ((o->ca_count != 0) != (o->client_auth != GTLS_CLIENT_AUTH_NONE || o->post_handshake_auth))) {
+    return -1;
+  }
+  if ((o->pha != GTLS_CLIENT_AUTH_NONE && !o->post_handshake_auth) ||
+      (o->pha_path != NULL && (o->pha == GTLS_CLIENT_AUTH_NONE || !o->http))) {
     return -1;
   }
   if (o->expect == NULL) {
@@ -700,9 +769,48 @@ static int flush_out(GTLS_Conn * conn, int fd) {
 }
 
 static void report_failure(const GTLS_Conn * conn) {
-  say_err("failed\n%s\nalert=%u peer_alert=%u\n",
+  GTLS_ClientAuthStatus auth = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+
+  (void)gtls_conn_client_auth(conn, &auth, NULL);
+  say_err("failed\n%s\nalert=%u peer_alert=%u auth=%d\n",
       gtls_result_string(gtls_conn_failure(conn)), gtls_conn_alert(conn),
-      gtls_conn_peer_alert(conn));
+      gtls_conn_peer_alert(conn), (int)auth);
+}
+
+/** The client-authentication part of the result line (see the file comment). */
+static void say_client_auth(const GTLS_Conn * conn) {
+  GTLS_ClientAuthStatus auth = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+  size_t identity = GTLS_NO_IDENTITY;
+  const unsigned char * der = NULL;
+  size_t len = 0;
+  GTLS_PeerChain peer;
+  int pha = 0;
+
+  (void)gtls_conn_client_auth(conn, &auth, &identity);
+  say_out(" auth=%d id=", (int)auth);
+  if (identity == GTLS_NO_IDENTITY) {
+    say_out("-");
+  } else {
+    say_out("%zu", identity);
+  }
+  say_out(" peer=");
+  if (gtls_conn_peer_certificate(conn, &der, &len) == GTLS_OK && len != 0) {
+    unsigned char digest[GSEC_SHA256_DIGEST_LEN];
+
+    if (gsec_sha256(der, len, digest) == GSEC_OK) {
+      for (size_t i = 0; i < 8; i++) {
+        say_out("%02x", digest[i]);
+      }
+    } else {
+      say_out("?");
+    }
+  } else {
+    say_out("-");
+  }
+  if (gtls_conn_peer_chain(conn, &peer) == GTLS_OK) {
+    pha = peer.post_handshake;
+  }
+  say_out(" pha=%d", pha);
 }
 
 /* ----------------------------------------------------------------- the contexts */
@@ -721,6 +829,7 @@ typedef struct IdMaterial {
 typedef struct Material {
   GCERT_TrustStore * trust;
   IdMaterial id[MAX_IDS];
+  size_t id_count;   /* identities loaded: a server's, or a client's (0 when it has none) */
 } Material;
 
 static int load_material(const Options * o, Material * m) {
@@ -728,7 +837,9 @@ static int load_material(const Options * o, Material * m) {
   size_t k;
 
   memset(m, 0, sizeof *m);
-  if (o->server) {
+  /* A server has at least one identity; a client has none unless it is given some, and then each
+   * has its chain and its key. */
+  if (o->server || o->id[0].chain_count != 0 || o->id[0].key != NULL || o->id_count > 1) {
     for (k = 0; k < o->id_count; k++) {
       if (o->id[k].chain_count == 0 || o->id[k].key == NULL) {
         return -1;
@@ -745,8 +856,10 @@ static int load_material(const Options * o, Material * m) {
         return -1;
       }
       m->id[k].names[0] = o->id[k].name;
+      m->id_count = k + 1;
     }
-  } else {
+  }
+  if (!o->server || o->ca_count != 0) {
     if (gcert_trust_new(NULL, NULL, &m->trust) != GCERT_OK) {
       return -1;
     }
@@ -797,6 +910,14 @@ static int draw_ticket_key(const Options * o, GTLS_TicketKey * key, int fresh) {
   return 0;
 }
 
+/** --refuse-peer: a policy that refuses every chain the library accepted. */
+static int refuse_peer(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
+  (void)user;
+  (void)conn;
+  (void)peer;
+  return 0;
+}
+
 static int build_context(const Options * o, const Material * m, GTLS_TicketKey * ticket_key,
     int fresh_key, GTLS_Context ** context) {
   GTLS_ContextConfig config;
@@ -828,10 +949,12 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
     g_replay.mode = o->replay;
     config.anti_replay = replay_decision;
   }
-  if (o->server) {
+  config.post_handshake_auth = o->post_handshake_auth;
+  config.peer_policy = o->refuse_peer ? refuse_peer : NULL;
+  if (m->id_count != 0) {
     size_t k;
 
-    for (k = 0; k < o->id_count; k++) {
+    for (k = 0; k < m->id_count; k++) {
       for (i = 0; i < o->id[k].chain_count; i++) {
         chain_lens[k][i] = m->id[k].lens[i];
       }
@@ -844,7 +967,10 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
       identity[k].name_count = o->id[k].name != NULL ? 1u : 0u;
     }
     config.identities = identity;
-    config.identity_count = o->id_count;
+    config.identity_count = m->id_count;
+  }
+  if (o->server) {
+    config.client_auth = o->client_auth;
     if (o->tickets != 0) {
       if (draw_ticket_key(o, ticket_key, fresh_key) != 0) {
         return -1;
@@ -882,6 +1008,43 @@ static int echo_arrived(const char * data, size_t len, const char * expect) {
 }
 
 /**
+ * --pha: ask a connected client for a certificate. A client that did not offer post-handshake
+ * authentication (UNSUPPORTED) is not asked, and that is not a failure: the result line says it
+ * was not requested. Nor is one the handshake already authenticated (with --client-auth, or by a
+ * resumed ticket), which has the one identity a connection can have. A request with no room in
+ * the output (LIMIT) is made again once what is waiting has been sent; LIMIT a second time is the
+ * cap on requests. Returns 0, or -1 having said why.
+ */
+static int ask_for_certificate(const Options * o, GTLS_Conn * conn, int fd) {
+  GTLS_ClientAuthStatus auth = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+  GTLS_Result r;
+
+  if (gtls_conn_client_auth(conn, &auth, NULL) == GTLS_OK && auth == GTLS_CLIENT_AUTH_AUTHENTICATED) {
+    return 0;
+  }
+  r = gtls_conn_request_client_auth(conn, o->pha);
+  if (r == GTLS_ERR_LIMIT && flush_out(conn, fd) == 0) {
+    r = gtls_conn_request_client_auth(conn, o->pha);
+  }
+  if (r == GTLS_OK || r == GTLS_ERR_UNSUPPORTED) {
+    return 0;
+  }
+  say_err("failed\nthe request for a client certificate was refused: %s\n", gtls_result_string(r));
+  return -1;
+}
+
+/** With --pha-path: a request that asked for a certificate waits for the client's answer. */
+static int pha_holding(const Options * o, const GTLS_Conn * conn, int asked) {
+  GTLS_ClientAuthStatus auth = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+
+  if (o->pha_path == NULL || !asked) {
+    return 0;
+  }
+  (void)gtls_conn_client_auth(conn, &auth, NULL);
+  return auth == GTLS_CLIENT_AUTH_PENDING;
+}
+
+/**
  * One connection, from the handshake to the close. A client sends its line and
  * waits for the echo; a server echoes until the peer closes. A client that is
  * asked to keep a session waits for the server's tickets too, and hands the
@@ -901,6 +1064,7 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
   size_t resent = 0;
   int status = 1;
   int closed = 0;
+  int pha_asked = 0;
 
   if (o->server ? gtls_conn_new_server(context, &conn) != GTLS_OK
                 : gtls_conn_new(context, o->server_name, strlen(o->server_name), &conn) != GTLS_OK) {
@@ -978,7 +1142,19 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       }
       continue;
     }
-    if (o->server && o->http && echo_len > 0) {
+    if (o->server && o->pha != GTLS_CLIENT_AUTH_NONE && !pha_asked && o->pha_path == NULL &&
+        gtls_conn_is_connected(conn)) {
+      /* Asked for once, as soon as the handshake is done; a client that did not offer
+       * post-handshake authentication is not asked. */
+      if (ask_for_certificate(o, conn, fd) != 0) {
+        goto done;
+      }
+      pha_asked = 1;
+      continue;
+    }
+    if (o->server && o->http && echo_len > 0 && pha_holding(o, conn, pha_asked)) {
+      /* A request that asked for a certificate is answered once the client's answer is in. */
+    } else if (o->server && o->http && echo_len > 0) {
       /* A request is answered once it is whole, at whichever end comes first, an empty line
        * ended by CRLF or by a bare LF; what follows it waits for its own end. A buffer filled
        * with no end in it is dropped but for its last three bytes, which may be the start of
@@ -992,6 +1168,14 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
         cut = (size_t)(crlf - (const char *)echo) + 4u;
       } else if (lf != NULL) {
         cut = (size_t)(lf - (const char *)echo) + 2u;
+      }
+      if (cut != 0 && o->pha_path != NULL && !pha_asked &&
+          find_text((const char *)echo, cut, o->pha_path) != NULL) {
+        if (ask_for_certificate(o, conn, fd) != 0) {
+          goto done;
+        }
+        pha_asked = 1;
+        continue;
       }
       if (cut != 0) {
         size_t w = 0;
@@ -1140,7 +1324,9 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       int sni = 0;
 
       (void)gtls_conn_server_name_acknowledged(conn, &sni);
-      say_out(" sni=%d version=%04x\n", sni, (unsigned)gtls_conn_version(conn));
+      say_out(" sni=%d version=%04x", sni, (unsigned)gtls_conn_version(conn));
+      say_client_auth(conn);
+      say_out("\n");
     }
     fflush(stdout);
   }

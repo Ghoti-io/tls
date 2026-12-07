@@ -68,7 +68,28 @@ handshake and resumes an `s_client -tls1_2` that offers it, for each suite,
 with ALPN and with both versions enabled, and gives the full handshake to a
 ticket under a key it no longer has, a renamed key, a ticket older than its
 lifetime, another ALPN protocol or no server_name, and no session at all to a
-client that asks for no ticket. Differences
+client that asks for no ticket.
+
+Client authentication is in the population in both roles and both versions.
+This library's server, with --client-auth require or request, takes a
+certificate from `s_client -cert -key` of each key kind and of client-ca's
+clientAuth leaf, goes on without one under request, and refuses each kind it
+must, with its alert: none under require (certificate_required in TLS 1.3,
+handshake_failure in 1.2), an unknown issuer (unknown_ca), a leaf past its
+dates (certificate_expired), a leaf for another purpose or whose key may not
+sign (unsupported_certificate), and one its policy callback refuses
+(access_denied). Its result line names the certificate it took, which must be
+the one s_client was given. This library's client presents each identity to
+an `s_server -Verify` (require) or `-verify` (request) with -CAfile and
+-verify_return_error, which must report verifying it, goes on with none under
+request, and meets each refusal s_server gives (certificate_required or
+handshake_failure, unknown_ca, certificate_expired, unsupported_certificate).
+A session resumed by ticket carries the identity in both roles and versions.
+Post-handshake authentication (TLS 1.3): this library's server asks an
+`s_client -enable_pha` once the handshake is done (--pha), takes a
+certificate, goes on without one under request, refuses none under require,
+and does not ask a client that did not offer it; this library's client answers
+an s_server that asks when "c" is typed. Differences
 between the two stacks that are not defects are declared in DIFFERENCES: a
 disagreement that is not declared fails the run, and a declared one that no
 longer happens fails it too.
@@ -83,6 +104,7 @@ longer happens fails it too.
 
 import argparse
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -103,8 +125,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 237   # cases a full run must have run
-PASS_FLOOR = 211         # and how many of them must have interoperated
+POPULATION_FLOOR = 298   # cases a full run must have run
+PASS_FLOOR = 251         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -114,6 +136,64 @@ KINDS = {
     "p384": "p384.example.com",
     "rsa": "rsa.example.com",
 }
+# The client identities made for client authentication (tests/data/pki/SOURCE), each a P-256 leaf of
+# client-ca naming client.example.com: one a server must take, and one each it must refuse for its
+# purpose (extendedKeyUsage serverAuth alone), its key usage (no digitalSignature) and its dates.
+CLIENT_FIXTURES = ["client", "client-serverauth", "client-nosign", "client-expired"]
+# GTLS_ClientAuthStatus, as examples/echo prints it.
+AUTH_NOT_REQUESTED, AUTH_DECLINED, AUTH_DECLINED_NONE_CONFIGURED, AUTH_AUTHENTICATED, AUTH_REFUSED = 0, 1, 2, 5, 6
+
+
+def ca_of(identity):
+    """The stem of the CA that issued a client identity."""
+    return "client" if identity.startswith("client") else identity
+
+
+def subject_of(identity):
+    return "client.example.com" if identity.startswith("client") else KINDS[identity]
+
+
+def peer_hash(identity):
+    """What examples/echo prints for a peer's certificate: the first 16 hex of its SHA-256."""
+    with open(os.path.join(PKI, identity + "-leaf.der"), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()[:16]
+
+
+def ours_auth_args(case):
+    """examples/echo's options for the case's client authentication, in its role."""
+    a = []
+    if case.role == "client":
+        if case.client_id:
+            a += ["--chain", os.path.join(PKI, case.client_id + "-leaf.der"),
+                  "--key", os.path.join(PKI, case.client_id + "-leaf.pkcs8")]
+        if case.pha:
+            a += ["--post-handshake-auth"]
+        return a
+    if case.client_auth and not case.pha:
+        a += ["--client-auth", case.client_auth]
+    if case.pha:
+        a += ["--post-handshake-auth", "--pha", case.client_auth or "require"]
+    if case.client_auth or case.pha:
+        a += ["--ca", os.path.join(PKI, case.client_ca + "-ca.der")]
+    return a
+
+
+def theirs_auth_args(case):
+    """OpenSSL's options for the case's client authentication: s_server's or s_client's."""
+    a = []
+    if case.role == "client":
+        if case.client_auth:
+            a += ["-Verify" if case.client_auth == "require" else "-verify", "1"]
+        if case.client_auth or case.pha:
+            a += ["-CAfile", "/pki/%s-ca.pem" % case.client_ca, "-verify_return_error"]
+        return a
+    if case.client_id:
+        a += ["-cert", "/pki/%s-leaf.pem" % case.client_id, "-key", "/pki/%s-key.pem" % case.client_id]
+    if case.pha:
+        a += ["-enable_pha"]
+    return a
+
+
 SUITES = {  # ours -> (OpenSSL name, wire code)
     "aes128": ("TLS_AES_128_GCM_SHA256", "1301"),
     "aes256": ("TLS_AES_256_GCM_SHA384", "1302"),
@@ -175,7 +255,8 @@ class Case:
                  resumption=None, expect_resumed=True, advance=0, second_alpn=None, second_name=None,
                  rekey=False, new_server=False, rename=False, unplanted=None,
                  early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
-                 expect_sni=None, expect_sentinel=None, no_session=False):
+                 expect_sni=None, expect_sentinel=None, no_session=False, client_id=None, client_auth=None,
+                 client_ca=None, pha=False, expect_auth=None):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
@@ -255,6 +336,18 @@ class Case:
         # leaves s_client no session to save (no ticket, and an empty session id), so the second offers
         # none, and that no session was saved is checked.
         self.no_session = no_session
+        # Client authentication. `client_id` is the identity the client holds (a key kind, or one of
+        # CLIENT_FIXTURES): this library's client in the client role, s_client's -cert/-key in the
+        # server role. `client_auth` is the server's mode, "request" or "require" (s_server -verify or
+        # -Verify; this library's --client-auth, or its --pha when `pha`), and `client_ca` the anchor the server checks the client's
+        # certificate against (by default the identity's own CA). `pha`: the server asks after the
+        # handshake instead (RFC 8446 section 4.6.2). `expect_auth` is the status this library's side
+        # must report (GTLS_ClientAuthStatus as a number), for each connection; None leaves it unread.
+        self.client_id = client_id
+        self.client_auth = client_auth
+        self.client_ca = client_ca or (ca_of(client_id) if client_id else "client")
+        self.pha = pha
+        self.expect_auth = expect_auth
 
 
 def population():
@@ -311,6 +404,7 @@ def population():
             cases.append(Case(role, "refuse-no-common-scheme", theirs_sigalgs="rsa_pss_rsae_sha256",
                               ours_sigalgs="ed25519", kind="ed", expect="refuse", our_alert=40))
     cases += population12()
+    cases += population_client_auth()
     cases.append(Case("client", "refuse-wrong-name", server_name="other.example.com", expect="refuse",
                       our_alert=42))
     cases.append(Case("client", "refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48))
@@ -500,6 +594,80 @@ def population12():
     return cases + population12_server()
 
 
+def population_client_auth():
+    """Client authentication, in both roles and both versions (RFC 8446 sections 4.3.2, 4.4.2 and
+    4.6.2; RFC 5246 section 7.4.4): each key kind as the client's identity, a server that requests
+    and one that requires, a client with no identity, each reason a server refuses a certificate,
+    resumption carrying the identity, and post-handshake authentication."""
+    cases = []
+    A = AUTH_AUTHENTICATED
+    for v in ("13", "12"):
+        prefix = "clientauth-" if v == "13" else "tls12-clientauth-"
+        req_none_alert = 116 if v == "13" else 40   # certificate_required; handshake_failure
+
+        def c(role, name, **kw):
+            if v == "12":
+                kw.setdefault("versions", "12")
+                kw.setdefault("tls12", True)
+            cases.append(Case(role, prefix + name, **kw))
+        # This library's server; s_client presents the identity.
+        for ident in list(KINDS) + ["client"]:
+            c("server", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
+        c("server", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
+        c("server", "request-declined", client_auth="request", expect_auth=AUTH_DECLINED)
+        c("server", "refuse-require-declined", client_auth="require", expect="refuse",
+          our_alert=req_none_alert, expect_auth=AUTH_REFUSED)
+        c("server", "refuse-unknown-ca", client_auth="require", client_id="ed", client_ca="p256",
+          expect="refuse", our_alert=48, expect_auth=AUTH_REFUSED)
+        c("server", "refuse-expired", client_auth="require", client_id="client-expired", expect="refuse",
+          our_alert=45, expect_auth=AUTH_REFUSED)
+        c("server", "refuse-purpose", client_auth="require", client_id="client-serverauth", expect="refuse",
+          our_alert=43, expect_auth=AUTH_REFUSED)
+        c("server", "refuse-key-usage", client_auth="require", client_id="client-nosign", expect="refuse",
+          our_alert=43, expect_auth=AUTH_REFUSED)
+        c("server", "refuse-policy", client_auth="request", client_id="client", ours_extra=["--refuse-peer"],
+          expect="refuse", our_alert=49, expect_auth=AUTH_REFUSED)
+        c("server", "resume-require", client_auth="require", client_id="ed", resumption="yes",
+          expect_auth=[A, A])
+        # This library's client holds the identity; s_server asks for it (-verify, -Verify).
+        for ident in list(KINDS) + ["client"]:
+            c("client", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
+        c("client", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
+        c("client", "request-no-identity", client_auth="request", expect_auth=AUTH_DECLINED_NONE_CONFIGURED)
+        c("client", "not-requested", client_id="ed", expect_auth=AUTH_NOT_REQUESTED)
+        c("client", "refuse-require-no-identity", client_auth="require", expect="refuse",
+          peer_alert=req_none_alert, expect_auth=AUTH_DECLINED_NONE_CONFIGURED)
+        c("client", "refuse-unknown-ca", client_auth="require", client_id="ed", client_ca="p256",
+          expect="refuse", peer_alert=48)
+        c("client", "refuse-expired", client_auth="require", client_id="client-expired", expect="refuse",
+          peer_alert=45)
+        c("client", "refuse-purpose", client_auth="require", client_id="client-serverauth", expect="refuse",
+          peer_alert=43)
+        c("client", "resume-require", client_auth="require", client_id="ed", resumption="yes",
+          expect_auth=[A, A])
+    # Post-handshake authentication (TLS 1.3 alone). This library's server asks once the handshake is
+    # done (--pha), of an s_client that offered it (-enable_pha).
+    for ident in ("ed", "rsa"):
+        cases.append(Case("server", "pha-require-%s" % ident, pha=True, client_auth=None, client_id=ident,
+                          expect_auth=A))
+    cases.append(Case("server", "pha-request-declined", pha=True, client_auth="request",
+                      expect_auth=AUTH_DECLINED))
+    cases.append(Case("server", "refuse-pha-require-declined", pha=True, client_auth=None, expect="refuse",
+                      our_alert=116, expect_auth=AUTH_REFUSED))
+    # A client that did not offer it is not asked: the request is refused locally, not sent.
+    cases.append(Case("server", "pha-not-offered", client_id="ed",
+                      ours_extra=["--post-handshake-auth", "--pha", "require",
+                                  "--ca", os.path.join(PKI, "ed-ca.der")],
+                      expect_auth=AUTH_NOT_REQUESTED))
+    # s_server asks when "c" is typed (it sends a CertificateRequest under the application keys, and
+    # verifies what comes back), once our client's line has arrived; the echo is typed once the client's
+    # certificate has been verified.
+    for ident in ("ed", "p256"):
+        cases.append(Case("client", "pha-%s" % ident, pha=True, client_id=ident, expect_auth=A,
+                          theirs_input=[("c", "hello"), ("olleh", "depth=0")]))
+    return cases
+
+
 def population12_server():
     """This library's server with TLS 1.2 enabled, against `s_client -tls1_2`."""
     cases = []
@@ -606,10 +774,11 @@ def der_to_pem(path, label, out):
 
 
 def make_pems(directory):
-    for kind in KINDS:
+    for kind in list(KINDS) + CLIENT_FIXTURES:
         der_to_pem(os.path.join(PKI, kind + "-leaf.der"), "CERTIFICATE", os.path.join(directory, kind + "-leaf.pem"))
-        der_to_pem(os.path.join(PKI, kind + "-ca.der"), "CERTIFICATE", os.path.join(directory, kind + "-ca.pem"))
         der_to_pem(os.path.join(PKI, kind + "-leaf.pkcs8"), "PRIVATE KEY", os.path.join(directory, kind + "-key.pem"))
+    for kind in list(KINDS) + ["client"]:
+        der_to_pem(os.path.join(PKI, kind + "-ca.der"), "CERTIFICATE", os.path.join(directory, kind + "-ca.pem"))
 
 
 def free_port():
@@ -796,7 +965,8 @@ def parse_ours(text, which=0):
     found = re.findall(r"ok suite=([0-9a-f]{4}) group=([0-9a-f]{4}) alpn=(\S*) retried=(\d)"
                        r"(?: resumed=(\d) sessions=(\d+) offered=(\d))?"
                        r"(?: early=(\d) early_len=(\d+) replay=(\d+) resent=(\d+) early_hex=([0-9a-f]*))?"
-                       r"(?: sni=(\d) version=([0-9a-f]{4}))?", text)
+                       r"(?: sni=(\d) version=([0-9a-f]{4}))?"
+                       r"(?: auth=(\d+) id=(\S+) peer=(\S+) pha=(\d))?", text)
     if not found:
         return None
     m = found[which]
@@ -808,6 +978,8 @@ def parse_ours(text, which=0):
                     "early_hex": m[11]})
     if m[12] != "":
         out.update({"sni": int(m[12]), "version": m[13]})
+    if m[14] != "":
+        out.update({"auth": int(m[14]), "id": m[15], "peer": m[16], "pha": int(m[17])})
     return out
 
 
@@ -1069,7 +1241,7 @@ def run_case(case, echo, pems, tmp):
             srv += ["-cipher", SUITES12[case.suite12][0]]
         if case.theirs_input:
             srv.remove("-rev")   # s_server reads what is typed only when it is not reversing lines
-        srv += case.theirs_extra
+        srv += theirs_auth_args(case) + case.theirs_extra
         typed = bool(case.theirs_input)
         cmd = [ENGINE, "run"] + (["-i"] if typed else []) + ["--rm", "--name", name, "--network", "host", "-v",
                                                             mount, IMAGE] + srv
@@ -1091,7 +1263,8 @@ def run_case(case, echo, pems, tmp):
                 ours_cmd += ["--ca", os.path.join(PKI, case.kind + "-ca.der")]
             if case.key_update:
                 ours_cmd += ["--key-update"]
-            ours_cmd += echo_args(case, "client", port) + case.ours_extra + ["127.0.0.1", str(port)]
+            ours_cmd += echo_args(case, "client", port) + ours_auth_args(case) + case.ours_extra + \
+                ["127.0.0.1", str(port)]
             if typed:
                 # Typed into s_server a line at a time, each once s_server has printed what it waits for
                 # (bounded by STEP_TIMEOUT; past it the line is typed anyway, and the verdict says what
@@ -1148,7 +1321,7 @@ def run_case(case, echo, pems, tmp):
             ours_cmd += ["--next-identity"]
         ours_cmd += ["--chain", os.path.join(PKI, kind + "-leaf.der"),
                      "--key", os.path.join(PKI, kind + "-leaf.pkcs8"), "--name", KINDS[kind]]
-    ours_cmd += echo_args(case, "server", port) + case.ours_extra + [str(port)]
+    ours_cmd += echo_args(case, "server", port) + ours_auth_args(case) + case.ours_extra + [str(port)]
     ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         if not wait_listening(port, ours_proc):
@@ -1166,7 +1339,7 @@ def run_case(case, echo, pems, tmp):
             cli += ["-cipher", SUITES12[case.suite12][0]]
         if case.expect_sentinel is not None:
             cli += ["-msg"]
-        cli += case.theirs_extra
+        cli += theirs_auth_args(case) + case.theirs_extra
         if case.resume:
             cli += ["-sess_in", "/work/sess.pem", "-trace"]
             if case.resume == "early":
@@ -1246,7 +1419,7 @@ def run_resume_case(case, echo, pems, tmp):
                 srv += ["-tls1_2"]
             if case.suite12:
                 srv += ["-cipher", SUITES12[case.suite12][0]]
-            srv += case.theirs_extra
+            srv += theirs_auth_args(case) + case.theirs_extra
             cmd = [ENGINE, "run"] + (["-i"] if case.early else []) + ["--rm", "--name", name, "--network", "host",
                                                                       "-v", mount, IMAGE] + srv
             with open(out, "w") as to:
@@ -1270,7 +1443,7 @@ def run_resume_case(case, echo, pems, tmp):
                              "--resumes", str(connections - 1), "--no-echo"]
             if case.new_server:
                 ours_cmd += ["--gate", gate]
-            ours_cmd += echo_args(case, "client", port) + ["127.0.0.1", str(port)]
+            ours_cmd += echo_args(case, "client", port) + ours_auth_args(case) + ["127.0.0.1", str(port)]
             ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if case.new_server:
                 # The first server has had its one connection; another process, with ticket keys of its own, takes the next.
@@ -1333,7 +1506,7 @@ def run_resume_case(case, echo, pems, tmp):
         ours_cmd += ["--advance", str(case.advance)]
     ours_cmd += ["--chain", os.path.join(PKI, case.kind + "-leaf.der"),
                  "--key", os.path.join(PKI, case.kind + "-leaf.pkcs8"), "--name", KINDS[case.kind]]
-    ours_cmd += echo_args(case, "server", port) + [str(port)]
+    ours_cmd += echo_args(case, "server", port) + ours_auth_args(case) + [str(port)]
     ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     names = []
     results = []
@@ -1348,7 +1521,7 @@ def run_resume_case(case, echo, pems, tmp):
             alpn = case.alpn_theirs if n == 1 or case.second_alpn is None else case.second_alpn
             cli = ["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
                    "-verify_return_error", "-no_ign_eof", "-tls1_2" if case.tls12 else "-tls1_3"]
-            cli += suite_flags + case.theirs_extra
+            cli += suite_flags + theirs_auth_args(case) + case.theirs_extra
             if n == 2 and case.second_name == "":
                 cli += ["-noservername"]
             else:
@@ -1454,6 +1627,46 @@ def shell_quote(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
+def check_client_auth(case, outcome, errors, verified=None):
+    """The client authentication this library's side reports, for each connection, and, in the client
+    role, that the server verified the certificate it was sent. `verified(theirs, subject)` says
+    whether the reference's output shows it verified a chain for `subject` (s_server's by default)."""
+    if verified is None:
+        def verified(theirs, subject):
+            # -verify_return_error ends a connection whose chain fails; depth 0 names the leaf.
+            return re.search(r"^depth=0 CN ?= ?%s\s*$" % re.escape(subject), theirs, re.M) is not None
+    every = getattr(outcome, "every", None) or [outcome.ours]
+    wants = case.expect_auth if isinstance(case.expect_auth, list) else [case.expect_auth] * len(every)
+    for k, (e, want) in enumerate(zip(every, wants)):
+        if e is None or "auth" not in e:
+            errors.append("connection %d: no client authentication in our result line" % (k + 1))
+            continue
+        if e["auth"] != want:
+            errors.append("connection %d: client authentication %d, wanted %d" % (k + 1, e["auth"], want))
+            continue
+        authenticated = want == AUTH_AUTHENTICATED
+        if case.role == "server":
+            # The certificate this server took is the one s_client was given, byte for byte.
+            peer = peer_hash(case.client_id) if authenticated else "-"
+            if e["peer"] != peer:
+                errors.append("connection %d: peer certificate %s, wanted %s" % (k + 1, e["peer"], peer))
+        else:
+            # This client's one identity, or none.
+            if e["id"] != ("0" if authenticated else "-"):
+                errors.append("connection %d: identity %s, wanted %s" % (k + 1, e["id"],
+                                                                         "0" if authenticated else "-"))
+        # pha is the server's word for a chain that came after the handshake; a client always says 0.
+        want_pha = 1 if case.role == "server" and case.pha and authenticated else 0
+        if e["pha"] != want_pha:
+            errors.append("connection %d: pha=%d, wanted %d" % (k + 1, e["pha"], want_pha))
+    if case.role == "client" and AUTH_AUTHENTICATED in wants and \
+            not verified(outcome.theirs, subject_of(case.client_id)):
+        errors.append("the server did not report verifying %s" % subject_of(case.client_id))
+    if case.role == "client" and AUTH_AUTHENTICATED not in wants and \
+            any(verified(outcome.theirs, subject_of(k)) for k in list(KINDS) + ["client"]):
+        errors.append("the server reports verifying a client certificate this client did not send")
+
+
 def alerts_of(text):
     """(alert this side sent, alert it received) from the echo program's failure line."""
     m = re.search(r"alert=(\d+) peer_alert=(\d+)", text)
@@ -1475,6 +1688,11 @@ def judge(case, outcome):
         for text in case.theirs_has:
             if text not in outcome.theirs:
                 return "fail", "OpenSSL's output does not contain %r: %s" % (text, outcome.detail[:200])
+        if case.expect_auth is not None:
+            m = re.search(r"peer_alert=\d+ auth=(\d+)", outcome.ours_text)
+            if not m or int(m.group(1)) != case.expect_auth:
+                return "fail", "this side reported client authentication %s, wanted %d: %s" % (
+                    m.group(1) if m else "nothing", case.expect_auth, outcome.detail[:200])
         return "refused", "alert sent %s, received %s" % (sent, got)
     if not outcome.ok:
         return "fail", outcome.detail[:400]
@@ -1495,6 +1713,8 @@ def judge(case, outcome):
     for text in case.theirs_lacks:
         if text in outcome.theirs:
             errors.append("OpenSSL's output contains %r" % text)
+    if case.expect_auth is not None:
+        check_client_auth(case, outcome, errors)
     if case.identities and case.role == "server":
         # OpenSSL verified the chain it was sent against this kind's CA: it
         # got the identity the name asked for, or the handshake would have failed.
@@ -1734,6 +1954,56 @@ PLANTS = {
                                     "c->ticket12_acked = o->t12.session_ticket && x->ticket_count != 0 &&",
                                     "c->ticket12_acked = x->ticket_count != 0 &&",
                                     ["server/tls12-resume-none-without-tickets"]),
+    # Client authentication. The client's CertificateVerify context string (RFC 8446 section 4.4.3),
+    # which both roles use: OpenSSL refuses what this client signs, and this server what OpenSSL's signs.
+    "client-cv-label": ("src/client/verify.c",
+                        'static const char client_label[] = "TLS 1.3, client CertificateVerify";',
+                        'static const char client_label[] = "TLS 1.3, client CertificateVerifx";',
+                        ["client/clientauth-require-ed", "server/clientauth-require-ed", "client/pha-ed",
+                         "server/pha-require-ed"]),
+    # A TLS 1.2 client CertificateVerify over a transcript one byte short (RFC 5246 section 7.4.8).
+    "tls12-client-cv-transcript": ("src/client/clientauth.c",
+                                   "c->raw.buf.len, sig, GCERT_SIG_MAX, &sig_len);",
+                                   "c->raw.buf.len - 1u, sig, GCERT_SIG_MAX, &sig_len);",
+                                   ["client/tls12-clientauth-require-ed", "client/tls12-clientauth-require-rsa"]),
+    # A server that takes a client chain its checks refused: unknown issuer, past its dates, the wrong
+    # purpose, a key that may not sign.
+    "server-takes-refused-chain": ("src/client/clientauth.c",
+                                   "  if (result != GTLS_OK) {\n    return gtls_conn_fail(c, result, alert_for_chain(c, result));",
+                                   "  if (result != GTLS_OK && c->role != GTLS_ROLE_SERVER) {\n    return gtls_conn_fail(c, result, alert_for_chain(c, result));",
+                                   ["server/clientauth-refuse-unknown-ca", "server/clientauth-refuse-expired",
+                                    "server/tls12-clientauth-refuse-purpose",
+                                    "server/tls12-clientauth-refuse-key-usage"]),
+    # Under require, no certificate is refused with handshake_failure rather than certificate_required
+    # (RFC 8446 section 4.4.2.4).
+    "require-alert": ("src/client/clientauth.c",
+                      "return refuse(c, GTLS_ERR_CERT_REQUIRED, GTLS_ALERT_CERTIFICATE_REQUIRED);",
+                      "return refuse(c, GTLS_ERR_CERT_REQUIRED, GTLS_ALERT_HANDSHAKE_FAILURE);",
+                      ["server/clientauth-refuse-require-declined", "server/refuse-pha-require-declined"]),
+    # The identity a ticket carried is not reported on the resumed connection: TLS 1.3, TLS 1.2, and the
+    # client's own.
+    "server-resumed-identity": ("src/server/server.c",
+                                "  if (result == GTLS_OK) {\n    c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;\n  }\n  return result;",
+                                "  if (result == GTLS_OK) {\n    c->cauth = GTLS_CLIENT_AUTH_NOT_REQUESTED;\n  }\n  return result;",
+                                ["server/clientauth-resume-require"]),
+    "tls12-server-resumed-identity": ("src/server/server.c",
+                                      "      c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;\n    }\n    c->state = GTLS_STATE_CONNECTED;",
+                                      "      c->cauth = GTLS_CLIENT_AUTH_NOT_REQUESTED;\n    }\n    c->state = GTLS_STATE_CONNECTED;",
+                                      ["server/tls12-clientauth-resume-require"]),
+    "client-resumed-identity": ("src/client/client.c",
+                                "    c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;\n    c->cauth_identity = c->offer_identity;",
+                                "    c->cauth = GTLS_CLIENT_AUTH_NOT_REQUESTED;\n    c->cauth_identity = c->offer_identity;",
+                                ["client/clientauth-resume-require", "client/tls12-clientauth-resume-require"]),
+    # Post-handshake authentication's transcript leaves out the CertificateRequest (RFC 8446 section
+    # 4.4, "Post-Handshake"): this server's, and this client's.
+    "pha-server-transcript": ("src/client/clientauth.c",
+                              "result = gtls_transcript_update(&c->sec.pha_transcript, m.data, m.len);",
+                              "result = GTLS_OK;",
+                              ["server/pha-require-ed", "server/pha-require-rsa"]),
+    "pha-client-transcript": ("src/client/clientauth.c",
+                              "result = gtls_transcript_update(&c->sec.pha_transcript, msg, msg_len);",
+                              "result = GTLS_OK; (void)msg; (void)msg_len;",
+                              ["client/pha-ed", "client/pha-p256"]),
 }
 
 

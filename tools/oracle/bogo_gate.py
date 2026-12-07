@@ -101,7 +101,7 @@ GO_IMAGE = ("docker.io/library/golang:1.27.4-trixie"
             "@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee")
 
 MAX_WORKERS = 4         # the runner's own concurrency, at most
-PASS_FLOOR = 753          # tests that must pass; --anchors holds it equal to results.txt's count
+PASS_FLOOR = 915          # tests that must pass; --anchors holds it equal to results.txt's count
 RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
 UNKNOWN_FLAG = "a flag this shim does not know"
 
@@ -558,6 +558,20 @@ PLANTS = {
          'gtls_hkdf_expand_label(hash, base_key, hlen, "finished", NULL, 0,',
          'gtls_hkdf_expand_label(hash, base_key, hlen, "finishee", NULL, 0,'),
         ["KeyUpdate-ToClient", "KeyUpdate-ToServer"]),
+    # Client authentication. The client CertificateVerify's context string (RFC 8446 section 4.4.3), which
+    # both roles use: the runner's server refuses what the shim signs, and the shim's server what the
+    # runner signs.
+    "client-cv-label": ("client-cv-label", ["TLS13-Client-ClientAuth-RSA", "TLS13-Server-ClientAuth-RSA"]),
+    # A TLS 1.2 client CertificateVerify over a transcript one byte short (RFC 5246 section 7.4.8).
+    "tls12-client-cv-transcript": ("tls12-client-cv-transcript",
+                                   ["TLS12-Client-ClientAuth-RSA", "TLS12-Client-ClientAuth-ECDSA"]),
+    # A server that takes a client chain its checks refused (here, a leaf whose keyUsage does not allow
+    # signing).
+    "server-takes-refused-chain": ("server-takes-refused-chain",
+                                   ["ECDSAKeyUsage-Server-TLS12", "ECDSAKeyUsage-Server-TLS13"]),
+    # A required certificate that is missing refused with handshake_failure, not certificate_required
+    # (RFC 8446 section 4.4.2.4).
+    "require-alert": ("require-alert", ["RequireAnyClientCertificate-TLS13"]),
 }
 
 

@@ -39,6 +39,15 @@ floor. Every other script in the image has a `notrun` line with the reason it
 does not apply, and the gate fails when the image has a script the list does
 not name either way.
 
+Client authentication runs the same way: a block whose server options ask for
+a client certificate (`--client-auth request|require`, or `--pha` for
+post-handshake authentication) gets the issuing CA by `@PKI@/<kind>-ca.der`,
+which names the server's copy of tests/data/pki, while the scripts take the
+client's key and certificate as PEM from /pki in the container (-k, -c). Such
+a block's key carries the mode, `[client-auth require]` or `[pha request]`,
+so that one script can be pinned against a server that requires a
+certificate and one that only requests it.
+
   --discover     run the listed scripts and print, for each, the totals and
                  fail lines its result would pin (a tool for writing the
                  list; it checks nothing).
@@ -54,6 +63,7 @@ not name either way.
 """
 
 import argparse
+import atexit
 import collections
 import os
 import re
@@ -77,13 +87,14 @@ LIST = os.path.join(HERE, "tlsfuzzer-scripts.txt")
 IMAGE = os.environ.get("GHOTI_TLS_TLSFUZZER_IMAGE", "localhost/ghoti-tls-oracle-tlsfuzzer:51aad6e")
 PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
 SCRIPT_TIMEOUT = 1200
-SCRIPT_FLOOR = 142       # runs that must match their pins, every listed one
-PROBE_PASS_FLOOR = 52514 # probes that must pass, over every run whose passes are pinned
+SCRIPT_FLOOR = 174       # runs that must match their pins, every listed one
+PROBE_PASS_FLOOR = 62727 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
 
 # What the list must cover (each a `covers` word some block carries).
 COVERAGE = ("sanity12", "sanity13", "ems", "renegotiation", "clienthello", "ccs", "finished", "record-size",
-            "alerts", "ecdhe-points", "sigalgs", "hrr-keyshare", "rsa-key-transport")
+            "alerts", "ecdhe-points", "sigalgs", "hrr-keyshare", "rsa-key-transport", "client-auth12",
+            "client-auth13", "pha")
 
 
 class Entry:
@@ -102,7 +113,13 @@ class Entry:
 
     @property
     def key(self):
-        return self.script + ("" if not self.args else " " + " ".join(self.args))
+        """The script and its arguments, and the server's client-authentication mode when it has one:
+        the same script runs against a server that requests a certificate and one that requires it."""
+        k = self.script + ("" if not self.args else " " + " ".join(self.args))
+        for opt in ("--client-auth", "--pha"):
+            if opt in self.server and self.server.index(opt) + 1 < len(self.server):
+                k += " [%s %s]" % (opt.lstrip("-"), self.server[self.server.index(opt) + 1])
+        return k
 
 
 def read_list(path=LIST):
@@ -334,6 +351,20 @@ def parse(text):
             counts.get("XFAIL", 0), counts.get("XPASS", 0)), failed
 
 
+_pems = []
+
+
+def pems_dir():
+    """The test PKI as PEM (interop.py's make_pems), made once a run and mounted at /pki in each
+    script's container, for the client certificate and key a script presents (-c, -k)."""
+    if not _pems:
+        d = tempfile.mkdtemp(prefix="gtls-tlsfuzzer-pems.")
+        atexit.register(shutil.rmtree, d, True)
+        base.make_pems(d)
+        _pems.append(d)
+    return _pems[0]
+
+
 def run_entry(e, echo):
     """(rc, tlsfuzzer's output, our server's output, our server's exit status if it died, else None)."""
     port = base.free_port()
@@ -342,7 +373,8 @@ def run_entry(e, echo):
     http = [] if "no-http" in e.server else ["--http"]
     ours = [echo, "server", "--keep-serving"] + http + ["--versions", "13,12",
             "--chain", os.path.join(PKI, e.kind + "-leaf.der"), "--key", os.path.join(PKI, e.kind + "-leaf.pkcs8"),
-            "--name", KINDS[e.kind]] + [o for o in e.server if o != "no-http"] + [str(port)]
+            "--name", KINDS[e.kind]] + \
+        [o.replace("@PKI@", PKI) for o in e.server if o != "no-http"] + [str(port)]
     srv_out = tempfile.TemporaryFile()
     srv = subprocess.Popen(ours, stdout=srv_out, stderr=subprocess.STDOUT)
     name = container_name()
@@ -350,7 +382,8 @@ def run_entry(e, echo):
         if not base.wait_listening(port, srv):
             srv_out.seek(0)
             return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace"), srv.poll()
-        cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", IMAGE, "python3",
+        cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", "%s:/pki:ro,z" % pems_dir(),
+               IMAGE, "python3",
                "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(port)] + e.args
         for probe in sorted(e.excludes):
             cmd += ["-e", probe]
@@ -422,6 +455,9 @@ def run_all(entries, echo, jobs, report):
 
 # name: (an interop.py plant whose edit is made here too, or (file, old, new) of its own;
 #        the scripts, by their key in the list, that must differ from their pinned results).
+SIGS = ("-s rsa_pss_rsae_sha256 rsa_pss_rsae_sha384 rsa_pss_rsae_sha512 ecdsa_secp256r1_sha256 "
+        "ecdsa_secp384r1_sha384 ed25519 rsa_pkcs1_sha256 rsa_pkcs1_sha384 rsa_pkcs1_sha512")
+
 PLANTS = {
     # Extended master secret no longer required of a 1.2 client.
     # test-renegotiation-disabled.py has no -M at the pinned commit, so its hellos are refused for want
@@ -461,6 +497,36 @@ PLANTS = {
                                "result = gtls_finished_verify_data(hash, c->sec.schedule.s_hs, k->th, k->verify,",
                                "result = gtls_finished_verify_data(hash, c->sec.schedule.c_hs, k->th, k->verify,"),
                               ["test-tls13-conversation.py"]),
+    # Client authentication. A CertificateVerify with an empty signature refused as a decoding error
+    # rather than by its verification (RFC 8446 section 4.4.3 and RFC 5246 section 7.4.8 declare the
+    # signature `<0..2^16-1>`, so it decodes; tlsfuzzer expects decrypt_error), in both versions.
+    "cv-empty-signature": (("src/msg/msg.c",
+                            "    result = gtls_reader_vector(&r, 2, 0, 0, &sig);",
+                            "    result = gtls_reader_vector(&r, 2, 1, 0, &sig);"),
+                           ["test-certificate-verify-malformed.py -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M "
+                            "-k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -n 0 [client-auth require]",
+                            "test-tls13-eddsa-in-certificate-verify.py -k /pki/ed-key.pem -c /pki/ed-leaf.pem -n 0 "
+                            + SIGS + " [client-auth require]"]),
+    # The client CertificateVerify's context string (RFC 8446 section 4.4.3), so that this server
+    # refuses what the script signs, in the handshake and after it.
+    "client-cv-label": ("client-cv-label",
+                        ["test-tls13-certificate-verify.py -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -n 0 "
+                         + SIGS + " [client-auth require]",
+                         "test-tls13-post-handshake-auth.py -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -n 0 "
+                         "[pha request]"]),
+    # Post-handshake authentication's transcript without the server's CertificateRequest (RFC 8446
+    # section 4.4, "Post-Handshake").
+    "pha-server-transcript": ("pha-server-transcript",
+                              ["test-tls13-post-handshake-auth.py --cert-required -k /pki/rsa-key.pem "
+                               "-c /pki/rsa-leaf.pem -n 0 [pha require]",
+                               "test-tls13-post-handshake-auth.py --pha-as-reply -k /pki/rsa-key.pem "
+                               "-c /pki/rsa-leaf.pem -n 0 [pha request]"]),
+    # A required certificate that is missing refused with handshake_failure, not certificate_required
+    # (RFC 8446 section 4.4.2.4).
+    "require-alert": ("require-alert",
+                      ["test-tls13-certificate-request.py -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem "
+                       "-E key_share:SH supported_versions:SH signature_algorithms_cert:CR 47:CR "
+                       + SIGS + " [client-auth require]"]),
 }
 
 

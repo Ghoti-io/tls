@@ -60,6 +60,17 @@
  *     writes first. `-expect-early-data-reason` is checked exactly for the
  *     reasons the API establishes (early_reason); a test that expects one it
  *     cannot establish is unimplemented.
+ *   - Client authentication: a client presents the `-cert-file` credential
+ *     and each `-new-x509-credential` as its identities, and the library
+ *     chooses among them as it would for any caller. A server with
+ *     `-verify-peer` requests a certificate and one with
+ *     `-require-any-client-certificate` requires one; either checks the
+ *     chain against `-trust-cert`, names the CAs `-use-client-ca-list` gives
+ *     (none otherwise, as BoringSSL does), and `-expect-peer-cert-file` is
+ *     checked against the certificate it took. A client is shown the
+ *     request through its identity-selection callback, which checks
+ *     `-expect-client-ca-list` and `-expect-certificate-types` and sends the
+ *     identity the library would.
  *   - `-resume-count N` asks for N more connections, each offering the
  *     session the one before it was sent (a client) or resuming under the
  *     ticket key the first used (a server). A flag written `-on-initial-X`,
@@ -286,6 +297,12 @@ typedef struct Conf {
   const char * expect_peer_cert_file;
   int expect_no_peer_cert;
   int implicit_handshake;
+  int verify_peer;            /* a server's -verify-peer: it requests a certificate */
+  int require_any;            /* a server's -require-any-client-certificate: it requires one */
+  const char * use_ca_list;   /* a server's -use-client-ca-list */
+  const char * expect_ca_list; /* a client's -expect-client-ca-list */
+  const char * expect_cert_types; /* a client's -expect-certificate-types, base64 */
+  int old_cert_cb;            /* a client's -use-old-client-cert-callback */
 } Conf;
 
 typedef struct Item {
@@ -369,6 +386,9 @@ SET_BOOL(f_key_update, key_update)
 SET_BOOL(f_key_update_before_read, key_update_before_read)
 SET_BOOL(f_expect_no_peer_cert, expect_no_peer_cert)
 SET_BOOL(f_implicit_handshake, implicit_handshake)
+SET_BOOL(f_verify_peer, verify_peer)
+SET_BOOL(f_require_any, require_any)
+SET_BOOL(f_old_cert_cb, old_cert_cb)
 
 static int f_nothing(Conf * c, const char * name, const char * value) {
   (void)c;
@@ -605,6 +625,9 @@ SET_STR(f_expect_alpn, expect_alpn)
 SET_STR(f_expect_server_name, expect_server_name)
 SET_STR(f_expect_early_reason, expect_early_reason)
 SET_STR(f_expect_peer_cert_file, expect_peer_cert_file)
+SET_STR(f_use_ca_list, use_ca_list)
+SET_STR(f_expect_ca_list, expect_ca_list)
+SET_STR(f_expect_cert_types, expect_cert_types)
 
 #define SET_INT(fn, field, lo, hi) \
   static int fn(Conf * c, const char * name, const char * value) { \
@@ -632,7 +655,10 @@ static int f_expect_cred(Conf * c, const char * name, const char * value) {
 }
 
 /* Reasons, each said once. */
-#define WHY_CLIENT_AUTH "this shim does not configure client authentication: it gives the library no client identity and no client_auth mode"
+#define WHY_ONE_SIG_LIST "a context has one signature-scheme list (sig_algs), which it both offers and signs with: a client's signing list apart from the one it offers, or a server's CertificateRequest list apart from the one it signs with, cannot be set"
+#define WHY_SHA256_CLIENT_CERT "keeping only the SHA-256 of a client's certificate is BoringSSL's own: the library keeps the chain"
+#define WHY_OTHER_ROLE "a client-authentication flag of the other role"
+#define WHY_NO_CALLBACK_WITHOUT_ID "the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have"
 #define WHY_DTLS "DTLS is not built"
 #define WHY_QUIC "the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport"
 #define WHY_RENEG "renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)"
@@ -726,13 +752,13 @@ static const FlagDef FLAGS[] = {
     {"-initial-timeout-duration-ms", 1, NULL, WHY_DTLS},
     {"-srtp-profiles", 1, NULL, WHY_SRTP},
     {"-quic", 0, NULL, WHY_QUIC},
-    {"-require-any-client-certificate", 0, NULL, WHY_CLIENT_AUTH},
-    {"-use-client-ca-list", 1, NULL, WHY_CLIENT_AUTH},
-    {"-expect-client-ca-list", 1, NULL, WHY_CLIENT_AUTH},
-    {"-expect-certificate-types", 1, NULL, WHY_CLIENT_AUTH},
-    {"-use-old-client-cert-callback", 0, NULL, WHY_CLIENT_AUTH},
-    {"-retain-only-sha256-client-cert", 0, NULL, WHY_CLIENT_AUTH},
-    {"-expect-sha256-client-cert", 0, NULL, WHY_CLIENT_AUTH},
+    {"-require-any-client-certificate", 0, f_require_any, NULL},
+    {"-use-client-ca-list", 1, f_use_ca_list, NULL},
+    {"-expect-client-ca-list", 1, f_expect_ca_list, NULL},
+    {"-expect-certificate-types", 1, f_expect_cert_types, NULL},
+    {"-use-old-client-cert-callback", 0, f_old_cert_cb, NULL},
+    {"-retain-only-sha256-client-cert", 0, NULL, WHY_SHA256_CLIENT_CERT},
+    {"-expect-sha256-client-cert", 0, NULL, WHY_SHA256_CLIENT_CERT},
     {"-renegotiate-freely", 0, NULL, WHY_RENEG},
     {"-renegotiate-once", 0, NULL, WHY_RENEG},
     {"-renegotiate-ignore", 0, NULL, WHY_RENEG},
@@ -880,7 +906,7 @@ static const FlagDef FLAGS[] = {
     {"-write-hint-trace", 1, NULL, WHY_SHIM_ONLY},
     {"-wait-for-debugger", 0, NULL, WHY_SHIM_ONLY},
     {"-fuzzer-mode", 0, NULL, WHY_SHIM_ONLY},
-    {"-verify-peer", 0, NULL, NULL},   /* decided by role, below */
+    {"-verify-peer", 0, f_verify_peer, NULL},
     {"-send-alert", 0, NULL, "the API sends only the alerts the library decides on"},
     {"-handshake-never-done", 0, NULL, WHY_SHIM_ONLY},
     {"-handshake-twice", 0, NULL, WHY_SHIM_ONLY},
@@ -971,7 +997,6 @@ static int parse_args(int argc, char ** argv, Args * a) {
     if (word_is(base, "-verify-peer")) {
       a->verify_peer = 1;
       a->verify_peer_scoped |= scope != SCOPE_ALL;
-      continue;
     }
     if (def->apply == NULL) {
       return unimplemented(arg, def->why);
@@ -1015,10 +1040,7 @@ static int parse_args(int argc, char ** argv, Args * a) {
     say("gtls: no -port\n");
     return 1;
   }
-  if (a->verify_peer && a->server) {
-    return unimplemented("-verify-peer", WHY_CLIENT_AUTH);
-  }
-  if (a->verify_peer_scoped) {
+  if (a->verify_peer_scoped && !a->server) {
     /* A client always checks the server's chain, so a -verify-peer scoped to
      * some connections cannot leave the others unchecked. */
     return unimplemented("-verify-peer", "a client always verifies the server, so -verify-peer cannot be scoped to some connections");
@@ -1137,13 +1159,19 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
     return unimplemented("-no-ticket", "a client always asks for a ticket");
   }
   if (c->server && c->verify_count != 0) {
-    return unimplemented("-verify-prefs", WHY_CLIENT_AUTH);
+    return unimplemented("-verify-prefs", WHY_ONE_SIG_LIST);
   }
-  if (!c->server && (c->signing_count != 0 || c->legacy.cert != NULL || c->cred_count != 0)) {
-    return unimplemented("-cert-file", WHY_CLIENT_AUTH);
+  if (!c->server && c->signing_count != 0) {
+    return unimplemented("-signing-prefs", WHY_ONE_SIG_LIST);
   }
-  if (c->server && c->expect_peer_cert_file != NULL) {
-    return unimplemented("-expect-peer-cert-file", WHY_CLIENT_AUTH);
+  if (c->server && (c->expect_ca_list != NULL || c->expect_cert_types != NULL || c->old_cert_cb)) {
+    return unimplemented(c->expect_ca_list != NULL ? "-expect-client-ca-list"
+            : c->expect_cert_types != NULL ? "-expect-certificate-types" : "-use-old-client-cert-callback",
+        WHY_OTHER_ROLE);
+  }
+  if (!c->server && (c->require_any || c->use_ca_list != NULL)) {
+    return unimplemented(c->require_any ? "-require-any-client-certificate" : "-use-client-ca-list",
+        WHY_OTHER_ROLE);
   }
   for (size_t k = 0; k < c->cred_count; k++) {
     if (c->creds[k].cert == NULL || c->creds[k].key == NULL) {
@@ -1332,6 +1360,16 @@ static int accept_early(void * user, const unsigned char id[32], int64_t issued,
   return 1;
 }
 
+/** What a client was asked for: the CertificateRequest its selection callback was shown. */
+typedef struct SeenRequest {
+  int seen;
+  unsigned char authorities[65535]; /* as much as either version's list can carry */
+  size_t authorities_len;
+  unsigned char types[255];         /* as many as a TLS 1.2 request can carry */
+  size_t type_count;
+  int too_long;                     /* a list did not fit: no expectation can be met */
+} SeenRequest;
+
 typedef struct Ctx {
   GTLS_Context * context;
   GCERT_TrustStore * trust;
@@ -1339,6 +1377,11 @@ typedef struct Ctx {
   size_t id_count;
   int legacy_index;           /* where the -cert-file credential is among the identities, or -1 */
   const char * alpn[MAX_LIST];
+  unsigned char * ca_names[MAX_LIST]; /* a server's -use-client-ca-list, DER */
+  const void * ca_views[MAX_LIST];  /* the same, as the config takes them */
+  size_t ca_name_lens[MAX_LIST];
+  size_t ca_name_count;
+  SeenRequest seen;
 } Ctx;
 
 static void free_ctx(Ctx * x) {
@@ -1347,7 +1390,184 @@ static void free_ctx(Ctx * x) {
   for (size_t i = 0; i < x->id_count; i++) {
     free_loaded(&x->ids[i]);
   }
+  for (size_t i = 0; i < x->ca_name_count; i++) {
+    free(x->ca_names[i]);
+  }
   memset(x, 0, sizeof *x);
+}
+
+static int hex_value(int ch) {
+  if (ch >= '0' && ch <= '9') {
+    return ch - '0';
+  }
+  if (ch >= 'a' && ch <= 'f') {
+    return ch - 'a' + 10;
+  }
+  if (ch >= 'A' && ch <= 'F') {
+    return ch - 'A' + 10;
+  }
+  return -1;
+}
+
+/**
+ * The runner's list of DER values (`-use-client-ca-list`,
+ * `-expect-client-ca-list`): hex, separated by commas; `<NULL>` and
+ * `<EMPTY>` are no names at all. Each name is passed to @p put. Returns 0,
+ * or -1 for a value that is not such a list.
+ */
+static int der_list(const char * v, int (*put)(void * user, const unsigned char * der, size_t len), void * user) {
+  unsigned char buf[4096];
+
+  if (word_is(v, "<NULL>") || word_is(v, "<EMPTY>")) {
+    return 0;
+  }
+  while (*v != 0) {
+    size_t n = 0;
+
+    while (*v != 0 && *v != ',') {
+      int hi = hex_value((unsigned char)v[0]);
+      int lo = v[1] != 0 ? hex_value((unsigned char)v[1]) : -1;
+
+      if (hi < 0 || lo < 0 || n >= sizeof buf) {
+        return -1;
+      }
+      buf[n++] = (unsigned char)(hi * 16 + lo);
+      v += 2;
+    }
+    if (n == 0 || put(user, buf, n) != 0) {
+      return -1;
+    }
+    if (*v == ',') {
+      v++;
+    }
+  }
+  return 0;
+}
+
+static int put_ca_name(void * user, const unsigned char * der, size_t len) {
+  Ctx * x = user;
+
+  if (x->ca_name_count >= MAX_LIST || (x->ca_names[x->ca_name_count] = malloc(len)) == NULL) {
+    return -1;
+  }
+  memcpy(x->ca_names[x->ca_name_count], der, len);
+  x->ca_name_lens[x->ca_name_count] = len;
+  x->ca_name_count++;
+  return 0;
+}
+
+typedef struct WireList {
+  unsigned char data[16384];
+  size_t len;
+} WireList;
+
+/** A name as certificate_authorities carries it: a 2-byte length, then the DER. */
+static int put_wire_name(void * user, const unsigned char * der, size_t len) {
+  WireList * w = user;
+
+  if (len > 0xffffu || w->len + 2u + len > sizeof w->data) {
+    return -1;
+  }
+  w->data[w->len++] = (unsigned char)(len >> 8);
+  w->data[w->len++] = (unsigned char)len;
+  memcpy(w->data + w->len, der, len);
+  w->len += len;
+  return 0;
+}
+
+/** Standard base64 with padding (the runner's base64FlagValue). Returns the length, or -1. */
+static long base64_decode(const char * in, unsigned char * out, size_t cap) {
+  static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  unsigned long acc = 0;
+  int bits = 0;
+  size_t n = 0;
+
+  for (; *in != 0 && *in != '='; in++) {
+    const char * at = strchr(alphabet, *in);
+
+    if (at == NULL) {
+      return -1;
+    }
+    acc = (acc << 6) | (unsigned long)(at - alphabet);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      if (n >= cap) {
+        return -1;
+      }
+      out[n++] = (unsigned char)(acc >> bits);
+    }
+  }
+  return (long)n;
+}
+
+/**
+ * A client's identity choice, installed only to see the CertificateRequest
+ * (-expect-client-ca-list, -expect-certificate-types) or because BoringSSL's
+ * test asks for its older certificate callback (-use-old-client-cert-callback,
+ * which in this API is the same selection): it records the request and
+ * sends what the library would.
+ */
+static int see_request(void * user, const GTLS_Conn * conn, const GTLS_CertRequestInfo * request, size_t * choice) {
+  SeenRequest * seen = user;
+
+  (void)conn;
+  seen->seen = 1;
+  seen->too_long = 0;
+  seen->authorities_len = 0;
+  if (request->authorities != NULL) {
+    if (request->authorities_len <= sizeof seen->authorities) {
+      memcpy(seen->authorities, request->authorities, request->authorities_len);
+      seen->authorities_len = request->authorities_len;
+    } else {
+      seen->too_long = 1;
+    }
+  }
+  seen->type_count = 0;
+  if (request->certificate_types != NULL) {
+    if (request->certificate_type_count <= sizeof seen->types) {
+      memcpy(seen->types, request->certificate_types, request->certificate_type_count);
+      seen->type_count = request->certificate_type_count;
+    } else {
+      seen->too_long = 1;
+    }
+  }
+  if (request->suggested == GTLS_NO_IDENTITY) {
+    return 0;
+  }
+  *choice = request->suggested;
+  return 1;
+}
+
+/** Load the -cert-file credential and each -new-x509-credential, as identities. Returns 0, or 1. */
+static int load_identities(const Conf * c, Ctx * x, GTLS_Identity * identity) {
+  size_t k = 0;
+
+  for (size_t i = 0; i < c->cred_count; i++, k++) {
+    if (load_cred(&c->creds[i], &x->ids[k]) != 0) {
+      x->id_count = k + 1;
+      say("gtls: could not load the credential %s\n", c->creds[i].cert);
+      return 1;
+    }
+  }
+  if (c->legacy.cert != NULL && c->legacy.key != NULL) {
+    if (load_cred(&c->legacy, &x->ids[k]) != 0) {
+      x->id_count = k + 1;
+      say("gtls: could not load %s\n", c->legacy.cert);
+      return 1;
+    }
+    x->legacy_index = (int)k;
+    k++;
+  }
+  x->id_count = k;
+  for (size_t i = 0; i < k; i++) {
+    memset(&identity[i], 0, sizeof identity[i]);
+    identity[i].chain = x->ids[i].chain;
+    identity[i].chain_lens = x->ids[i].lens;
+    identity[i].chain_count = x->ids[i].count;
+    identity[i].key = x->ids[i].key;
+  }
+  return 0;
 }
 
 /** Make the context of one connection. Returns 0, or the status to exit with. */
@@ -1376,39 +1596,48 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
     config.tls12_suites = c->suites12;
     config.tls12_suite_count = c->suite12_count;
   }
+  if (load_identities(c, x, identity) != 0) {
+    return 1;
+  }
   if (c->server) {
-    size_t k = 0;
-
-    for (size_t i = 0; i < c->cred_count; i++, k++) {
-      if (load_cred(&c->creds[i], &x->ids[k]) != 0) {
-        x->id_count = k + 1;
-        say("gtls: could not load the credential %s\n", c->creds[i].cert);
-        return 1;
-      }
-    }
-    if (c->legacy.cert != NULL && c->legacy.key != NULL) {
-      if (load_cred(&c->legacy, &x->ids[k]) != 0) {
-        x->id_count = k + 1;
-        say("gtls: could not load %s\n", c->legacy.cert);
-        return 1;
-      }
-      x->legacy_index = (int)k;
-      k++;
-    }
-    x->id_count = k;
-    if (k == 0) {
+    if (x->id_count == 0) {
       say("gtls: a server with no credential\n");
       return 1;
     }
-    for (size_t i = 0; i < k; i++) {
-      memset(&identity[i], 0, sizeof identity[i]);
-      identity[i].chain = x->ids[i].chain;
-      identity[i].chain_lens = x->ids[i].lens;
-      identity[i].chain_count = x->ids[i].count;
-      identity[i].key = x->ids[i].key;
-    }
     config.identities = identity;
-    config.identity_count = k;
+    config.identity_count = x->id_count;
+    if (c->verify_peer || c->require_any) {
+      /* -verify-peer asks for a certificate and goes on without one;
+       * -require-any-client-certificate refuses a client with none. The
+       * chain is checked against -trust-cert, which the runner gives
+       * whenever its client holds a credential: the root that issued it.
+       * With none, the store is empty, and a client that sends a chain is
+       * refused (BoringSSL's test shim takes any chain there). */
+      if (gcert_trust_new(NULL, NULL, &x->trust) != GCERT_OK ||
+          (c->trust != NULL && *c->trust != 0 && gcert_trust_add_file(x->trust, c->trust, NULL, NULL) != GCERT_OK)) {
+        say("gtls: could not load the trust anchor %s\n", c->trust != NULL ? c->trust : "(none)");
+        return 1;
+      }
+      config.trust = x->trust;
+      config.client_auth = c->require_any ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST;
+      /* BoringSSL names no CAs unless told to (-use-client-ca-list); `<NULL>`
+       * and `<EMPTY>` are that list empty. */
+      config.ca_hints = GTLS_CA_HINTS_NONE;
+      if (c->use_ca_list != NULL) {
+        if (der_list(c->use_ca_list, put_ca_name, x) != 0) {
+          return unimplemented("-use-client-ca-list", "a CA list that is not hex DER names separated by commas");
+        }
+        if (x->ca_name_count != 0) {
+          config.ca_hints = GTLS_CA_HINTS_LIST;
+          for (size_t i = 0; i < x->ca_name_count; i++) {
+            x->ca_views[i] = x->ca_names[i];
+          }
+          config.ca_hint_names = x->ca_views;
+          config.ca_hint_name_lens = x->ca_name_lens;
+          config.ca_hint_count = x->ca_name_count;
+        }
+      }
+    }
     if (c->signing_count != 0) {
       config.sig_algs = c->signing;
       config.sig_alg_count = c->signing_count;
@@ -1437,6 +1666,19 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
       return 1;
     }
     config.trust = x->trust;
+    if (x->id_count != 0) {
+      config.identities = identity;
+      config.identity_count = x->id_count;
+    }
+    if (c->expect_ca_list != NULL || c->expect_cert_types != NULL || c->old_cert_cb) {
+      if (x->id_count == 0) {
+        return unimplemented(c->expect_ca_list != NULL ? "-expect-client-ca-list"
+                : c->expect_cert_types != NULL ? "-expect-certificate-types" : "-use-old-client-cert-callback",
+            WHY_NO_CALLBACK_WITHOUT_ID);
+      }
+      config.select_identity = see_request;
+      config.select_identity_user = &x->seen;
+    }
     /* The runner's server expects the client's dummy change_cipher_spec in every
      * TLS 1.3 handshake, which RFC 8446 appendix D.4 makes part of
      * compatibility mode: the client is in it. */
@@ -1827,8 +2069,60 @@ static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int
     size_t index = 0;
     int want = c->expect_cred == -1 ? x->legacy_index : c->expect_cred;
 
-    if (gtls_conn_identity(conn, &index) != GTLS_OK || (int)index != want) {
-      say("gtls: check failed: credential %zu, expected %d\n", index, want);
+    if (c->server) {
+      if (gtls_conn_identity(conn, &index) != GTLS_OK || (int)index != want) {
+        say("gtls: check failed: credential %zu, expected %d\n", index, want);
+        return 1;
+      }
+    } else {
+      /* A client's credential is the identity it answered a request with;
+       * -1 with no -cert-file is none at all. */
+      GTLS_ClientAuthStatus status = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+
+      index = GTLS_NO_IDENTITY;
+      (void)gtls_conn_client_auth(conn, &status, &index);
+      if (want < 0 ? index != GTLS_NO_IDENTITY : index != (size_t)want) {
+        say("gtls: check failed: client credential %d, expected %d\n",
+            index == GTLS_NO_IDENTITY ? -1 : (int)index, want);
+        return 1;
+      }
+    }
+  }
+  if (c->expect_ca_list != NULL) {
+    WireList want;
+
+    want.len = 0;
+    if (der_list(c->expect_ca_list, put_wire_name, &want) != 0) {
+      say("gtls: bad -expect-client-ca-list\n");
+      return 1;
+    }
+    if (!x->seen.seen || x->seen.too_long) {
+      say("gtls: check failed: %s\n", x->seen.seen ? "the request's lists did not fit the shim's record of them"
+                                                     : "no CertificateRequest was seen");
+      return 1;
+    }
+    if (x->seen.authorities_len != want.len ||
+        (want.len != 0 && memcmp(x->seen.authorities, want.data, want.len) != 0)) {
+      say("gtls: check failed: the request named other CAs (%zu bytes, expected %zu)\n", x->seen.authorities_len,
+          want.len);
+      return 1;
+    }
+  }
+  if (c->expect_cert_types != NULL) {
+    unsigned char want[255];
+    long n = base64_decode(c->expect_cert_types, want, sizeof want);
+
+    if (n < 0) {
+      say("gtls: bad -expect-certificate-types\n");
+      return 1;
+    }
+    if (!x->seen.seen || x->seen.too_long) {
+      say("gtls: check failed: %s\n", x->seen.seen ? "the request's lists did not fit the shim's record of them"
+                                                     : "no CertificateRequest was seen");
+      return 1;
+    }
+    if (x->seen.type_count != (size_t)n || (n != 0 && memcmp(x->seen.types, want, (size_t)n) != 0)) {
+      say("gtls: check failed: the request's certificate_types differ\n");
       return 1;
     }
   }

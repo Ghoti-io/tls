@@ -29,6 +29,19 @@ update (1.3), and the refusals: a peer without extended master secret
 protocol, and a name that does not match. A refusal counts in the denominator
 with the alert it was given.
 
+Client authentication in both roles and both versions: this library's server
+with --client-auth takes a certificate from `gnutls-cli --x509certfile
+--x509keyfile` of each key kind, goes on without one under request, and
+refuses each certificate it must (none under require, an unknown issuer, past
+its dates, another purpose, a key that may not sign, its policy) with its own
+alert; this library's client presents each identity to `gnutls-serv
+--verify-client-cert` (with --require-client-cert for require), which must
+report trusting it, and meets its refusals. A session resumed by ticket
+carries the identity, and this library's server asks a `gnutls-cli
+--post-handshake-auth` after the handshake (--pha). Where GnuTLS chooses an
+alert of its own (decode_error for a missing TLS 1.2 certificate, and
+access_denied for every chain it does not trust) the case pins it and says so.
+
 Two things GnuTLS can do that this library does not are cases too, with the
 refusal they meet: gnutls-serv asks for a client certificate unless told not
 to (-a), and gnutls-cli renegotiates when asked (-e). What GnuTLS has no
@@ -69,8 +82,8 @@ DIFFERENCES = os.path.join(HERE, "DIFFERENCES.gnutls")
 IMAGE = os.environ.get("GHOTI_TLS_GNUTLS_IMAGE", "localhost/ghoti-tls-oracle-gnutls:3.8.9")
 PIN = "GnuTLS 3.8.9 nettle 3.10.1"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 162   # cases a full run must have run
-PASS_FLOOR = 131         # and how many of them must have interoperated
+POPULATION_FLOOR = 215   # cases a full run must have run
+PASS_FLOOR = 166         # and how many of them must have interoperated
 KINDS = base.KINDS
 
 # Priority strings. Each case's string is one of these with its own additions; the run prints it.
@@ -123,7 +136,8 @@ class Case:
     def __init__(self, role, name, version, priority, kind="ed", ours=(), theirs=(), expect="ok",
                  suite=None, group=None, scheme=None, alpn="", retried=0, resumed=None, key_update=False,
                  renegotiate=False, our_alert=None, peer_alert=None, theirs_has=(), ours_has=(),
-                 cert_request=False, server_name=None, verify_name=None, declared=None):
+                 cert_request=False, server_name=None, verify_name=None, declared=None, client_id=None,
+                 client_auth=None, client_ca=None, pha=False, expect_auth=None):
         self.role = role                # "client": our client, gnutls-serv; "server": our server, gnutls-cli
         self.name = "%s/%s" % (role, name)
         self.version = version          # what must be negotiated: "13" or "12"; for a refusal, what is tried
@@ -148,6 +162,15 @@ class Case:
         self.server_name = server_name or KINDS[kind]
         self.verify_name = verify_name     # gnutls-cli --verify-hostname, when not the server name
         self.declared = declared        # why this case differs from what the RFC asks, if it does
+        # Client authentication, as in interop.py's Case: the identity the client holds, the server's
+        # mode ("request": gnutls-serv without -a; "require": --require-client-cert; this library's
+        # --client-auth, or its --pha when `pha`), the anchor the server checks it against, and the
+        # status this library's side must report for each connection.
+        self.client_id = client_id
+        self.client_auth = client_auth
+        self.client_ca = client_ca or (base.ca_of(client_id) if client_id else "client")
+        self.pha = pha
+        self.expect_auth = expect_auth
 
 
 def population():
@@ -155,6 +178,73 @@ def population():
     for role in ("client", "server"):
         cases += population13(role)
         cases += population12(role)
+    cases += population_client_auth()
+    return cases
+
+
+def population_client_auth():
+    """Client authentication against GnuTLS, in both roles and both versions: each key kind as the
+    client's identity, request and require, no identity, each reason a server refuses a certificate,
+    resumption carrying the identity, and post-handshake authentication (gnutls-cli
+    --post-handshake-auth against this library's server; gnutls-serv has no way to ask after the
+    handshake, so this library's client answering is measured against OpenSSL alone)."""
+    cases = []
+    A = base.AUTH_AUTHENTICATED
+    for v, pri in (("13", P13), ("12", P12)):
+        def c(role, name, **kw):
+            kw.setdefault("version", v)
+            kw.setdefault("priority", pri)
+            if v == "12":
+                kw["ours"] = ["--versions", "12"] + list(kw.get("ours", []))
+            cases.append(Case(role, "tls%s-clientauth-%s" % (v, name), **kw))
+        # This library's server; gnutls-cli presents the identity (--x509certfile, --x509keyfile).
+        for ident in list(KINDS) + ["client"]:
+            c("server", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
+        c("server", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
+        c("server", "request-declined", client_auth="request", expect_auth=base.AUTH_DECLINED)
+        c("server", "refuse-require-declined", client_auth="require", expect="refuse",
+          our_alert=116 if v == "13" else 40, expect_auth=base.AUTH_REFUSED)
+        c("server", "refuse-unknown-ca", client_auth="require", client_id="ed", client_ca="p256",
+          expect="refuse", our_alert=48, expect_auth=base.AUTH_REFUSED)
+        c("server", "refuse-expired", client_auth="require", client_id="client-expired", expect="refuse",
+          our_alert=45, expect_auth=base.AUTH_REFUSED)
+        c("server", "refuse-purpose", client_auth="require", client_id="client-serverauth", expect="refuse",
+          our_alert=43, expect_auth=base.AUTH_REFUSED)
+        if v == "13":
+            # Under TLS 1.2 gnutls-cli will not sign with a key its certificate's keyUsage forbids to
+            # sign ("Key usage violation"), and ends its own handshake with internal_error before this
+            # server sees a CertificateVerify, so the case would measure GnuTLS (OpenSSL's client sends
+            # it, and interop.py has the case in both versions).
+            c("server", "refuse-key-usage", client_auth="require", client_id="client-nosign", expect="refuse",
+              our_alert=43, expect_auth=base.AUTH_REFUSED)
+        c("server", "refuse-policy", client_auth="request", client_id="client", ours=["--refuse-peer"],
+          expect="refuse", our_alert=49, expect_auth=base.AUTH_REFUSED)
+        c("server", "resume-require", client_auth="require", client_id="ed", resumed=True, expect_auth=[A, A])
+        # This library's client; gnutls-serv asks (without -a), and with --require-client-cert insists.
+        for ident in list(KINDS) + ["client"]:
+            c("client", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
+        c("client", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
+        c("client", "request-no-identity", client_auth="request",
+          expect_auth=base.AUTH_DECLINED_NONE_CONFIGURED)
+        # GnuTLS ends a TLS 1.2 handshake whose required certificate is missing with decode_error, not
+        # handshake_failure; gnutls-cli is answered the same way, so it is GnuTLS's choice.
+        c("client", "refuse-require-no-identity", client_auth="require", expect="refuse",
+          peer_alert=116 if v == "13" else 50, expect_auth=base.AUTH_DECLINED_NONE_CONFIGURED)
+        # gnutls-serv --verify-client-cert ends a handshake whose client chain it does not trust with
+        # access_denied, whatever the reason (an unknown issuer, past its dates), and says only "Error in
+        # the certificate" of it; that it refused is the evidence, the alert is GnuTLS's choice.
+        c("client", "refuse-unknown-ca", client_auth="require", client_id="ed", client_ca="p256",
+          expect="refuse", peer_alert=49, theirs_has=["Error in the certificate"])
+        c("client", "refuse-expired", client_auth="require", client_id="client-expired", expect="refuse",
+          peer_alert=49, theirs_has=["Error in the certificate"])
+        c("client", "resume-require", client_auth="require", client_id="ed", resumed=True, expect_auth=[A, A])
+    for ident in ("ed", "rsa"):
+        cases.append(Case("server", "tls13-pha-require-%s" % ident, "13", P13, pha=True, client_id=ident,
+                          expect_auth=A))
+    cases.append(Case("server", "tls13-pha-request-declined", "13", P13, pha=True, client_auth="request",
+                      expect_auth=base.AUTH_DECLINED))
+    cases.append(Case("server", "tls13-refuse-pha-require-declined", "13", P13, pha=True, expect="refuse",
+                      our_alert=116, expect_auth=base.AUTH_REFUSED))
     return cases
 
 
@@ -377,8 +467,14 @@ def run_case(case, echo, pems):
     if case.role == "client":
         srv = ["gnutls-serv", "--echo", "-p", str(port), "--x509certfile", "/pki/%s-leaf.pem" % case.kind,
                "--x509keyfile", "/pki/%s-key.pem" % case.kind, "--priority", case.priority]
-        if not case.cert_request:
+        if not case.cert_request and not case.client_auth:
             srv += ["-a"]
+        if case.client_auth:
+            # --verify-client-cert ends a handshake whose client chain does not verify against
+            # --x509cafile; --require-client-cert ends one without a chain.
+            srv += ["--x509cafile", "/pki/%s-ca.pem" % case.client_ca, "--verify-client-cert"]
+            if case.client_auth == "require":
+                srv += ["--require-client-cert"]
         srv += case.theirs
         out = tempfile.NamedTemporaryFile(prefix="gtls-gnutls-serv.", delete=False)
         proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE] + srv,
@@ -392,7 +488,7 @@ def run_case(case, echo, pems):
                 ours += ["--key-update", "--expect", "hello\nhello"]
             if case.resumed is not None:
                 ours += ["--resume"]
-            ours += case.ours + ["127.0.0.1", str(port)]
+            ours += base.ours_auth_args(case) + case.ours + ["127.0.0.1", str(port)]
             try:
                 r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
                 ours_text, rc = r.stdout + r.stderr, r.returncode
@@ -418,7 +514,7 @@ def run_case(case, echo, pems):
             "--key", os.path.join(PKI, case.kind + "-leaf.pkcs8"), "--name", KINDS[case.kind]]
     if case.resumed is not None:
         ours += ["--tickets", "1", "--connections", "2"]
-    ours += case.ours + [str(port)]
+    ours += base.ours_auth_args(case) + case.ours + [str(port)]
     ours_proc = subprocess.Popen(ours, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     typist = None
     out, err, theirs = "", "", ""
@@ -435,6 +531,11 @@ def run_case(case, echo, pems):
             cli += ["--inline-commands"]
         if case.renegotiate:
             cli += ["-e"]
+        if case.client_id:
+            cli += ["--x509certfile", "/pki/%s-leaf.pem" % case.client_id,
+                    "--x509keyfile", "/pki/%s-key.pem" % case.client_id]
+        if case.pha:
+            cli += ["--post-handshake-auth"]
         cli += case.theirs + ["127.0.0.1"]
         typist = base.Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
                               IMAGE] + cli)
@@ -573,6 +674,13 @@ def check_resumption(case, o, errors):
             errors.append("gnutls-cli did not complete both handshakes")
 
 
+def client_verified(theirs, subject):
+    """gnutls-serv, with --verify-client-cert, prints the client's chain and its verdict on it; a chain
+    it does not trust ends the handshake."""
+    return re.search(r"Subject: CN=%s\b" % re.escape(subject), theirs) is not None and \
+        "- Status: The certificate is trusted." in theirs
+
+
 def judge(case, o):
     """('pass'|'refused'|'fail', detail)."""
     if case.expect == "refuse":
@@ -591,6 +699,11 @@ def judge(case, o):
         for text in case.ours_has:
             if text not in o.ours_text:
                 return "fail", "our output does not contain %r: %s" % (text, o.detail[:200])
+        if case.expect_auth is not None:
+            m = re.search(r"peer_alert=\d+ auth=(\d+)", o.ours_text)
+            if not m or int(m.group(1)) != case.expect_auth:
+                return "fail", "this side reported client authentication %s, wanted %d: %s" % (
+                    m.group(1) if m else "nothing", case.expect_auth, o.detail[:200])
         return "refused", "alert sent %s, received %s" % (sent, got)
     if not o.ok:
         return "fail", o.detail[:400]
@@ -606,6 +719,8 @@ def judge(case, o):
     for text in case.theirs_has:
         if text not in o.theirs:
             errors.append("GnuTLS's output does not contain %r" % text)
+    if case.expect_auth is not None:
+        base.check_client_auth(case, o, errors, verified=client_verified)
     if errors:
         return "fail", "; ".join(errors)
     return "pass", ""
@@ -654,6 +769,21 @@ PLANTS = {
     "tls12-server-sentinel-only-dual": ("tls12-server-sentinel-only-dual", ["server/tls12-only-to-a-dual-client"]),
     "tls12-server-resume-master": ("tls12-server-resume-master", ["server/tls12-resume", "server/tls12-resume-alpn",
                                                                   "server/tls12-resume-dual"]),
+    "client-cv-label": ("client-cv-label", ["client/tls13-clientauth-require-ed", "server/tls13-clientauth-require-ed",
+                                            "server/tls13-pha-require-ed"]),
+    "tls12-client-cv-transcript": ("tls12-client-cv-transcript", ["client/tls12-clientauth-require-ed",
+                                                                  "client/tls12-clientauth-require-rsa"]),
+    "server-takes-refused-chain": ("server-takes-refused-chain", ["server/tls13-clientauth-refuse-unknown-ca",
+                                                                  "server/tls12-clientauth-refuse-expired",
+                                                                  "server/tls13-clientauth-refuse-key-usage",
+                                                                  "server/tls12-clientauth-refuse-purpose"]),
+    "require-alert": ("require-alert", ["server/tls13-clientauth-refuse-require-declined",
+                                        "server/tls13-refuse-pha-require-declined"]),
+    "server-resumed-identity": ("server-resumed-identity", ["server/tls13-clientauth-resume-require"]),
+    "tls12-server-resumed-identity": ("tls12-server-resumed-identity", ["server/tls12-clientauth-resume-require"]),
+    "client-resumed-identity": ("client-resumed-identity", ["client/tls13-clientauth-resume-require",
+                                                            "client/tls12-clientauth-resume-require"]),
+    "pha-server-transcript": ("pha-server-transcript", ["server/tls13-pha-require-ed", "server/tls13-pha-require-rsa"]),
 }
 
 

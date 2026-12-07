@@ -48,3 +48,35 @@ alone); TLS 1.3 has no scheme for it.
    extendedKeyUsage=clientAuth)
 
 then DER for both certificates and an unencrypted PKCS#8 DER for the leaf key.
+
+client-ca.der and the client-*-leaf files are made here, with OpenSSL 3.5,
+for the client-authentication oracle cases: a P-256 CA ("client test CA") and
+four P-256 leaves it signed with ecdsa-with-SHA256, each naming
+client.example.com, each with its unencrypted PKCS#8 DER key:
+
+  client-leaf             keyUsage digitalSignature, extendedKeyUsage
+                          clientAuth, valid 2020-01-01 to 2030-01-01
+  client-serverauth-leaf  as client-leaf but extendedKeyUsage serverAuth only
+                          (refused as a client certificate: wrong purpose)
+  client-nosign-leaf      as client-leaf but keyUsage keyAgreement only
+                          (refused: its key may not sign)
+  client-expired-leaf     as client-leaf but valid 2020-01-01 to 2021-01-01
+
+  openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+  openssl req -x509 -new -key ca.key -sha256 -subj "/CN=client test CA" \
+    -set_serial 1 -not_before 20200101000000Z -not_after 20300101000000Z \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign" -out ca.pem
+
+and for each leaf (serials 2 to 5 in the order above):
+
+  openssl ecparam -name prime256v1 -genkey -noout -out leaf.key
+  openssl req -new -key leaf.key -subj "/CN=client.example.com" -out leaf.csr
+  openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -sha256 \
+    -set_serial <n> -not_before 20200101000000Z -not_after <end> \
+    -extfile ext.cnf -out leaf.pem
+  (ext.cnf: subjectAltName=DNS:client.example.com,
+   basicConstraints=critical,CA:FALSE, keyUsage=critical,<usage>,
+   extendedKeyUsage=<purpose>)
+
+then DER for each certificate and an unencrypted PKCS#8 DER for each key.

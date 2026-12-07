@@ -81,7 +81,8 @@
       "result=GTLS_ERR_PROTOCOL sent=unexpected_message"
     ],
     ":KEY_USAGE_BIT_INCORRECT:": [
-      "result=GTLS_ERR_CERT_PURPOSE sent=bad_certificate"
+      "result=GTLS_ERR_CERT_PURPOSE sent=bad_certificate",
+      "result=GTLS_ERR_CERT_PURPOSE sent=unsupported_certificate"
     ],
     ":MISSING_EXTENSION:": [
       "result=GTLS_ERR_PROTOCOL sent=missing_extension"
@@ -109,7 +110,9 @@
       "result=GTLS_ERR_CORRUPT sent=decode_error"
     ],
     ":PEER_DID_NOT_RETURN_A_CERTIFICATE:": [
-      "result=GTLS_ERR_CERT_INVALID sent=decode_error"
+      "result=GTLS_ERR_CERT_INVALID sent=decode_error",
+      "result=GTLS_ERR_CERT_REQUIRED sent=certificate_required",
+      "result=GTLS_ERR_CERT_REQUIRED sent=handshake_failure"
     ],
     ":PRE_SHARED_KEY_MUST_BE_LAST:": [
       "result=GTLS_ERR_PROTOCOL sent=illegal_parameter"
