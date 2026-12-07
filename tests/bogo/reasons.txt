@@ -443,8 +443,8 @@ fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchDefault-TLS-T
 fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchSecond-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
 fail	CertificateSelection-Server-SignatureAlgorithmImpactsECDHEOnly-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
 fail	CertificateSelection-Server-CertificateType-*	raw public keys (RFC 7250) are not built: the server answers an X.509 certificate
-fail	ClientAuth-NoCertificate-Client*	client authentication is not built: a client refuses a CertificateRequest with handshake_failure
-fail	NoClientCertificate-*	client authentication is not built: a server never sends a CertificateRequest
+fail	ClientAuth-NoCertificate-Client-TLS-*	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
+fail	NoClientCertificate-TLS12	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
 fail	VerifyPreferences-Enforced	client authentication is not built
 fail	ExtendedMasterSecret-NoToNo-Client	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
 fail	ExtendedMasterSecret-NoToNo-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
@@ -496,9 +496,10 @@ fail	Alternate*WarningAlerts	a warning alert other than close_notify is treated 
 fail	Resume-Server-BinderWrongLength*	a binder of the wrong length does not parse, which the library answers with decode_error (RFC 8446 6.2) before any comparison could give decrypt_error
 fail	TrailingMessageData-*Finished-TLS	a Finished with trailing bytes does not parse, which the library answers with decode_error (RFC 8446 6.2), not as a digest mismatch
 fail	DuplicateExtension*	RFC 8446 4.2 forbids a repeated extension without naming the alert; the library answers illegal_parameter, the runner wants decode_error
-fail	TrailingMessageData-*CertificateRequest-TLS	client authentication is not built: a client refuses a CertificateRequest with handshake_failure before reading it
-fail	ExtensionTrailingData-*Client-TLS-TLS13	the extension is carried in a CertificateRequest, and client authentication is not built: the client refuses the message with handshake_failure before reading it
-fail	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	client authentication is not built: the client refuses a CertificateRequest with handshake_failure before reading it
+fail	TrailingMessageData-CertificateRequest-TLS	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
+fail	TrailingMessageData-TLS13-CertificateRequest-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
+fail	ExtensionTrailingData-*Client-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is one the runner expects
+fail	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
 fail	ExtensionTrailingData-CertificateAuthorities-Server-TLS-TLS13	the server does not read certificate_authorities or trust anchor identifiers, so trailing data in them is not refused
 fail	ExtensionTrailingData-TrustAnchors-ClientHello-Server-TLS-TLS13	the server does not read certificate_authorities or trust anchor identifiers, so trailing data in them is not refused
 fail	RejectEmptyCertificateAuthorities-Server-TLS-TLS13	the server does not read certificate_authorities, so an empty one is not refused
@@ -587,7 +588,7 @@ unimplemented	-application-settings	ALPS (application_settings) is not built
 unimplemented	-available-client-cert-types	raw public keys (RFC 7250) are not built
 unimplemented	-available-trust-anchors	trust anchor identifiers are not built
 unimplemented	-cbc-record-splitting	CBC suites are not built
-unimplemented	-cert-file	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-cert-file	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-cert-properties	trust anchor identifiers are not built
 unimplemented	-cipher	TLS 1.2 suites for a context without TLS 1.2
 unimplemented	-cipher	a repeated suite, which the context refuses
@@ -610,10 +611,10 @@ unimplemented	-enable-grease	GREASE is not sent
 unimplemented	-enable-ocsp-stapling	OCSP stapling (status_request) is not built
 unimplemented	-enable-signed-cert-timestamps	signed certificate timestamps are not built
 unimplemented	-expect-advertised-alpn	the API reports no such value
-unimplemented	-expect-certificate-types	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-expect-certificate-types	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-expect-channel-id	Channel ID is not built
 unimplemented	-expect-cipher-aes	the API reports no such value
-unimplemented	-expect-client-ca-list	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-expect-client-ca-list	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-expect-early-data-reason	a reason for refusing early data that the API does not report
 unimplemented	-expect-msg-callback	the API has no such callback
 unimplemented	-expect-no-session	the API reports no such value
@@ -670,7 +671,7 @@ unimplemented	-on-handshaker-cipher	the split handshake and its hints are Boring
 unimplemented	-on-handshaker-curves	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-initial-application-settings	ALPS (application_settings) is not built
 unimplemented	-on-initial-new-psk-credential	external PSKs are not built (the PSK fields are reserved)
-unimplemented	-on-initial-retain-only-sha256-client-cert	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-on-initial-retain-only-sha256-client-cert	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-on-initial-session-id-context	a server resumes by ticket alone and issues no session ids
 unimplemented	-on-resume-allow-hint-mismatch	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-resume-application-settings	ALPS (application_settings) is not built
@@ -680,7 +681,7 @@ unimplemented	-on-resume-expect-no-session	the API reports no such value
 unimplemented	-on-resume-export-keying-material	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
 unimplemented	-on-resume-new-spake2plusv1-credential	PAKE credentials are not built
 unimplemented	-on-resume-read-with-unfinished-write	an option of BoringSSL's own shim
-unimplemented	-on-resume-retain-only-sha256-client-cert	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-on-resume-retain-only-sha256-client-cert	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-on-resume-shim-initial-write	an option of BoringSSL's own shim
 unimplemented	-on-resume-verify-fail	the API has no such callback
 unimplemented	-on-retry-*	a retry-scoped flag that changes the configuration: the retry is the same connection
@@ -701,7 +702,7 @@ unimplemented	-renegotiate-ignore	renegotiation is never done (RFC 5746 signalle
 unimplemented	-renegotiate-once	renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)
 unimplemented	-request-server-padding	the server padding extension is not built
 unimplemented	-requested-trust-anchors	trust anchor identifiers are not built
-unimplemented	-require-any-client-certificate	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-require-any-client-certificate	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-resume-count	more resumptions than the shim makes
 unimplemented	-resumption-across-names-enabled	the API reports no such value
 unimplemented	-reverify-on-resume	the API has no such callback
@@ -725,14 +726,14 @@ unimplemented	-use-custom-verify-callback	the API has no such callback
 unimplemented	-use-early-callback	the API has no such callback
 unimplemented	-use-exporter-between-reads	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
 unimplemented	-use-ocsp-callback	OCSP stapling (status_request) is not built
-unimplemented	-use-old-client-cert-callback	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-use-old-client-cert-callback	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-use-ticket-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
 unimplemented	-verify-fail	the API has no such callback
 unimplemented	-verify-peer	a client always verifies the server, so -verify-peer cannot be scoped to some connections
-unimplemented	-verify-peer	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-verify-peer	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-verify-prefs	a repeated signature scheme, which the context refuses
 unimplemented	-verify-prefs	a signature scheme this library does not have
-unimplemented	-verify-prefs	client authentication is not built: a client refuses a CertificateRequest and a server never sends one
+unimplemented	-verify-prefs	this shim does not configure client authentication: it gives the library no client identity and no client_auth mode
 unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
 unimplemented	-write-different-record-sizes	the API has no record size setting

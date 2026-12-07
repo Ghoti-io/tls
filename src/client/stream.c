@@ -347,7 +347,8 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
   if (q->len == 0 && c->out[GTLS_EPOCH_HANDSHAKE].len == 0 &&
       c->wr_epoch == GTLS_EPOCH_HANDSHAKE && c->sec.schedule.stage >= 3 &&
       (c->state == GTLS_STATE_CONNECTED || c->state == GTLS_STATE_S_WAIT_FIN ||
-          c->state == GTLS_STATE_S_WAIT_EOED)) {
+          c->state == GTLS_STATE_S_WAIT_EOED || c->state == GTLS_STATE_S_WAIT_CERT ||
+          c->state == GTLS_STATE_S_WAIT_CV)) {
     result = install_keys(c, GTLS_EPOCH_APPLICATION, 1);
     if (result != GTLS_OK) {
       return result;
@@ -402,7 +403,8 @@ static GTLS_Result on_ccs(GTLS_Conn * c, const unsigned char * body, size_t n) {
     allowed = c->state >= GTLS_STATE_WAIT_SH && c->state < GTLS_STATE_CONNECTED;
   } else {
     allowed = c->state == GTLS_STATE_S_WAIT_CH2 || c->state == GTLS_STATE_S_WAIT_FIN ||
-        c->state == GTLS_STATE_S_WAIT_EOED;
+        c->state == GTLS_STATE_S_WAIT_EOED || c->state == GTLS_STATE_S_WAIT_CERT ||
+        c->state == GTLS_STATE_S_WAIT_CV;
   }
   if (!allowed || n != 1u || body[0] != 1u || ++c->ccs_seen > GTLS_CCS_MAX) {
     return gtls_conn_unexpected(c);

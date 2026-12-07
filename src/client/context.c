@@ -337,6 +337,16 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
   }
   out->rsa_em_len = leaf.key == GCERT_X509_RSA ? rsa_em_len(leaf.n, leaf.n_len) : 0;
   map_chain(out);
+  off = 0;
+  for (i = 0; i < out->chain_count; i++) {
+    GCERT_X509 cert;
+
+    if (gcert_x509_parse(out->chain + off, out->chain_len[i], &cert) == GCERT_OK) {
+      out->issuer_off[i] = (size_t)(cert.issuer - out->chain);
+      out->issuer_len[i] = cert.issuer_len;
+    }
+    off += out->chain_len[i];
+  }
   return GTLS_OK;
 }
 
@@ -386,6 +396,161 @@ static int identities_can_serve_tls12(const GTLS_Context * x) {
   return 0;
 }
 
+/**
+ * 1 for the content octets of a well-formed OID (X.690 section 8.19): 1 to
+ * 255 bytes, each subidentifier in the fewest base-128 digits (no leading
+ * 0x80) and the last byte ending one.
+ */
+static int oid_well_formed(const unsigned char * oid, size_t len) {
+  size_t i;
+  int start = 1;
+
+  if (oid == NULL || len == 0 || len > 255u || (oid[len - 1u] & 0x80u) != 0) {
+    return 0;
+  }
+  for (i = 0; i < len; i++) {
+    if (start && oid[i] == 0x80u) {
+      return 0;
+    }
+    start = (oid[i] & 0x80u) == 0;
+  }
+  return 1;
+}
+
+/** Copy the required policies, each a well-formed OID; INVALID otherwise. */
+static GTLS_Result copy_policies(GTLS_Context * c, const GTLS_ContextConfig * config) {
+  size_t i;
+
+  if ((config->required_policies == NULL) != (config->required_policy_count == 0) ||
+      (config->required_policy_count != 0 && config->required_policy_lens == NULL) ||
+      config->required_policy_count > GTLS_REQUIRED_POLICIES_MAX) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < config->required_policy_count; i++) {
+    size_t n = config->required_policy_lens[i];
+
+    if (!oid_well_formed(config->required_policies[i], n)) {
+      return GTLS_ERR_INVALID;
+    }
+    memcpy(c->policy_oids[i], config->required_policies[i], n);
+    c->policy_ptr[i] = c->policy_oids[i];
+    c->policy_len[i] = n;
+  }
+  c->policy_count = config->required_policy_count;
+  return GTLS_OK;
+}
+
+/**
+ * Build a server's CertificateRequest (RFC 8446 section 4.3.2) once: an empty
+ * context, signature_algorithms, signature_algorithms_cert (always sent: the
+ * server holds a client's chain to it), and certificate_authorities from the
+ * hints. It and the largest Certificate the server sends have to fit the
+ * output a connection holds, beside the rest of the flight.
+ */
+static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig * config) {
+  const unsigned char ** names = NULL;
+  size_t * lens = NULL;
+  size_t cap = 0;
+  size_t count = 0;
+  size_t largest = 0;
+  size_t i;
+  GTLS_CertRequestParams p;
+  GTLS_Buf b;
+  GTLS_Result result = GTLS_OK;
+
+  if (c->client_auth == GTLS_CLIENT_AUTH_NONE) {
+    return GTLS_OK;
+  }
+  if (config->ca_hints == GTLS_CA_HINTS_LIST) {
+    cap = config->ca_hint_count;
+  } else if (config->ca_hints == GTLS_CA_HINTS_ANCHORS) {
+    cap = gcert_trust_count(c->trust);
+  }
+  if (cap != 0) {
+    names = gcu_allocator_calloc(c->allocator, cap, sizeof *names);
+    lens = gcu_allocator_calloc(c->allocator, cap, sizeof *lens);
+    if (names == NULL || lens == NULL) {
+      result = GTLS_ERR_OOM;
+    }
+  }
+  for (i = 0; i < cap && result == GTLS_OK; i++) {
+    if (config->ca_hints == GTLS_CA_HINTS_LIST) {
+      const unsigned char * dn = config->ca_hint_names[i];
+      size_t n = config->ca_hint_name_lens[i];
+
+      if (dn == NULL || n == 0) {
+        result = GTLS_ERR_INVALID;
+      } else if (n > 0xffffu) {
+        result = GTLS_ERR_LIMIT;
+      } else {
+        /* A name that is not a DER Name is the builder's to refuse
+         * (GTLS_ERR_INVALID, kept below). */
+        names[count] = dn;
+        lens[count] = n;
+        count++;
+      }
+    } else {
+      /* An anchor whose subject is not a Name that can be compared is passed
+       * over: the list is advice to the client, and the anchor is still in
+       * the store the chain is checked against. */
+      const unsigned char * der;
+      size_t der_len;
+      GCERT_X509 anchor;
+
+      if (gcert_trust_get(c->trust, i, &der, &der_len) == GCERT_OK &&
+          gcert_x509_parse(der, der_len, &anchor) == GCERT_OK &&
+          gcert_x509_name_equal(anchor.subject, anchor.subject_len, anchor.subject,
+              anchor.subject_len) == GCERT_OK) {
+        names[count] = anchor.subject;
+        lens[count] = anchor.subject_len;
+        count++;
+      }
+    }
+  }
+  if (result == GTLS_OK) {
+    memset(&p, 0, sizeof p);
+    p.sig_algs = c->sig_algs;
+    p.sig_alg_count = c->sig_alg_count;
+    p.sig_algs_cert = c->sig_algs_cert;
+    p.sig_alg_cert_count = c->sig_alg_cert_count;
+    p.authorities = count != 0 ? names : NULL;
+    p.authority_lens = count != 0 ? lens : NULL;
+    p.authority_count = count;
+    /* The header, the empty context's length byte, and the extensions'
+     * length and at most 65535 bytes of them. */
+    gtls_buf_init(&b, c->allocator, 4u + 1u + 2u + 0xffffu);
+    result = gtls_msg_build_certificate_request(&p, &b);
+    if (result == GTLS_OK && b.err != GTLS_OK) {
+      result = b.err;
+    }
+    if (result == GTLS_OK) {
+      for (i = 0; i < c->identity_count; i++) {
+        size_t msg = 8u + 5u * c->identities[i].chain_count + c->identities[i].chain_bytes;
+
+        largest = msg > largest ? msg : largest;
+      }
+      /* The room build_identity leaves beside a Certificate for the rest of
+       * the flight, kept beside the request too. */
+      if (b.len + largest + 1024u > c->limits.max_output_bytes) {
+        result = GTLS_ERR_LIMIT;
+      }
+    }
+    if (result == GTLS_OK) {
+      c->cr_msg = b.data; /* the buffer's block, now the context's */
+      c->cr_len = b.len;
+      c->hint_count = count;
+    } else {
+      gtls_buf_free(&b);
+      if (result != GTLS_ERR_OOM && result != GTLS_ERR_INVALID) {
+        result = GTLS_ERR_LIMIT; /* names past what the message can carry */
+      }
+    }
+  }
+  gcu_allocator_free(c->allocator, names);
+  gcu_allocator_free(c->allocator, lens);
+  return result;
+}
+
 GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     const GTLS_ContextConfig * config, GTLS_Context ** out) {
   GTLS_Context * c;
@@ -405,11 +570,33 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       (config->versions & ~(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12)) != 0) {
     return GTLS_ERR_INVALID;
   }
-  if (config->role == GTLS_ROLE_SERVER &&
-      (config->sig_algs_cert != NULL || config->sig_alg_cert_count != 0)) {
-    /* On a server the list would say what it accepts in a client's
-     * certificate, and client authentication is not built. */
-    return GTLS_ERR_UNSUPPORTED;
+  if ((unsigned)config->client_auth > GTLS_CLIENT_AUTH_REQUIRE ||
+      (unsigned)config->ca_hints > GTLS_CA_HINTS_NONE ||
+      (config->ca_hint_names == NULL) != (config->ca_hint_count == 0) ||
+      (config->ca_hint_count != 0 && config->ca_hint_name_lens == NULL) ||
+      (config->ca_hints == GTLS_CA_HINTS_LIST) != (config->ca_hint_count != 0)) {
+    return GTLS_ERR_INVALID;
+  }
+  if (config->role == GTLS_ROLE_SERVER) {
+    if (config->client_auth == GTLS_CLIENT_AUTH_NONE) {
+      /* Nothing that only client authentication reads can be set and then
+       * do nothing: a store a server never checks a chain against looks like
+       * protection it is not giving. */
+      if (config->trust != NULL || config->sig_algs_cert != NULL ||
+          config->sig_alg_cert_count != 0 || config->ca_hints != GTLS_CA_HINTS_ANCHORS ||
+          config->required_policies != NULL || config->required_policy_count != 0 ||
+          config->peer_policy != NULL) {
+        return GTLS_ERR_INVALID;
+      }
+    } else if (config->trust == NULL) {
+      return GTLS_ERR_INVALID;
+    }
+    if (config->select_identity != NULL) {
+      return GTLS_ERR_INVALID; /* a client's choice */
+    }
+  } else if (config->client_auth != GTLS_CLIENT_AUTH_NONE ||
+      config->ca_hints != GTLS_CA_HINTS_ANCHORS) {
+    return GTLS_ERR_INVALID; /* a server's settings */
   }
   if ((config->versions & GTLS_VERSION_TLS12) != 0 && config->omit_end_of_early_data) {
     return GTLS_ERR_INVALID; /* QUIC is TLS 1.3 only, and TLS 1.2 is the stream interface's only */
@@ -418,16 +605,32 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
+  if (config->role == GTLS_ROLE_SERVER && config->client_auth != GTLS_CLIENT_AUTH_NONE &&
+      (config->versions & GTLS_VERSION_TLS12) != 0) {
+    /* TLS 1.2 client authentication is not built, and a server that asks
+     * under 1.3 would complete 1.2 handshakes without it. */
+    return GTLS_ERR_UNSUPPORTED;
+  }
   if (config->role == GTLS_ROLE_CLIENT) {
-    /* A chain and key on a client are client authentication, which is not
-     * built; identities are a server's. */
-    if (config->chain != NULL || config->chain_lens != NULL ||
-        config->chain_count != 0 || config->key != NULL) {
-      return GTLS_ERR_UNSUPPORTED;
-    }
-    if (config->identities != NULL || config->identity_count != 0 ||
+    /* A client's identities answer a CertificateRequest: the list, or the
+     * single chain, or neither; never a default, and never names, since the
+     * request chooses among them. */
+    int single = config->chain != NULL || config->chain_lens != NULL ||
+        config->chain_count != 0 || config->key != NULL;
+
+    if ((config->identities == NULL) != (config->identity_count == 0) ||
+        (single && config->identity_count != 0) ||
+        config->identity_count > GTLS_CLIENT_IDENTITIES_MAX ||
         config->default_identity != 0) {
       return GTLS_ERR_INVALID;
+    }
+    for (i = 0; i < config->identity_count; i++) {
+      if (config->identities[i].names != NULL || config->identities[i].name_count != 0) {
+        return GTLS_ERR_INVALID;
+      }
+    }
+    if (config->select_identity != NULL && !single && config->identity_count == 0) {
+      return GTLS_ERR_INVALID; /* a choice among nothing */
     }
     if (config->trust == NULL) {
       return GTLS_ERR_INVALID;
@@ -515,6 +718,14 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->anti_replay = config->anti_replay;
   c->anti_replay_user = config->anti_replay_user;
   c->omit_end_of_early_data = config->omit_end_of_early_data != 0;
+  c->client_auth = config->client_auth;
+  c->select_identity = config->select_identity;
+  c->select_identity_user = config->select_identity_user;
+  c->peer_policy = config->peer_policy;
+  c->peer_policy_user = config->peer_policy_user;
+  if (copy_policies(c, config) != GTLS_OK) {
+    goto invalid;
+  }
   if (config->role == GTLS_ROLE_SERVER) {
     if (config->ticket_count > GTLS_TICKET_COUNT_MAX) {
       gcu_allocator_free(allocator, c);
@@ -583,6 +794,13 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
           c->versions == GTLS_VERSION_TLS12, NULL, 0u, c->sig_algs_cert,
           &c->sig_alg_cert_count)) {
     goto invalid;
+  }
+  if (c->role == GTLS_ROLE_SERVER && c->client_auth != GTLS_CLIENT_AUTH_NONE &&
+      c->sig_alg_cert_count == 0) {
+    /* A server holds a client's chain to its list for certificates, which
+     * is its handshake list unless it gave another. */
+    memcpy(c->sig_algs_cert, c->sig_algs, c->sig_alg_count * sizeof c->sig_algs[0]);
+    c->sig_alg_cert_count = c->sig_alg_count;
   }
   {
     /* A list no server could sign a handshake with under any version this
@@ -662,7 +880,9 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     memcpy(c->alpn + c->alpn_len, config->alpn[i], n);
     c->alpn_len += n;
   }
-  if (config->role == GTLS_ROLE_SERVER) {
+  if (config->role == GTLS_ROLE_SERVER || config->identity_count != 0 ||
+      config->chain != NULL || config->chain_lens != NULL || config->chain_count != 0 ||
+      config->key != NULL) {
     GTLS_Identity one;
     const GTLS_Identity * list = config->identities;
     size_t count = config->identity_count;
@@ -682,9 +902,18 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       gtls_context_free(c);
       return result;
     }
-    if (c->versions == GTLS_VERSION_TLS12 && !identities_can_serve_tls12(c)) {
+    if (c->role == GTLS_ROLE_SERVER && c->versions == GTLS_VERSION_TLS12 &&
+        !identities_can_serve_tls12(c)) {
       gtls_context_free(c);
       return GTLS_ERR_INVALID;
+    }
+  }
+  if (c->role == GTLS_ROLE_SERVER) {
+    GTLS_Result result = build_cert_request(c, config);
+
+    if (result != GTLS_OK) {
+      gtls_context_free(c);
+      return result;
     }
   }
   *out = c;
@@ -704,6 +933,7 @@ void gtls_context_free(GTLS_Context * context) {
       free_identity(allocator, &context->identities[i]);
     }
     gcu_allocator_free(allocator, context->identities);
+    gcu_allocator_free(allocator, context->cr_msg);
     (void)gsec_wipe(context, sizeof *context);
     gcu_allocator_free(allocator, context);
   }

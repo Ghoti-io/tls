@@ -39,14 +39,16 @@
  * of a key change), and nothing may follow ServerHello (or, for a server, a
  * ClientHello) within its epoch. Both are protocol errors.
  *
- * Either role. A client (::gtls_conn_new) authenticates the server and
- * itself stays anonymous; the chain and the name are checked by `certificate`
- * and there is no mode that skips either. A server (::gtls_conn_new_server)
- * presents one of its context's identities, chosen by the client's
- * server_name, selects ALPN, and answers a ClientHello that needs it with a
- * HelloRetryRequest; it never asks for a client certificate. A refusal is a
- * specific ::GTLS_Result, an alert for the caller to send, and a connection
- * whose secrets have been wiped.
+ * Either role. A client (::gtls_conn_new) authenticates the server; the
+ * chain and the name are checked by `certificate` and there is no mode that
+ * skips either. A server (::gtls_conn_new_server) presents one of its
+ * context's identities, chosen by the client's server_name, selects ALPN,
+ * and answers a ClientHello that needs it with a HelloRetryRequest. Under TLS
+ * 1.3 a server may ask for the client's certificate (context.h, "Client
+ * authentication"), and a client answers with one of its identities or with
+ * none; the flow is the same over this interface as over record.h, which is
+ * what QUIC needs. A refusal is a specific ::GTLS_Result, an alert for the
+ * caller to send, and a connection whose secrets have been wiped.
  *
  * A connection whose context enables TLS 1.2 is not driven through this
  * interface: ::gtls_conn_feed, ::gtls_conn_pending_output,
@@ -372,9 +374,9 @@ GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
 GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
 
 /**
- * @brief The server's end-entity certificate, once the handshake has completed.
- * A server has none to show: it never asks for the client's, so this is NULL
- * with a length of 0.
+ * @brief The peer's end-entity certificate, once the handshake has completed:
+ * the server's, on a client; on a server, the client's when it authenticated
+ * (::GTLS_CLIENT_AUTH_AUTHENTICATED), and NULL with a length of 0 otherwise.
  *
  * Before that, though the chain may already have been accepted, it is NULL:
  * the certificate is trusted only after CertificateVerify and Finished (TLS
@@ -388,6 +390,59 @@ GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
  */
 GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
     const unsigned char ** der, size_t * len);
+
+/**
+ * @brief The chain the peer sent and the path that validated it, once the
+ * handshake has completed (see ::GTLS_PeerChain).
+ *
+ * The server's chain on a client; the client's on a server, when it sent
+ * one. Before the handshake has completed, and when the peer sent no chain
+ * (a server whose client declined, or a resumed connection), @p out has a
+ * @p count of 0 (and @p resumed set on a resumed connection). TLS 1.2: the
+ * server's chain on a client.
+ *
+ * @param out Receives the chain. Not NULL; written on ::GTLS_OK only.
+ * @return ::GTLS_OK, ::GTLS_ERR_INVALID (a NULL argument), or
+ *   ::GTLS_ERR_FAILED.
+ */
+GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain * out);
+
+/** @brief The outcome of client authentication, as one end sees it. */
+typedef enum GTLS_ClientAuthStatus {
+  GTLS_CLIENT_AUTH_NOT_REQUESTED = 0,        ///< No CertificateRequest was sent (a server in mode none, a resumed handshake) or received, or none has been yet.
+  GTLS_CLIENT_AUTH_DECLINED = 1,             ///< A server: the client sent an empty Certificate, and the mode let the handshake go on unauthenticated.
+  GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED = 2, ///< A client: it has no identity, and sent an empty Certificate.
+  GTLS_CLIENT_AUTH_DECLINED_NONE_FITTED = 3, ///< A client: none of its identities fitted the request, and it sent an empty Certificate.
+  GTLS_CLIENT_AUTH_DECLINED_BY_CALLBACK = 4, ///< A client: its ::GTLS_ContextConfig::select_identity declined, and it sent an empty Certificate.
+  GTLS_CLIENT_AUTH_AUTHENTICATED = 5,        ///< A server: the client's chain, CertificateVerify, Finished and the policy callback all passed. A client: it sent the identity reported and signed for it; the server's verdict comes later (context.h).
+  GTLS_CLIENT_AUTH_REFUSED = 6               ///< A server: it refused the client's certificate, or its absence, and the connection failed for it.
+} GTLS_ClientAuthStatus;
+
+/**
+ * @brief The outcome of client authentication on this end.
+ *
+ * A server reports the client's: ::GTLS_CLIENT_AUTH_AUTHENTICATED once the
+ * client's Finished and the policy callback have passed, ::GTLS_CLIENT_AUTH_DECLINED
+ * once the client's Finished has passed after an empty Certificate, and
+ * ::GTLS_CLIENT_AUTH_REFUSED when the connection failed over the client's
+ * certificate (its chain, its CertificateVerify, the policy callback, or its
+ * absence under ::GTLS_CLIENT_AUTH_REQUIRE). A client reports what it did,
+ * once its flight has been queued: which identity it sent, or why it sent
+ * none. A client never reports a refusal: the server's verdict reaches it as
+ * an alert (::gtls_conn_peer_alert) that the message interface does not even
+ * show the library. Unlike most accessors this one keeps working after a
+ * failure, so the reason can be read.
+ *
+ * TLS 1.2: always ::GTLS_CLIENT_AUTH_NOT_REQUESTED (not built).
+ *
+ * @param status Receives the outcome. Not NULL.
+ * @param identity Receives the index of the identity a client sent when
+ *   @p status is ::GTLS_CLIENT_AUTH_AUTHENTICATED on a client, and
+ *   ::GTLS_NO_IDENTITY otherwise. May be NULL.
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
+ */
+GTLS_API GTLS_Result gtls_conn_client_auth(const GTLS_Conn * conn,
+    GTLS_ClientAuthStatus * status, size_t * identity);
 
 /**
  * @brief Offer a session to resume (client role, before ::gtls_conn_start).

@@ -254,6 +254,15 @@ void gtls_conn_free(GTLS_Conn * c) {
     (void)gsec_wipe(c->leaf, c->leaf_len); /* a 1.3 server's is protected */
   }
   gcu_allocator_free(allocator, c->leaf);
+  if (c->peer != NULL) {
+    size_t total = 0;
+
+    for (i = 0; i < c->peer_count; i++) {
+      total += c->peer_len[i];
+    }
+    (void)gsec_wipe(c->peer, total); /* as the leaf: protected under 1.3, either role's */
+  }
+  gcu_allocator_free(allocator, c->peer);
   gcu_allocator_free(allocator, c->client_sni);
   /* The one wipe of the connection: its secrets are in it, and wiping them
    * separately first would leave this wipe untestable. */
@@ -1352,60 +1361,6 @@ static GTLS_Result on_encrypted_extensions(GTLS_Conn * c,
   return GTLS_OK;
 }
 
-static unsigned alert_for_certificate(GTLS_Result result) {
-  switch (result) {
-    case GTLS_ERR_CERT_EXPIRED:
-    case GTLS_ERR_CERT_NOT_YET_VALID:
-      return GTLS_ALERT_CERTIFICATE_EXPIRED;
-    case GTLS_ERR_CERT_ISSUER:
-      return GTLS_ALERT_UNKNOWN_CA;
-    case GTLS_ERR_LIMIT:
-      return GTLS_ALERT_DECODE_ERROR;
-    case GTLS_ERR_OOM:
-      return GTLS_ALERT_INTERNAL_ERROR;
-    default:
-      return GTLS_ALERT_BAD_CERTIFICATE;
-  }
-}
-
-/**
- * The server's chain, either version: the chain and name check (or the test
- * seam in its place), the `signature_algorithms_cert` list when one is
- * configured, and the leaf kept. Fails the connection on a refusal.
- */
-static GTLS_Result check_chain(GTLS_Conn * c, const GTLS_CertificateMsg * cert,
-    int64_t now) {
-  GTLS_Result result;
-
-  if (c->chain_fn != NULL) {
-    /* A test's verdict on the chain stands in for the whole default check,
-     * the signature_algorithms_cert list's included: the seam exists for
-     * chains the default check refuses (RFC 8448's), whose path it cannot
-     * build. */
-    result = c->chain_fn(c->chain_user, c, cert, now);
-  } else {
-    GCERT_Chain chain;
-
-    result = gtls_verify_chain_path(c, cert, now, &chain);
-    if (result == GTLS_OK && c->context->sig_alg_cert_count != 0) {
-      result = gtls_verify_chain_schemes(c, cert, &chain);
-      if (result == GTLS_ERR_CERT_INVALID) {
-        return gtls_conn_fail(c, result, GTLS_ALERT_UNSUPPORTED_CERTIFICATE);
-      }
-    }
-  }
-  if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, alert_for_certificate(result));
-  }
-  c->leaf = gcu_allocator_malloc(c->allocator, cert->der_len[0]);
-  if (c->leaf == NULL) {
-    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
-  }
-  memcpy(c->leaf, cert->der[0], cert->der_len[0]);
-  c->leaf_len = cert->der_len[0];
-  return GTLS_OK;
-}
-
 static GTLS_Result on_certificate(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_CertificateMsg cert;
@@ -1428,7 +1383,7 @@ static GTLS_Result on_certificate(GTLS_Conn * c, const unsigned char * msg,
     /* status_request and signed_certificate_timestamp were not offered. */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
-  result = check_chain(c, &cert, now);
+  result = gtls_conn_check_peer_chain(c, &cert, now);
   if (result != GTLS_OK) {
     return result;
   }
@@ -1499,6 +1454,12 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
+  /* The server is authenticated: the caller's policy may still refuse its
+   * chain, before anything of this client's goes out. */
+  result = gtls_conn_run_peer_policy(c);
+  if (result != GTLS_OK) {
+    return result;
+  }
   result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
   if (result == GTLS_OK) {
     result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
@@ -1543,7 +1504,18 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
       result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
     }
   }
-  /* The client's Finished is over the transcript through the server's. */
+  /* Asked for a certificate, the client answers after EndOfEarlyData and
+   * before its Finished (section 4.4): Certificate, and CertificateVerify
+   * when it has a chain. */
+  if (result == GTLS_OK && c->cert_requested) {
+    result = gtls_client_send_answer(c);
+    if (result != GTLS_OK) {
+      return result; /* the answer has already failed the connection */
+    }
+    result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  }
+  /* The client's Finished is over the transcript through the server's
+   * Finished and this client's answer to a request. */
   if (result == GTLS_OK) {
     result = gtls_finished_verify_data(hash, c->sec.schedule.c_hs, c->scratch.th,
         c->scratch.verify, &c->scratch.mac);
@@ -1619,7 +1591,7 @@ static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
-  result = check_chain(c, &cert, now);
+  result = gtls_conn_check_peer_chain(c, &cert, now);
   if (result != GTLS_OK) {
     return result;
   }
@@ -1950,6 +1922,12 @@ static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
+  /* The server is authenticated; the caller's policy may still refuse its
+   * chain (a resumption received none). */
+  result = gtls_conn_run_peer_policy(c);
+  if (result != GTLS_OK) {
+    return result;
+  }
   result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
@@ -2172,9 +2150,7 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
       return on_encrypted_extensions(c, msg, msg_len);
     case GTLS_STATE_WAIT_CERT:
       if (type == GTLS_HS_CERTIFICATE_REQUEST) {
-        /* Client authentication is a later piece. Better to say so than to
-         * answer with an empty Certificate and be refused for it later. */
-        return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+        return gtls_client_on_certificate_request(c, msg, msg_len);
       }
       if (type != GTLS_HS_CERTIFICATE) {
         return gtls_conn_unexpected(c);
@@ -2196,6 +2172,8 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     case GTLS_STATE_S_WAIT_CH2:
     case GTLS_STATE_S_WAIT_FIN:
     case GTLS_STATE_S_WAIT_EOED:
+    case GTLS_STATE_S_WAIT_CERT:
+    case GTLS_STATE_S_WAIT_CV:
       return gtls_server_on_message(c, msg, msg_len, now);
     case GTLS_STATE_NEW:
     case GTLS_STATE_FAILED:
@@ -2221,6 +2199,8 @@ GTLS_Epoch gtls_conn_expected_epoch(GTLS_State state) {
     case GTLS_STATE_WAIT_CV:
     case GTLS_STATE_WAIT_FIN:
     case GTLS_STATE_S_WAIT_FIN:
+    case GTLS_STATE_S_WAIT_CERT:
+    case GTLS_STATE_S_WAIT_CV:
     case GTLS_STATE_WAIT_FIN12:   /* TLS 1.2: the handshake's end, under the new keys */
     case GTLS_STATE_S_WAIT_FIN12:
       return GTLS_EPOCH_HANDSHAKE;
@@ -2447,6 +2427,8 @@ static int negotiated(const GTLS_Conn * c) {
     case GTLS_STATE_CONNECTED:
     case GTLS_STATE_S_WAIT_FIN:
     case GTLS_STATE_S_WAIT_EOED:
+    case GTLS_STATE_S_WAIT_CERT:
+    case GTLS_STATE_S_WAIT_CV:
     case GTLS_STATE_WAIT_CERT12:
     case GTLS_STATE_WAIT_SKE:
     case GTLS_STATE_WAIT_SHD:

@@ -114,6 +114,7 @@ struct CertSpec {
   Bytes key_usage;  /* a keyUsage extension's BIT STRING contents; empty for none */
   unsigned serial = 1;
   bool corrupt_signature = false;
+  std::vector<Bytes> policies;  /* certificatePolicies, as OID content octets; empty for none */
 };
 
 inline Bytes make_cert(const CertSpec & s) {
@@ -148,6 +149,13 @@ inline Bytes make_cert(const CertSpec & s) {
   if (!s.key_usage.empty()) {
     exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x0f}), Bytes{0x01, 0x01, 0xff},
         tlv(0x04, tlv(0x03, s.key_usage))}));
+  }
+  if (!s.policies.empty()) {
+    std::vector<Bytes> infos;
+    for (const Bytes & p : s.policies) {
+      infos.push_back(seq({oid(p)}));
+    }
+    exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x20}), tlv(0x04, seq(infos))}));
   }
   Bytes pub = ed_public(s.key_tag);
   Bytes spki_bits{0x00};
@@ -329,6 +337,8 @@ struct SimOptions {
   int sentinel = 0; /* 0 none, 2 the TLS 1.2 one, 3 the TLS 1.1 one */
   bool cv_wrong_transcript = false;
   bool bad_finished = false;
+  /* A whole CertificateRequest, sent after EncryptedExtensions; empty for none. */
+  Bytes cert_request;
   std::function<void(Bytes &)> mut_sh, mut_ee, mut_cert, mut_cv, mut_fin, mut_hrr;
   /* Applied to what the client is sent, after the server has hashed the original. */
   std::function<void(Bytes &)> wire_ee;
@@ -337,7 +347,7 @@ struct SimOptions {
 class SimServer {
  public:
   SimOptions o;
-  Bytes hrr_msg, sh_msg, ee_msg, cert_msg, cv_msg, fin_msg;
+  Bytes hrr_msg, sh_msg, ee_msg, cr_msg, cert_msg, cv_msg, fin_msg;
   Bytes ee_wire;
   Bytes expected_client_finished;
   GTLS_Schedule sched;
@@ -540,6 +550,8 @@ class SimServer {
     absorb(ee_msg);
     ee_wire = ee_msg;
     if (o.wire_ee) o.wire_ee(ee_wire);
+    cr_msg = o.cert_request;
+    if (!cr_msg.empty()) absorb(cr_msg);
 
     Bytes entries;
     for (const Bytes & c : o.chain) {
@@ -588,8 +600,22 @@ class SimServer {
     selected = true;
   }
 
+  /**
+   * After a CertificateRequest: absorb the client's Certificate (and
+   * CertificateVerify) into the transcript and return the Finished the
+   * client must send over it.
+   */
+  Bytes client_finished_after(const std::vector<Bytes> & answer) {
+    for (const Bytes & m : answer) absorb(m);
+    Bytes t = th();
+    Bytes cfin(gtls_hash_len(hash));
+    EXPECT_EQ(t_finished_verify_data(hash, sched.c_hs, t.data(), cfin.data()), GTLS_OK);
+    return wrap(GTLS_HS_FINISHED, cfin);
+  }
+
   Bytes flight() const {
     Bytes out = ee_wire;
+    out.insert(out.end(), cr_msg.begin(), cr_msg.end());
     out.insert(out.end(), cert_msg.begin(), cert_msg.end());
     out.insert(out.end(), cv_msg.begin(), cv_msg.end());
     out.insert(out.end(), fin_msg.begin(), fin_msg.end());
@@ -692,8 +718,11 @@ struct World {
     if (r != GTLS_OK) {
       return r;
     }
-    const Bytes * msgs[] = {&server.ee_wire, &server.cert_msg, &server.cv_msg, &server.fin_msg};
+    const Bytes * msgs[] = {&server.ee_wire, &server.cr_msg, &server.cert_msg, &server.cv_msg, &server.fin_msg};
     for (const Bytes * m : msgs) {
+      if (m == &server.cr_msg && m->empty()) {
+        continue; /* no request */
+      }
       r = feed(GTLS_EPOCH_HANDSHAKE, *m, chunk);
       if (r != GTLS_OK) {
         return r;

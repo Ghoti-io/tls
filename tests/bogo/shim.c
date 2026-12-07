@@ -202,6 +202,7 @@ static const char * result_name(GTLS_Result r) {
       "GTLS_ERR_CERT_HOST", "GTLS_ERR_CERT_EXPIRED", "GTLS_ERR_CERT_NOT_YET_VALID", "GTLS_ERR_CERT_ISSUER",
       "GTLS_ERR_CERT_PURPOSE", "GTLS_ERR_CERT_INVALID", "GTLS_ERR_FAILED", "GTLS_ERR_TRUNCATED",
       "GTLS_ERR_CLOSED", "GTLS_ERR_ALERT", "GTLS_ERR_NO_COMMON", "GTLS_ERR_ALPN", "GTLS_ERR_EARLY_REJECTED",
+      "GTLS_ERR_CERT_REQUIRED", "GTLS_ERR_POLICY",
   };
   _Static_assert(sizeof names / sizeof names[0] == GTLS_RESULT_COUNT, "a result without a name");
 
@@ -631,7 +632,7 @@ static int f_expect_cred(Conf * c, const char * name, const char * value) {
 }
 
 /* Reasons, each said once. */
-#define WHY_CLIENT_AUTH "client authentication is not built: a client refuses a CertificateRequest and a server never sends one"
+#define WHY_CLIENT_AUTH "this shim does not configure client authentication: it gives the library no client identity and no client_auth mode"
 #define WHY_DTLS "DTLS is not built"
 #define WHY_QUIC "the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport"
 #define WHY_RENEG "renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)"

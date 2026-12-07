@@ -2480,14 +2480,14 @@ FAIL	ClientAuth-NoCertificate-Client-TLS-Sync-PackHandshake	failure: gtls: resul
 FAIL	ClientAuth-NoCertificate-Client-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-TLS13-QUIC-Sync
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Async	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Async
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-PackHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-PackHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-NoCertificate-OldCallback-DTLS-Async
 UNIMPLEMENTED	ClientAuth-NoCertificate-OldCallback-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-OldCallback-DTLS-Async-PackHandshake
@@ -4795,7 +4795,7 @@ PASS	ExtendedMasterSecret-YesToYes-Client
 PASS	ExtendedMasterSecret-YesToYes-Server
 UNIMPLEMENTED	ExtensionTrailingData-CertificateAuthorities-Client-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-CertificateAuthorities-Client-QUIC-TLS13
-FAIL	ExtensionTrailingData-CertificateAuthorities-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+FAIL	ExtensionTrailingData-CertificateAuthorities-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	ExtensionTrailingData-CertificateAuthorities-Server-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-CertificateAuthorities-Server-QUIC-TLS13
 FAIL	ExtensionTrailingData-CertificateAuthorities-Server-TLS-TLS13	unexpected success
@@ -4817,7 +4817,7 @@ PASS	ExtensionTrailingData-ServerName-Server-TLS-TLS12
 PASS	ExtensionTrailingData-ServerName-Server-TLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-SignatureAlgorithms-Client-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-SignatureAlgorithms-Client-QUIC-TLS13
-FAIL	ExtensionTrailingData-SignatureAlgorithms-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+FAIL	ExtensionTrailingData-SignatureAlgorithms-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	ExtensionTrailingData-SignatureAlgorithms-Server-DTLS-TLS12
 UNIMPLEMENTED	ExtensionTrailingData-SignatureAlgorithms-Server-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-SignatureAlgorithms-Server-QUIC-TLS13
@@ -5224,7 +5224,7 @@ UNIMPLEMENTED	NoClientCertificate-Server-TLS13
 FAIL	NoClientCertificate-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	NoClientCertificate-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	NoClientCertificate-TLS12	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	NoClientCertificate-TLS13	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+PASS	NoClientCertificate-TLS13
 UNIMPLEMENTED	NoClientCertificateRequested-Server-TLS1
 UNIMPLEMENTED	NoClientCertificateRequested-Server-TLS11
 UNIMPLEMENTED	NoClientCertificateRequested-Server-TLS12
@@ -5862,7 +5862,7 @@ UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS12
 UNIMPLEMENTED	RSAKeyUsage-Server-WantSignature-GotSignature-TLS13
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Client-DTLS-TLS13
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Client-QUIC-TLS13
-FAIL	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+FAIL	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Server-DTLS-TLS13
 UNIMPLEMENTED	RejectEmptyCertificateAuthorities-Server-QUIC-TLS13
 FAIL	RejectEmptyCertificateAuthorities-Server-TLS-TLS13	unexpected success
@@ -7818,7 +7818,7 @@ UNIMPLEMENTED	TrailingMessageData-ServerKeyExchange-DTLS
 PASS	TrailingMessageData-ServerKeyExchange-TLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-CertificateRequest-DTLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-CertificateRequest-QUIC
-FAIL	TrailingMessageData-TLS13-CertificateRequest-TLS	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+FAIL	TrailingMessageData-TLS13-CertificateRequest-TLS	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-DTLS
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-QUIC
 UNIMPLEMENTED	TrailingMessageData-TLS13-ClientCertificate-TLS

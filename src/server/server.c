@@ -613,24 +613,6 @@ static int name_rank(const GTLS_ServerIdentity * id, const unsigned char * host,
   return best;
 }
 
-/**
- * Can this identity's key make a signature under @p scheme: an RSA-PSS one
- * needs emLen >= hLen + sLen + 2, with the salt as long as the digest (RFC
- * 8017 section 9.1.1, RFC 8446 section 4.2.3), so a 1024-bit key cannot
- * carry PSS with SHA-512.
- */
-static int key_can_sign(const GTLS_ServerIdentity * id, unsigned scheme) {
-  size_t hlen;
-
-  switch (scheme) {
-    case GCERT_SIG_RSA_PSS_SHA256: hlen = 32u; break;
-    case GCERT_SIG_RSA_PSS_SHA384: hlen = 48u; break;
-    case GCERT_SIG_RSA_PSS_SHA512: hlen = 64u; break;
-    default: return 1;
-  }
-  return id->rsa_em_len >= 2u * hlen + 2u;
-}
-
 /** The scheme this identity would sign with for this client, or 0. */
 static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_ServerIdentity * id) {
   const GTLS_Context * x = c->context;
@@ -643,7 +625,7 @@ static unsigned scheme_for(const GTLS_Conn * c, const Offer * o, const GTLS_Serv
     unsigned s = (unsigned)x->sig_algs[i];
 
     if (gtls_cv_scheme_ok(s) && has_u16(o->sigs, o->sig_count, s) &&
-        gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind) && key_can_sign(id, s)) {
+        gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind) && gtls_identity_key_can_sign(id, s)) {
       return s;
     }
   }
@@ -702,7 +684,7 @@ static unsigned scheme_for12(const GTLS_Conn * c, const Offer * o, const GTLS_Se
     unsigned s = (unsigned)x->sig_algs[i];
 
     if (has_u16(o->sigs, o->sig_count, s) &&
-        gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind) && key_can_sign(id, s)) {
+        gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind) && gtls_identity_key_can_sign(id, s)) {
       return s;
     }
   }
@@ -777,6 +759,12 @@ static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume 
   /* A ticket_count of 0 issues none and accepts none (context.h), as under 1.2. */
   if (!o->psk || !o->psk_dhe || x->ticket_key_count == 0 || x->ticket_count == 0) {
     return; /* psk_ke alone is not built: it falls back to full */
+  }
+  if (x->client_auth == GTLS_CLIENT_AUTH_REQUIRE) {
+    /* No ticket carries a client's identity yet, so none could resume a
+     * connection this server requires one for: the handshake is the full
+     * one, with its CertificateRequest. */
+    return;
   }
   for (i = 0; i < o->psk_offer.stored; i++) {
     const GTLS_PskEntry * en = &o->psk_offer.entries[i];
@@ -1358,6 +1346,22 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
 
+  /* CertificateRequest (RFC 8446 section 4.3.2), built when the context was:
+   * after EncryptedExtensions, and never in a handshake the PSK
+   * authenticates. */
+  if (!resumed && c->context->client_auth != GTLS_CLIENT_AUTH_NONE) {
+    result = gtls_transcript_update(&c->sec.transcript, c->context->cr_msg,
+        c->context->cr_len);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+    }
+    result = gtls_conn_queue(c, GTLS_EPOCH_HANDSHAKE, c->context->cr_msg, c->context->cr_len);
+    if (result != GTLS_OK) {
+      return result; /* gtls_conn_queue() has already failed the connection */
+    }
+    c->cert_requested = 1;
+  }
+
   if (!resumed) {
     result = send_authentication(c, k, hash, hlen);
     if (result != GTLS_OK) {
@@ -1396,7 +1400,7 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
   /* Under QUIC nothing ends the early data by message (RFC 9001 section 8.3):
    * the next thing the client sends is its Finished. */
   c->state = early && !c->context->omit_end_of_early_data ? GTLS_STATE_S_WAIT_EOED
-                                                           : GTLS_STATE_S_WAIT_FIN;
+      : c->cert_requested ? GTLS_STATE_S_WAIT_CERT : GTLS_STATE_S_WAIT_FIN;
   return GTLS_OK;
 }
 
@@ -2099,7 +2103,7 @@ static GTLS_Result on_end_of_early_data(GTLS_Conn * c, const unsigned char * msg
   (void)gsec_wipe(&c->sec.rd, sizeof c->sec.rd);
   (void)gsec_wipe(c->sec.rd_secret, sizeof c->sec.rd_secret);
   c->rd_epoch = GTLS_EPOCH_INITIAL;
-  c->state = GTLS_STATE_S_WAIT_FIN;
+  c->state = c->cert_requested ? GTLS_STATE_S_WAIT_CERT : GTLS_STATE_S_WAIT_FIN;
   return GTLS_OK;
 }
 
@@ -2134,7 +2138,19 @@ static GTLS_Result on_client_finished_inner(GTLS_Conn * c, const unsigned char *
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  /* The client's certificate is trusted now, its Finished included, and the
+   * caller's policy has the last word on it. */
+  result = gtls_server_finish_client_auth(c);
+  if (result != GTLS_OK) {
+    return result;
+  }
   c->state = GTLS_STATE_CONNECTED;
+  if (c->cauth == GTLS_CLIENT_AUTH_AUTHENTICATED) {
+    /* A ticket does not carry the client's identity yet, so one would
+     * resume this client as anonymous. Tickets are optional (section 4.6.1):
+     * none is sent. */
+    return GTLS_OK;
+  }
   return gtls_server_issue_tickets(c, now);
 }
 
@@ -2368,6 +2384,16 @@ GTLS_Result gtls_server_on_message(GTLS_Conn * c, const unsigned char * msg,
         return gtls_conn_unexpected(c);
       }
       return on_end_of_early_data(c, msg, msg_len);
+    case GTLS_STATE_S_WAIT_CERT:
+      if (type != GTLS_HS_CERTIFICATE) {
+        return gtls_conn_unexpected(c);
+      }
+      return gtls_server_on_client_certificate(c, msg, msg_len, now);
+    case GTLS_STATE_S_WAIT_CV:
+      if (type != GTLS_HS_CERTIFICATE_VERIFY) {
+        return gtls_conn_unexpected(c);
+      }
+      return gtls_server_on_client_certificate_verify(c, msg, msg_len);
     case GTLS_STATE_S_WAIT_FIN:
       if (type != GTLS_HS_FINISHED) {
         return gtls_conn_unexpected(c);
@@ -2425,6 +2451,7 @@ GTLS_Result gtls_conn_identity(const GTLS_Conn * c, size_t * index) {
     return GTLS_ERR_INVALID;
   }
   if (c->state != GTLS_STATE_S_WAIT_FIN && c->state != GTLS_STATE_S_WAIT_EOED &&
+      c->state != GTLS_STATE_S_WAIT_CERT && c->state != GTLS_STATE_S_WAIT_CV &&
       c->state != GTLS_STATE_S_WAIT_CKE && c->state != GTLS_STATE_S_WAIT_CCS12 &&
       c->state != GTLS_STATE_S_WAIT_FIN12 && c->state != GTLS_STATE_CONNECTED) {
     return GTLS_ERR_INVALID; /* not chosen yet */

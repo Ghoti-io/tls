@@ -116,7 +116,7 @@ TEST(InternalArguments, EndOfEarlyDataBuildsIntoSomethingOrNothing) {
 
 TEST(InternalArguments, TheChainCheckRefusesNothing) {
   EXPECT_EQ(gtls_verify_chain(nullptr, nullptr, nullptr, 0), GTLS_ERR_INVALID);
-  EXPECT_EQ(gtls_verify_chain_path(nullptr, nullptr, 0, nullptr), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_verify_chain_path(nullptr, nullptr, 0, nullptr, nullptr), GTLS_ERR_INVALID);
 }
 
 /* ------------------------------------------------------------ connections */

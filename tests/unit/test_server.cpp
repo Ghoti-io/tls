@@ -293,19 +293,38 @@ TEST(ServerContext, WhatIsRefused) {
     EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_UNSUPPORTED);
   }
   {
-    /* a client takes identities from no one */
+    /* A client's identities answer a CertificateRequest: no names, no
+     * default, and the list or the shorthand, not both. */
     EmptyTrust trust;
     Cfg c;
     c.cfg.role = GTLS_ROLE_CLIENT;
     c.cfg.trust = trust.store;
-    GTLS_Identity id = {c.chain.data(), c.lens.data(), c.chain.size(), c.cred->key, nullptr, 0};
+    const char * names[1] = {"example.test"};
+    GTLS_Identity id = {c.chain.data(), c.lens.data(), c.chain.size(), c.cred->key, names, 1};
     c.cfg.identities = &id;
     c.cfg.identity_count = 1;
-    EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_INVALID) << "names on a client's identity";
+    id.names = nullptr;
+    id.name_count = 0;
+    c.cfg.default_identity = 1;
+    EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_INVALID) << "a default on a client";
+    c.cfg.default_identity = 0;
+    c.shorthand();
+    EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_INVALID) << "the list and the shorthand";
     c.cfg.identities = nullptr;
     c.cfg.identity_count = 0;
-    c.shorthand();
-    EXPECT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_ERR_UNSUPPORTED) << "client authentication";
+    ASSERT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_OK) << "the shorthand alone";
+    gtls_context_free(ctx);
+    ctx = nullptr;
+    c.cfg.chain = nullptr;
+    c.cfg.chain_lens = nullptr;
+    c.cfg.chain_count = 0;
+    c.cfg.key = nullptr;
+    c.cfg.identities = &id;
+    c.cfg.identity_count = 1;
+    ASSERT_EQ(gtls_context_new(nullptr, &c.cfg, &ctx), GTLS_OK) << "the list alone";
+    gtls_context_free(ctx);
+    ctx = nullptr;
   }
   EXPECT_EQ(ctx, nullptr);
 }

@@ -891,12 +891,15 @@ TEST(Order, ANewSessionTicketBeforeTheHandshakeEndsIsUnexpected) {
   expect_failed_and_wiped(m.w, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
-TEST(Order, ACertificateRequestIsUnsupportedNotAnEmptyAnswer) {
+TEST(Order, ACertificateRequestIsReadAndOneWithNoExtensionsIsADecodeError) {
+  /* Answered now (test_clientauth.cpp), so read: a request whose extension
+   * block is empty carries no signature_algorithms, and an empty block is a
+   * length that RFC 8446 section 4.3.2 does not allow (<2..2^16-1>). */
   Midway m;
   ASSERT_EQ(m.w.feed(GTLS_EPOCH_HANDSHAKE, m.s->ee_msg), GTLS_OK);
-  Bytes req = {GTLS_HS_CERTIFICATE_REQUEST, 0, 0, 4, 0, 0, 0, 0};
-  EXPECT_EQ(m.w.feed(GTLS_EPOCH_HANDSHAKE, req), GTLS_ERR_UNSUPPORTED);
-  expect_failed_and_wiped(m.w, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+  Bytes req = {GTLS_HS_CERTIFICATE_REQUEST, 0, 0, 3, 0, 0, 0};
+  EXPECT_EQ(m.w.feed(GTLS_EPOCH_HANDSHAKE, req), GTLS_ERR_CORRUPT);
+  expect_failed_and_wiped(m.w, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
 }
 
 TEST(Order, AfterTheHandshakeOnlyTicketsAreAccepted) {

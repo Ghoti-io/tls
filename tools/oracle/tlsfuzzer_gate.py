@@ -450,7 +450,8 @@ PLANTS = {
     # the handshake).
     "tls13-ccs-anywhere": (("src/client/stream.c",
                             "    allowed = c->state == GTLS_STATE_S_WAIT_CH2 || c->state == GTLS_STATE_S_WAIT_FIN ||\n"
-                            "        c->state == GTLS_STATE_S_WAIT_EOED;",
+                            "        c->state == GTLS_STATE_S_WAIT_EOED || c->state == GTLS_STATE_S_WAIT_CERT ||\n"
+                            "        c->state == GTLS_STATE_S_WAIT_CV;",
                             "    allowed = 1;"),
                            ["test-tls13-ccs.py"]),
     # Finished labels: the server's TLS 1.2 Finished made with the client's label, and its TLS 1.3

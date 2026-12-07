@@ -10,7 +10,11 @@ traffic secrets** (what QUIC needs). It is built on `certificate` (chains,
 names, signatures) and `security` (the primitives). **Either role may also
 speak TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
 9325's profile), over the byte-stream interface, beside TLS 1.3 or alone.
-Client authentication is a later piece; see [Status](#status). **Session
+**Client authentication is built for TLS 1.3, in both roles**: a server
+asks for a client certificate, optionally or as a requirement, and checks it
+against its own trust store; a client answers with the first of its
+identities that fits the request, or with none. TLS 1.2 client
+authentication is not built yet; see [Status](#status). **Session
 tickets and resumption are built, in both roles and both versions, and
 stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and

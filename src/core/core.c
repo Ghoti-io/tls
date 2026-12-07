@@ -88,6 +88,10 @@ const char * gtls_result_string(GTLS_Result result) {
       return "No application protocol in common";
     case GTLS_ERR_EARLY_REJECTED:
       return "Early data was not accepted";
+    case GTLS_ERR_CERT_REQUIRED:
+      return "A required client certificate was not sent";
+    case GTLS_ERR_POLICY:
+      return "The peer's certificate was refused by the caller's policy";
     case GTLS_RESULT_COUNT:
       break;
   }

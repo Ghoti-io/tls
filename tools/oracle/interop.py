@@ -1622,8 +1622,9 @@ PLANTS = {
                               "      0) {", ["server/early-refused-alpn"]),
     "early-server-eoed-not-awaited": ("src/server/server.c",
                                       "  c->state = early && !c->context->omit_end_of_early_data ? GTLS_STATE_S_WAIT_EOED\n"
-                                      "                                                           : GTLS_STATE_S_WAIT_FIN;",
-                                      "  (void)early;\n  c->state = GTLS_STATE_S_WAIT_FIN;",
+                                      "      : c->cert_requested ? GTLS_STATE_S_WAIT_CERT : GTLS_STATE_S_WAIT_FIN;",
+                                      "  (void)early;\n  c->state = c->cert_requested ? GTLS_STATE_S_WAIT_CERT\n"
+                                      "                                : GTLS_STATE_S_WAIT_FIN;",
                                       ["server/early-suite-aes128", "server/early-group-p256", "server/early-alpn",
                                        "server/early-compat"]),
     "early-client-eoed-not-in-transcript": ("src/client/client.c",

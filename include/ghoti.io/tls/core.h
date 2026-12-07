@@ -74,7 +74,7 @@ typedef enum {
   GTLS_ERR_CERT_EXPIRED,       ///< A certificate on the only fitting path is past its notAfter.
   GTLS_ERR_CERT_NOT_YET_VALID, ///< A certificate on the only fitting path is before its notBefore.
   GTLS_ERR_CERT_ISSUER,        ///< No path leads to an anchor in the trust store.
-  GTLS_ERR_CERT_PURPOSE,       ///< The leaf's extendedKeyUsage does not permit serverAuth.
+  GTLS_ERR_CERT_PURPOSE,       ///< The leaf is not for the purpose this role needs of the peer: its extendedKeyUsage does not permit serverAuth (a server's) or clientAuth (a client's), or its keyUsage lacks digitalSignature; or a client's key can make none of the server's CertificateVerify schemes.
   GTLS_ERR_CERT_INVALID,       ///< A path to an anchor exists and policy refused it, or a signature on it failed.
   GTLS_ERR_FAILED,             ///< The connection has already failed; see ::gtls_conn_failure.
   GTLS_ERR_TRUNCATED,          ///< The stream ended without a close_notify: the peer may have been cut off.
@@ -83,6 +83,8 @@ typedef enum {
   GTLS_ERR_NO_COMMON,          ///< The server found no suite, group or signature scheme both ends accept.
   GTLS_ERR_ALPN,               ///< Both ends have ALPN lists and no protocol is in both.
   GTLS_ERR_EARLY_REJECTED,     ///< Early data was offered and the server did not accept it; see ::gtls_conn_early_status.
+  GTLS_ERR_CERT_REQUIRED,      ///< A server that requires a client certificate was sent none (`certificate_required`).
+  GTLS_ERR_POLICY,             ///< The caller's ::GTLS_PeerPolicyFn refused a peer's chain that the library's checks accepted (`access_denied`).
   GTLS_RESULT_COUNT
 } GTLS_Result;
 
@@ -110,6 +112,7 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_CERTIFICATE_UNKNOWN 46u
 #define GTLS_ALERT_ILLEGAL_PARAMETER 47u
 #define GTLS_ALERT_UNKNOWN_CA 48u
+#define GTLS_ALERT_ACCESS_DENIED 49u
 #define GTLS_ALERT_USER_CANCELED 90u
 #define GTLS_ALERT_NO_RENEGOTIATION 100u
 #define GTLS_ALERT_DECODE_ERROR 50u
@@ -118,6 +121,7 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_INTERNAL_ERROR 80u
 #define GTLS_ALERT_MISSING_EXTENSION 109u
 #define GTLS_ALERT_UNSUPPORTED_EXTENSION 110u
+#define GTLS_ALERT_CERTIFICATE_REQUIRED 116u
 #define GTLS_ALERT_NO_APPLICATION_PROTOCOL 120u
 /** @} */
 
@@ -290,18 +294,17 @@ typedef struct GTLS_Limits {
    * 4.2.4, RFC 5246 section 7.4.4). More is ::GTLS_ERR_LIMIT and
    * `decode_error`, never a list read in part. The list is at most 65535
    * bytes on the wire, which ordinary names fill at well under the default.
-   * A server never reads a CertificateRequest, so this binds clients only.
-   * Default 1024. There is no zero. A client in this build still refuses
-   * every CertificateRequest unread (client authentication is a later
-   * piece), so none of the three CertificateRequest caps binds a connection
-   * yet; they bind once a client answers one.
+   * A server never reads a CertificateRequest, so this binds clients only:
+   * under TLS 1.3, which a client answers (a TLS 1.2 client still refuses
+   * every CertificateRequest unread, so none of the three caps binds it).
+   * Default 1024. There is no zero.
    */
   uint32_t max_ca_names;
   /**
    * Largest single distinguished name a client accepts in a
    * CertificateRequest's `certificate_authorities` list, in bytes. Larger is
    * ::GTLS_ERR_LIMIT and `decode_error`. Default 4096. There is no zero.
-   * Not yet binding: see ::GTLS_Limits::max_ca_names.
+   * TLS 1.3 only, as ::GTLS_Limits::max_ca_names.
    */
   uint32_t max_ca_name_bytes;
   /**
@@ -310,8 +313,7 @@ typedef struct GTLS_Limits {
    * ::GTLS_ERR_LIMIT and `decode_error`. Each entry's OID is at most 255
    * bytes by the wire, and its values are read only for keyUsage and
    * extendedKeyUsage, once each, so no byte cap is kept beside this one.
-   * Default 32. There is no zero. Not yet binding: see
-   * ::GTLS_Limits::max_ca_names.
+   * Default 32. There is no zero.
    */
   uint32_t max_oid_filters;
 } GTLS_Limits;

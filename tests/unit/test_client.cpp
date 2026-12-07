@@ -68,7 +68,8 @@ TEST(Context, WhatIsNotBuiltIsRefusedNotIgnored) {
   c.chain = chain;
   c.chain_lens = lens;
   c.chain_count = 1;
-  EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_UNSUPPORTED) << "client authentication";
+  EXPECT_EQ(gtls_context_new(nullptr, &c, &ctx), GTLS_ERR_INVALID)
+      << "a client's identity is checked as a server's is: one byte is no certificate";
   gtls_context_config_default(&c);
   c.trust = trust.store;
   unsigned char psk[4] = {1, 2, 3, 4};
@@ -104,7 +105,7 @@ TEST(Context12, AClientMayEnableTls12AloneOrBesideTls13) {
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
 }
 
-TEST(Context12, AServerMayEnableTls12AndSignatureAlgorithmsCertIsStillRefused) {
+TEST(Context12, AServerWithoutAClientAuthModeRefusesSignatureAlgorithmsCert) {
   World w;
   GTLS_Context * ctx = nullptr;
   GTLS_ContextConfig c;
@@ -123,16 +124,27 @@ TEST(Context12, AServerMayEnableTls12AndSignatureAlgorithmsCertIsStillRefused) {
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
   c.versions = GTLS_VERSION_TLS12;
   EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
-  /* signature_algorithms_cert would name what a client certificate may be
-   * signed with, and client authentication is not built: still refused,
-   * under every version. */
+  /* signature_algorithms_cert names what a client certificate may be signed
+   * with: a server that asks for none would set it and have it do nothing,
+   * so it is refused under every version. */
   const GCERT_SigScheme cert[1] = {GCERT_SIG_ED25519};
   for (unsigned v : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
     c.versions = v;
     c.sig_algs_cert = cert;
     c.sig_alg_cert_count = 1;
-    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED) << v;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << v;
   }
+  /* The control: with a mode and a store under TLS 1.3 it is taken. With TLS
+   * 1.2 enabled the mode is refused, the list or not: 1.2 client
+   * authentication is not built. */
+  c.client_auth = GTLS_CLIENT_AUTH_REQUIRE;
+  c.trust = w.trust->store;
+  c.versions = GTLS_VERSION_TLS13;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
+  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
+  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  c.client_auth = GTLS_CLIENT_AUTH_NONE;
+  c.trust = nullptr;
   c.sig_algs_cert = nullptr;
   c.sig_alg_cert_count = 0;
   c.versions = GTLS_VERSION_TLS13;
@@ -1226,11 +1238,12 @@ TEST(ChainPath, ALeafLargerThanTheParserTakesIsALimitNotAnInvalidCertificate) {
   const std::vector<Bytes> one{big};
   GTLS_CertificateMsg m = certificate_of(one);
   GCERT_Chain chain;
-  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain), GTLS_ERR_LIMIT);
+  GCERT_PolicySet policies;
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain, &policies), GTLS_ERR_LIMIT);
   /* the control: the leaf the world's server sends */
   const std::vector<Bytes> sent{w.pki.leaf, w.pki.inter};
   GTLS_CertificateMsg ok = certificate_of(sent);
-  EXPECT_EQ(gtls_verify_chain_path(w.conn, &ok, kNow, &chain), GTLS_OK);
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &ok, kNow, &chain, &policies), GTLS_OK);
 }
 
 TEST(ChainPath, APoolThatExhaustsThePathSearchIsALimit) {
@@ -1262,11 +1275,12 @@ TEST(ChainPath, APoolThatExhaustsThePathSearchIsALimit) {
   }
   GTLS_CertificateMsg m = certificate_of(ders);
   GCERT_Chain chain;
-  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain), GTLS_ERR_LIMIT);
+  GCERT_PolicySet policies;
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &m, kNow, &chain, &policies), GTLS_ERR_LIMIT);
   /* the control: one of them alone is a path to no anchor */
   const std::vector<Bytes> two{ders[0], ders[1]};
   GTLS_CertificateMsg one = certificate_of(two);
-  EXPECT_EQ(gtls_verify_chain_path(w.conn, &one, kNow, &chain), GTLS_ERR_CERT_ISSUER);
+  EXPECT_EQ(gtls_verify_chain_path(w.conn, &one, kNow, &chain, &policies), GTLS_ERR_CERT_ISSUER);
 }
 
 TEST(ChainPath, EachSignatureMapsToTheSchemeEachVersionNamesIt) {

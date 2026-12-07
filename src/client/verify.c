@@ -21,7 +21,7 @@
 /**
  * @file verify.c
  *
- * The server's chain and name, checked by `certificate`.
+ * The peer's chain (and a server's name), checked by `certificate`.
  *
  * This file adds no judgement of its own. It asks the questions in an order
  * that gives each failure its own answer, and maps the answers. The chain is
@@ -70,11 +70,27 @@ size_t gtls_cv_content(int server, const void * th, size_t hlen,
   return n + hlen;
 }
 
+int gtls_identity_key_can_sign(const GTLS_ServerIdentity * id, unsigned scheme) {
+  size_t hlen;
+
+  /* emLen >= hLen + sLen + 2 with the salt as long as the digest, so a
+   * 1024-bit key cannot carry PSS with SHA-512. */
+  switch (scheme) {
+    case GCERT_SIG_RSA_PSS_SHA256: hlen = 32u; break;
+    case GCERT_SIG_RSA_PSS_SHA384: hlen = 48u; break;
+    case GCERT_SIG_RSA_PSS_SHA512: hlen = 64u; break;
+    default: return 1;
+  }
+  return id->rsa_em_len >= 2u * hlen + 2u;
+}
+
 /** Find and validate the path from the leaf, as the default check does. */
 static GTLS_Result build_path(const GTLS_Conn * conn,
-    const GTLS_CertificateMsg * certificate, int64_t unix_time,
-    GCERT_Chain * chain) {
+    const GTLS_CertificateMsg * certificate, int64_t unix_time, unsigned purpose,
+    GCERT_Chain * chain, GCERT_PolicySet * policies) {
+  const GTLS_Context * x = conn->context;
   GCERT_Result verdict;
+  GCERT_PolicyInputs inputs;
   const void * pool[GTLS_CERT_MAX];
   size_t i;
 
@@ -84,10 +100,16 @@ static GTLS_Result build_path(const GTLS_Conn * conn,
   for (i = 1; i < certificate->count; i++) {
     pool[i - 1u] = certificate->der[i];
   }
-  verdict = gcert_chain_build(conn->context->trust, certificate->der[0],
+  /* The required policies are RFC 5280 section 6.1.1's user-initial-policy-set
+   * with initial-explicit-policy: a path valid for none of them is refused. */
+  memset(&inputs, 0, sizeof inputs);
+  inputs.initial_policies = x->policy_count != 0 ? x->policy_ptr : NULL;
+  inputs.initial_policy_lens = x->policy_count != 0 ? x->policy_len : NULL;
+  inputs.initial_policy_count = x->policy_count;
+  inputs.initial_explicit_policy = x->policy_count != 0;
+  verdict = gcert_chain_build_policy(x->trust, certificate->der[0],
       certificate->der_len[0], pool, &certificate->der_len[1],
-      certificate->count - 1u, unix_time,
-      GCERT_X509_EKU_SERVER_AUTH, NULL, chain);
+      certificate->count - 1u, unix_time, purpose, &inputs, NULL, chain, policies);
   switch (verdict) {
     case GCERT_OK:
       return GTLS_OK;
@@ -117,18 +139,24 @@ static GTLS_Result build_path(const GTLS_Conn * conn,
 GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
     const GTLS_CertificateMsg * certificate, int64_t unix_time) {
   GCERT_Chain chain;
+  GCERT_PolicySet policies;
 
   (void)user;
-  return gtls_verify_chain_path(conn, certificate, unix_time, &chain);
+  return gtls_verify_chain_path(conn, certificate, unix_time, &chain, &policies);
 }
 
 GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
-    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain) {
+    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain,
+    GCERT_PolicySet * policies) {
   GCERT_X509 leaf;
   GCERT_Result verdict;
   GTLS_Result result;
+  /* A client checks a server's chain, a server a client's. */
+  int server = conn != NULL && conn->role == GTLS_ROLE_SERVER;
+  unsigned purpose = server ? GCERT_X509_EKU_CLIENT_AUTH : GCERT_X509_EKU_SERVER_AUTH;
 
-  if (conn == NULL || certificate == NULL || certificate->count == 0 || chain == NULL) {
+  if (conn == NULL || certificate == NULL || certificate->count == 0 || chain == NULL ||
+      policies == NULL) {
     return GTLS_ERR_INVALID;
   }
   verdict = gcert_x509_parse(certificate->der[0], certificate->der_len[0],
@@ -141,20 +169,22 @@ GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
   }
   /* The purpose first, so that a certificate meant for something else is
    * said to be that rather than "no path". */
-  if (gcert_x509_purpose(&leaf, GCERT_X509_EKU_SERVER_AUTH) != GCERT_OK) {
+  if (gcert_x509_purpose(&leaf, purpose) != GCERT_OK) {
     return GTLS_ERR_CERT_PURPOSE;
   }
-  /* RFC 8446 section 4.4.2.2 (and RFC 5280 section 4.2.1.3 for TLS 1.2):
-   * the server signs with this key, so a keyUsage that is present must have
-   * digitalSignature (named bit 0). */
+  /* RFC 8446 sections 4.4.2.2 and 4.4.2.3 (and RFC 5280 section 4.2.1.3 for
+   * TLS 1.2): the peer signs with this key, so a keyUsage that is present
+   * must have digitalSignature (named bit 0). */
   if (leaf.key_usage_set && (leaf.key_usage & GCERT_X509_KU_DIGITAL_SIGNATURE) == 0) {
     return GTLS_ERR_CERT_PURPOSE;
   }
-  result = build_path(conn, certificate, unix_time, chain);
+  result = build_path(conn, certificate, unix_time, purpose, chain, policies);
   if (result != GTLS_OK) {
     return result;
   }
-  if (gcert_x509_verify_host(&leaf, (const char *)conn->host, conn->host_len,
+  /* A client has no name a server could check it against: the library
+   * reports the client's identity and the caller decides what it may do. */
+  if (!server && gcert_x509_verify_host(&leaf, (const char *)conn->host, conn->host_len,
           NULL) != GCERT_OK) {
     return GTLS_ERR_CERT_HOST;
   }

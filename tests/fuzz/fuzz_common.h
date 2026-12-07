@@ -2309,6 +2309,17 @@ struct PumpRandom {
  * Modes 1-6 make the server's replay decision yes. What each must come to when
  * nothing else is changed is checked at the end of the run.
  *
+ * In the pump (not a resume run) under TLS 1.3, bits 0-1 of that last byte
+ * ask for the client's certificate: bit 0 a server that requires one and a
+ * client that presents the Ed25519 leaf of tests/data/pki (whose CA the
+ * server trusts), bit 1 a server that requests one and a client that has
+ * none. Bit 2 drives both ends through the message interface, as QUIC
+ * would: the flips are into each direction's handshake bytes, all epochs in
+ * the order they are carried, and nothing is written once connected. Fed a
+ * message at a time, the server stops between the client's Certificate and
+ * its CertificateVerify, which a record carries together. An unmutated run
+ * ends authenticated, or declined, on both ends.
+ *
  * Bit 6 of that last byte, in the pump as in a resume run, makes both
  * endpoints TLS 1.2 ones. The hostile modes and bits 3-5 are TLS 1.3's (early
  * data) and are not read then; instead bits 0-1 pick the server's key kind
@@ -2332,6 +2343,9 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool accept = false;
   bool tls12 = false;
   bool server13 = false;
+  bool mtls = false;           /* the server requires a certificate and the client has one */
+  bool mtls_declined = false;  /* the server requests one and the client has none */
+  bool messages = false;       /* both ends driven through the message interface */
   unsigned kind = 0;
   if (size >= 3 && (size - 1) % 3 == 2) {
     const unsigned last = data[size - 1];
@@ -2339,7 +2353,11 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (tls12) {
       kind = last & 3u;
       server13 = (last & 0x80u) != 0;
-    } else if (resume) {
+    } else if (!resume) {
+      mtls = (last & 1u) != 0;
+      mtls_declined = !mtls && (last & 2u) != 0;
+      messages = (last & 4u) != 0;
+    } else {
       mode = last & 7u;
       no_early = (last & 8u) != 0;   /* the client offers early data and writes none */
       compat = (last & 0x10u) != 0;  /* the client is in compatibility mode */
@@ -2432,6 +2450,28 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
      * that wants P-256 only, and an unmutated pump must connect. */
     ccfg.groups = nullptr;
     ccfg.group_count = 0;
+  }
+  /* Client authentication: the server trusts the CA of the client's leaf. */
+  GCERT_TrustStore * cstore = nullptr;
+  GCERT_Key * ckey = nullptr;
+  const void * cchain[1] = {pki12().leaf[0].data()};
+  size_t clens[1] = {pki12().leaf[0].size()};
+  if (mtls || mtls_declined) {
+    if (gcert_trust_new(nullptr, nullptr, &cstore) != GCERT_OK ||
+        gcert_trust_add_der(cstore, pki12().ca[0].data(), pki12().ca[0].size()) != GCERT_OK) {
+      die("the client CA's trust store");
+    }
+    scfg.client_auth = mtls ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST;
+    scfg.trust = cstore;
+  }
+  if (mtls) {
+    if (gcert_key_from_pkcs8(nullptr, pki12().pkcs8[0].data(), pki12().pkcs8[0].size(), &ckey) != GCERT_OK) {
+      die("the client's key");
+    }
+    ccfg.chain = cchain;
+    ccfg.chain_lens = clens;
+    ccfg.chain_count = 1;
+    ccfg.key = ckey;
   }
   GTLS_Limits lim;
   gtls_limits_default(&lim);
@@ -2611,14 +2651,64 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   }
   size_t sent[2] = {0, 0};
   GTLS_Conn * ends[2] = {c, s};
-  bool wrote = false;
+  if (messages) {
+    /* The handshake by epoch, as QUIC carries it: every epoch's bytes, in
+     * pieces of the feed size, a message completing within one call. */
+    for (int round = 0; round < 30; round++) {
+      bool moved = false;
+      for (int dir = 0; dir < 2; dir++) {
+        for (int e = 0; e < GTLS_EPOCH_COUNT; e++) {
+          const unsigned char * p = nullptr;
+          size_t n = 0;
+          if (gtls_conn_pending_output(ends[dir], static_cast<GTLS_Epoch>(e), &p, &n) != GTLS_OK) {
+            die("pending output");
+          }
+          if (n == 0) continue;
+          moved = true;
+          Bytes wire(p, p + n);
+          for (const Flip & f : flips) {
+            if (f.dir == dir && f.at >= sent[dir] && f.at < sent[dir] + n) wire[f.at - sent[dir]] ^= f.xor_;
+          }
+          sent[dir] += n;
+          if (gtls_conn_consume_output(ends[dir], static_cast<GTLS_Epoch>(e), n) != GTLS_OK) die("consume");
+          GTLS_Conn * to = ends[1 - dir];
+          for (size_t at = 0; at < wire.size() && !gtls_conn_is_failed(to);) {
+            const size_t k = chunk == 0 ? wire.size() - at : std::min(chunk, wire.size() - at);
+            const GTLS_Result r = gtls_conn_feed(to, static_cast<GTLS_Epoch>(e), wire.data() + at, k, 1700000000);
+            note(to);
+            if (r != GTLS_OK && !gtls_conn_is_failed(to)) die("feed failed without failing the connection");
+            if (r == GTLS_OK && gtls_conn_is_failed(to)) die("connection failed on a call that returned OK");
+            at += k;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    for (GTLS_Conn * e : ends) {
+      if (gtls_conn_is_failed(e) && (!gtls_conn_secrets_are_wiped(e) || gtls_conn_failure(e) == GTLS_OK)) {
+        die("a failed connection kept a secret or has no reason");
+      }
+    }
+    if (flips.empty()) {
+      GTLS_ClientAuthStatus cs = GTLS_CLIENT_AUTH_REFUSED;
+      GTLS_ClientAuthStatus ss = GTLS_CLIENT_AUTH_REFUSED;
+      (void)gtls_conn_client_auth(c, &cs, nullptr);
+      (void)gtls_conn_client_auth(s, &ss, nullptr);
+      if (!gtls_conn_is_connected(c) || !gtls_conn_is_connected(s) ||
+          (mtls && (cs != GTLS_CLIENT_AUTH_AUTHENTICATED || ss != GTLS_CLIENT_AUTH_AUTHENTICATED)) ||
+          (mtls_declined && (cs != GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED || ss != GTLS_CLIENT_AUTH_DECLINED))) {
+        die("an unmutated message pump did not connect as asked");
+      }
+    }
+  }
+  bool wrote = messages;   /* the message interface carries no application data */
   bool dropped = false;
   Bytes expect_up(300, 0x55);
   Bytes got_up;
   size_t taken_up = 0;   /* what the client's writes took: all of it under 1.3; under 1.2 until the key is used up */
   int stopped_at = -1;   /* the first of the client's writes that did not succeed, and what it returned */
   GTLS_Result stopped_with = GTLS_OK;
-  for (int round = 0; round < 60; round++) {
+  for (int round = 0; round < 60 && !messages; round++) {
     bool moved = false;
     for (int dir = 0; dir < 2; dir++) {
       GTLS_Conn * from = ends[dir];
@@ -2723,7 +2813,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     const unsigned char * p = nullptr;
     size_t n = 1;
     if (gtls_conn_stream_output(c, &p, &n) != GTLS_OK || n != 0) die("a close in the early window left output");
-  } else if (flips.empty() && !(mode == 5 || ((mode == 2 || mode == 3) && tampered))) {
+  } else if (flips.empty() && !messages && !(mode == 5 || ((mode == 2 || mode == 3) && tampered))) {
     /* With no mutation at all, the run must have gone through completely. */
     if (!gtls_conn_is_connected(c) || !gtls_conn_is_connected(s)) die("an unmutated pump did not connect");
     if (got_up.size() != taken_up || (!tls12 && (taken_up != 12 * expect_up.size() || stopped_at != -1))) {
@@ -2740,6 +2830,18 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       die("an unmutated TLS 1.2 pump did not settle on TLS 1.2");
     }
     if (resume && (!gtls_conn_resumed(c) || !gtls_conn_resumed(s))) die("an unmutated resume did not resume");
+    {
+      GTLS_ClientAuthStatus cs = GTLS_CLIENT_AUTH_REFUSED;
+      GTLS_ClientAuthStatus ss = GTLS_CLIENT_AUTH_REFUSED;
+      size_t idx = 99;
+      (void)gtls_conn_client_auth(c, &cs, &idx);
+      (void)gtls_conn_client_auth(s, &ss, nullptr);
+      if (mtls ? (cs != GTLS_CLIENT_AUTH_AUTHENTICATED || idx != 0 || ss != GTLS_CLIENT_AUTH_AUTHENTICATED)
+               : mtls_declined ? (cs != GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED || ss != GTLS_CLIENT_AUTH_DECLINED)
+                               : (cs != GTLS_CLIENT_AUTH_NOT_REQUESTED || ss != GTLS_CLIENT_AUTH_NOT_REQUESTED)) {
+        die("an unmutated pump's client authentication did not come out as asked");
+      }
+    }
     if (early_sent) {
       /* Accepted and delivered once, or (after a HelloRetryRequest) refused and handed back. */
       GTLS_EarlyStatus cs = GTLS_EARLY_NONE;
@@ -2778,8 +2880,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       note(ends[1 - dir]);
     }
   }
-  check_end_state(c);
-  check_end_state(s);
+  if (!messages) {
+    check_end_state(c);
+    check_end_state(s);
+  }
   gtls_conn_free(c);
   gtls_conn_free(s);
   gtls_session_free(session);
@@ -2787,7 +2891,9 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   gtls_context_free(sctx);
   gtls_context_free(sctx2);
   gcert_key_free(key);
+  gcert_key_free(ckey);
   gcert_trust_free(store);
+  gcert_trust_free(cstore);
   return 0;
 }
 

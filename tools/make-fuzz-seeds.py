@@ -836,6 +836,25 @@ def main():
     pm["flip-client-finished-record"] = bytes([0x0f]) + flip(0, 260, 1)
     pm["flip-late-data"] = bytes([0x0f]) + flip(0, 400, 0x10)
     pm["flip-two"] = bytes([0x0f]) + flip(0, 20, 1) + flip(1, 300, 2)
+    # Client authentication under TLS 1.3, by the last byte of an input whose
+    # size is 2 more than a multiple of 3 (a stray byte, then that byte; see
+    # pump_core): bit 0 a server that requires a certificate and a client that
+    # presents one, bit 1 a server that requests one and a client with none.
+    pm["mtls-required"] = bytes([0x0f, 0, 1])
+    pm["mtls-required-bytewise"] = bytes([0x2f, 0, 1])
+    pm["mtls-required-threes"] = bytes([0x4f, 0, 1])
+    pm["mtls-required-retry"] = bytes([0x1f, 0, 1])
+    pm["mtls-declined"] = bytes([0x0f, 0, 2])
+    pm["mtls-declined-bytewise"] = bytes([0x2f, 0, 2])
+    pm["mtls-flip-client-certificate"] = bytes([0x0f]) + flip(0, 300, 1) + bytes([0, 1])
+    pm["mtls-flip-server-request"] = bytes([0x0f]) + flip(1, 160, 1) + bytes([0, 1])
+    # Bit 2: both ends through the message interface, which stops the server
+    # between the client's Certificate and CertificateVerify.
+    pm["mtls-messages"] = bytes([0x0f, 0, 5])
+    pm["mtls-messages-bytewise"] = bytes([0x2f, 0, 5])
+    pm["mtls-messages-declined"] = bytes([0x0f, 0, 6])
+    pm["mtls-messages-flip-client-certificate-verify"] = bytes([0x0f]) + flip(0, 700, 1) + bytes([0, 5])
+    pm["messages"] = bytes([0x0f, 0, 4])
 
     # The resuming pump: a first handshake, then the mutated second one.
     # Same option bits as the pump. The second ClientHello is about 330 bytes

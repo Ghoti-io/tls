@@ -57,9 +57,9 @@
 #define GTLS_TLS12_SUITES_MAX 6u
 
 /**
- * One identity a server presents: a chain it owns a copy of, the key that
+ * One identity an endpoint presents: a chain it owns a copy of, the key that
  * signs for it (borrowed from the caller, who keeps it alive), and the names
- * it is chosen for.
+ * a server's is chosen for (a client's has none).
  */
 typedef struct GTLS_ServerIdentity {
   unsigned char * chain;          /* the DER certificates, back to back */
@@ -83,6 +83,11 @@ typedef struct GTLS_ServerIdentity {
   uint16_t schemes13[GTLS_CERT_MAX];
   size_t scheme_count;
   int schemes_known;
+  /* Where each certificate's issuer Name is in @p chain, for a client to
+   * match a CertificateRequest's certificate_authorities; issuer_len 0 for a
+   * certificate that did not parse. */
+  size_t issuer_off[GTLS_CERT_MAX];
+  size_t issuer_len[GTLS_CERT_MAX];
 } GTLS_ServerIdentity;
 
 struct GTLS_Context {
@@ -118,6 +123,22 @@ struct GTLS_Context {
   GTLS_AntiReplayFn anti_replay;
   void * anti_replay_user;
   int omit_end_of_early_data;       /* QUIC: no EndOfEarlyData is sent, hashed or waited for */
+  /* Client authentication. A client's identities are in identities above. */
+  GTLS_ClientAuthMode client_auth;  /* a server's mode */
+  /* A server's CertificateRequest, whole: it is the same for every full
+   * handshake (an empty context, the lists and the hints), so it is built,
+   * and its size checked, once when the context is made. */
+  unsigned char * cr_msg;
+  size_t cr_len;
+  size_t hint_count;                /* names in its certificate_authorities */
+  unsigned char policy_oids[GTLS_REQUIRED_POLICIES_MAX][255]; /* the required policies, copied */
+  const unsigned char * policy_ptr[GTLS_REQUIRED_POLICIES_MAX];
+  size_t policy_len[GTLS_REQUIRED_POLICIES_MAX];
+  size_t policy_count;
+  GTLS_ClientIdentityFn select_identity;
+  void * select_identity_user;
+  GTLS_PeerPolicyFn peer_policy;
+  void * peer_policy_user;
 };
 
 /**
@@ -152,6 +173,11 @@ typedef enum GTLS_State {
   GTLS_STATE_S_WAIT_CKE,    /* flight through ServerHelloDone sent; wants ClientKeyExchange */
   GTLS_STATE_S_WAIT_CCS12,  /* keys made; wants the client's ChangeCipherSpec */
   GTLS_STATE_S_WAIT_FIN12,  /* reading under the client's keys; wants its Finished */
+  /* A TLS 1.3 server that sent a CertificateRequest: after its flight it
+   * wants the client's Certificate, then (for a non-empty one) its
+   * CertificateVerify, then S_WAIT_FIN. */
+  GTLS_STATE_S_WAIT_CERT,   /* wants the client's Certificate */
+  GTLS_STATE_S_WAIT_CV,     /* wants the client's CertificateVerify */
   GTLS_STATE_COUNT
 } GTLS_State;
 
@@ -372,6 +398,24 @@ struct GTLS_Conn {
   GTLS_Suite early_suite;           /* client: the suite of the session, whose PSK keys the early records */
   unsigned char early_alpn[255];    /* client: the ALPN protocol of the session */
   size_t early_alpn_len;
+
+  /* The peer's chain as it was received (either role, either version), kept
+   * for gtls_conn_peer_chain and the policy callback: the policy set points
+   * into it. The leaf is also in @p leaf above. */
+  unsigned char * peer;             /* the DER certificates, back to back */
+  size_t peer_len[GTLS_CERT_MAX];
+  size_t peer_count;
+  GCERT_Chain peer_path;            /* the path that validated it, when peer_has_path */
+  int peer_has_path;
+  GCERT_PolicySet peer_policies;
+
+  /* Client authentication (TLS 1.3). */
+  GTLS_ClientAuthStatus cauth;      /* the outcome gtls_conn_client_auth reports */
+  size_t cauth_identity;            /* client: the identity sent, with GTLS_CLIENT_AUTH_AUTHENTICATED */
+  GTLS_ClientAuthStatus cauth_next; /* what cauth becomes: a client's once its flight is queued, a server's once the client's Finished is in */
+  size_t cauth_next_identity;
+  unsigned cauth_scheme;            /* client: the CertificateVerify scheme chosen */
+  int cert_requested;               /* the handshake carried a CertificateRequest: a client took one, a server sent one */
 };
 
 /* ------------------------------------------------ shared by the two roles */
@@ -469,7 +513,56 @@ GTLS_Result gtls_verify_chain(void * user, const GTLS_Conn * conn,
  * for the checks that read the path after it.
  */
 GTLS_Result gtls_verify_chain_path(const GTLS_Conn * conn,
-    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain);
+    const GTLS_CertificateMsg * certificate, int64_t unix_time, GCERT_Chain * chain,
+    GCERT_PolicySet * policies);
+
+/**
+ * The peer's chain, either role: kept in the connection (::GTLS_Conn::peer),
+ * checked by the test seam or by ::gtls_verify_chain_path and, when the
+ * context has a certificate list, ::gtls_verify_chain_schemes; and the leaf
+ * kept. Fails the connection on a refusal, with the alert the role names
+ * (a server's: unsupported_certificate for a purpose or key kind it does
+ * not take).
+ */
+GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg * cert,
+    int64_t now);
+
+/** Fill @p out from what the connection kept of the peer's chain (no state checks). */
+void gtls_conn_fill_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out);
+
+/**
+ * Run the context's ::GTLS_PeerPolicyFn, if any, over the peer's chain. A
+ * refusal fails the connection with ::GTLS_ERR_POLICY and `access_denied`.
+ */
+GTLS_Result gtls_conn_run_peer_policy(GTLS_Conn * c);
+
+/**
+ * A server's handling of the client's Certificate (S_WAIT_CERT) and
+ * CertificateVerify (S_WAIT_CV), and, once the client's Finished has
+ * verified, the policy callback and the outcome. clientauth.c.
+ */
+GTLS_Result gtls_server_on_client_certificate(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now);
+GTLS_Result gtls_server_on_client_certificate_verify(GTLS_Conn * c,
+    const unsigned char * msg, size_t msg_len);
+GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c);
+
+/**
+ * A client's handling of a CertificateRequest in WAIT_CERT: the identity is
+ * chosen now (or none), and sent by ::gtls_client_send_answer once the
+ * server's Finished has verified: Certificate, then CertificateVerify when
+ * there is a chain. A no-op when no request came. clientauth.c.
+ */
+GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len);
+GTLS_Result gtls_client_send_answer(GTLS_Conn * c);
+
+/**
+ * Can an identity's key make a signature under @p scheme: an RSA-PSS one
+ * needs emLen >= 2 hLen + 2, the salt as long as the digest (RFC 8017
+ * section 9.1.1, RFC 8446 section 4.2.3).
+ */
+int gtls_identity_key_can_sign(const GTLS_ServerIdentity * id, unsigned scheme);
 
 /**
  * The scheme that names @p cert's signature, made with a key of kind

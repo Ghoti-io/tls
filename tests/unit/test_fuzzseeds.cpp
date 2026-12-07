@@ -90,7 +90,7 @@ static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");
 const char * const kStateNames[] = {"NEW", "WAIT_SH", "WAIT_SH2", "WAIT_EE", "WAIT_CERT", "WAIT_CV",
     "WAIT_FIN", "CONNECTED", "FAILED", "S_WAIT_CH", "S_WAIT_CH2", "S_WAIT_FIN", "S_WAIT_EOED",
     "WAIT_CERT12", "WAIT_SKE", "WAIT_SHD", "WAIT_CCS12", "WAIT_FIN12", "WAIT_NST12", "S_WAIT_CKE",
-    "S_WAIT_CCS12", "S_WAIT_FIN12"};
+    "S_WAIT_CCS12", "S_WAIT_FIN12", "S_WAIT_CERT", "S_WAIT_CV"};
 static_assert(sizeof kStateNames / sizeof kStateNames[0] == GTLS_STATE_COUNT, "a name for every state");
 
 /** The states in @p want that @p got lacks, by name. */
@@ -331,15 +331,14 @@ TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
     gtlsfuzz::Bytes b = read(p);
     gtlsfuzz::pump_one(b.data(), b.size());
   }
-  const unsigned pump_not = (1u << GTLS_STATE_WAIT_CERT) | (1u << GTLS_STATE_WAIT_CV) |
-      (1u << GTLS_STATE_WAIT_FIN) | (1u << GTLS_STATE_S_WAIT_EOED) | (1u << GTLS_STATE_WAIT_CERT12) |
+  const unsigned pump_not = (1u << GTLS_STATE_S_WAIT_EOED) | (1u << GTLS_STATE_WAIT_CERT12) |
       (1u << GTLS_STATE_WAIT_SKE) | (1u << GTLS_STATE_WAIT_SHD);
   EXPECT_EQ(gtlsfuzz::visited(), kAllStates & ~pump_not)
       << "two real endpoints with a few flipped bytes visit every state of both roles and both versions "
-         "but the three a record-fed TLS 1.3 client passes through inside one call, the three a TLS 1.2 "
-         "client passes through inside the one record this library's server sends its first flight in, "
-         "and the one a server waits in for early data, which only a resumption reaches (the resume "
-         "harness does); missing "
+         "(the ones a record-fed TLS 1.3 end passes through inside one call through the message "
+         "interface) but the three a TLS 1.2 client passes through inside the one record this library's "
+         "server sends its first flight in, and the one a server waits in for early data, which only a "
+         "resumption reaches (the resume harness does); missing "
       << missing_states(gtlsfuzz::visited(), kAllStates & ~pump_not) << ", extra "
       << missing_states(kAllStates & ~pump_not, gtlsfuzz::visited());
   gtlsfuzz::visited() = 0;
