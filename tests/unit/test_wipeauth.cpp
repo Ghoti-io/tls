@@ -252,9 +252,15 @@ TEST(WipeAuth, NothingOfAPostHandshakeAuthenticationReachesAFreedBlock) {
 TEST(WipeAuth, NothingOfAnIdentityTicketReachesAFreedBlockWhetherIssuedOrWithheld) {
   std::vector<Bytes> policies;
   for (unsigned i = 0; i < 40; i++) {
-    Bytes o = {0x2a, 0x03, 0x04, 0x05};
-    o.insert(o.end(), 14, static_cast<unsigned char>(0x10 + (i % 7)));
-    o.push_back(static_cast<unsigned char>(i));
+    /* 1.2.3.4.5, fourteen arcs of one byte and a last one: built by size
+     * rather than by insert, which GCC 16 at -O1 (the sanitizer trees) takes
+     * for a write past the four-byte start (-Warray-bounds). */
+    Bytes o(19, static_cast<unsigned char>(0x10 + (i % 7)));
+    o[0] = 0x2a;
+    o[1] = 0x03;
+    o[2] = 0x04;
+    o[3] = 0x05;
+    o[18] = static_cast<unsigned char>(i);
     policies.push_back(o);
   }
   struct Case {
