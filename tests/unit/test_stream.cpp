@@ -1171,6 +1171,92 @@ TEST(KeyUpdate, OneRequestIsAnsweredOnceAndAFloodIsCapped) {
   EXPECT_EQ(gtls_conn_alert(p.s.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
 
+TEST(KeyUpdate, RequestsReadBeforeTheAnswerGoesOutGetOneAnswerAndEachReadAloneGetsItsOwn) {
+  /* Section 4.6.3 lets an end that receives several requests while it is
+   * silent answer them with one update. Silent here means until its output is
+   * next taken: the same 32 requests, read at once, get one answer, and read
+   * one at a time with the output taken after each, get 32. So how many
+   * answers a peer sees depends on how its records were batched into reads,
+   * not on its bytes (tlsfuzzer's "multiple KeyUpdate messages" probe expects
+   * 32 unless told the server coalesces, and sees 1 when its records arrive
+   * together). Either way every key moves, and data flows under the new keys. */
+  const unsigned kRequests = 32;
+  std::unique_ptr<Cred> cred = ed_cred();
+  for (bool one_read : {true, false}) {
+    Pair p(*cred);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    ASSERT_TRUE(take(p.s.conn).empty());
+    for (unsigned i = 0; i < kRequests; i++) {
+      ASSERT_EQ(gtls_conn_key_update(p.c.conn, 1), GTLS_OK);
+    }
+    std::vector<Bytes> requests = records_of(take(p.c.conn));
+    ASSERT_EQ(requests.size(), kRequests);
+    Bytes answers;
+    if (one_read) {
+      Bytes all;
+      for (const Bytes & r : requests) {
+        all.insert(all.end(), r.begin(), r.end());
+      }
+      size_t used = 0;
+      ASSERT_EQ(give(p.s.conn, all, &used), GTLS_OK);
+      EXPECT_EQ(used, all.size());
+      answers = take(p.s.conn);
+    } else {
+      for (const Bytes & r : requests) {
+        ASSERT_EQ(give(p.s.conn, r), GTLS_OK);
+        Bytes a = take(p.s.conn);
+        EXPECT_EQ(records_of(a).size(), 1u) << "each request read alone is answered at once";
+        answers.insert(answers.end(), a.begin(), a.end());
+      }
+    }
+    EXPECT_EQ(p.s.conn->key_updates, kRequests) << "every request moved the read key";
+    EXPECT_EQ(records_of(answers).size(), one_read ? 1u : kRequests) << (one_read ? "one read" : "32 reads");
+    ASSERT_EQ(give(p.c.conn, answers), GTLS_OK);
+    EXPECT_EQ(p.c.conn->key_updates, one_read ? 1u : kRequests);
+    EXPECT_TRUE(take(p.c.conn).empty()) << "an answer asks for nothing back";
+    Bytes down = pattern(100, 3), up = pattern(100, 4);
+    size_t w = 0;
+    ASSERT_EQ(gtls_conn_write(p.s.conn, down.data(), down.size(), &w), GTLS_OK);
+    ASSERT_EQ(give(p.c.conn, take(p.s.conn)), GTLS_OK);
+    EXPECT_EQ(read_all(p.c.conn), down) << "the server's data is under its last key";
+    ASSERT_EQ(gtls_conn_write(p.c.conn, up.data(), up.size(), &w), GTLS_OK);
+    ASSERT_EQ(give(p.s.conn, take(p.c.conn)), GTLS_OK);
+    EXPECT_EQ(read_all(p.s.conn), up) << "the client's data is under its 32nd key";
+    EXPECT_FALSE(gtls_conn_is_failed(p.c.conn));
+    EXPECT_FALSE(gtls_conn_is_failed(p.s.conn));
+  }
+}
+
+TEST(KeyUpdate, AnUpdateThisEndAskedForItselfIsNotTheAnswerToARequest) {
+  /* Section 4.6.3: a request is answered with a KeyUpdate whose
+   * request_update is update_not_requested. One this end queued of its own
+   * accord, asking the peer to update, is not that answer: a request read
+   * while it waits gets an answer of its own, after it. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  ASSERT_EQ(gtls_conn_key_update(p.c.conn, 1), GTLS_OK);
+  Bytes request = take(p.c.conn);
+  ASSERT_EQ(gtls_conn_key_update(p.s.conn, 1), GTLS_OK); /* queued, not yet taken */
+  ASSERT_EQ(give(p.s.conn, request), GTLS_OK);
+  Bytes out = take(p.s.conn);
+  EXPECT_EQ(records_of(out).size(), 2u) << "its own request, then the answer that asks for nothing";
+  ASSERT_EQ(give(p.c.conn, out), GTLS_OK);
+  EXPECT_EQ(p.c.conn->key_updates, 2u);
+  EXPECT_EQ(records_of(take(p.c.conn)).size(), 1u) << "the client answers the server's request, once";
+  Bytes down = pattern(100, 5);
+  size_t w = 0;
+  ASSERT_EQ(gtls_conn_write(p.s.conn, down.data(), down.size(), &w), GTLS_OK);
+  ASSERT_EQ(give(p.c.conn, take(p.s.conn)), GTLS_OK);
+  EXPECT_EQ(read_all(p.c.conn), down);
+  EXPECT_FALSE(gtls_conn_is_failed(p.c.conn));
+  EXPECT_FALSE(gtls_conn_is_failed(p.s.conn));
+}
+
 TEST(KeyUpdate, AZeroCapRefusesTheFirstOneReceived) {
   std::unique_ptr<Cred> cred = ed_cred();
   for (bool zero : {false, true}) {

@@ -731,10 +731,17 @@ header as additional data, and the outer type says application data
   before the counter would run out; a limit under 2 is `GTLS_ERR_LIMIT`
   for a write (handshake records are not counted against it). A request is
   answered once however many arrive before the answer goes out, and not at all
-  once this end has sent `close_notify`. `max_key_updates` caps the updates
-  that arrive in a row (a flood), not a connection's life. Application data
-  with content ends the run; nothing else does, an empty record included, or
-  empty records would launder a flood.
+  once this end has sent `close_notify`. An update this end queued of its own,
+  asking for one in return, is not an answer (section 4.6.3 answers with
+  `update_not_requested`), so a request read while it waits gets its own.
+  "Before the answer goes out" means before the output is next taken
+  (`gtls_conn_stream_output`), so how many answers a peer sees for a run of
+  requests depends on how its records were batched into reads: one for
+  requests read together, one each for requests read apart (section 4.6.3
+  allows either). `max_key_updates` caps the updates that arrive in a row (a
+  flood), not a connection's life. Application data with content ends the
+  run; nothing else does, an empty record included, or empty records would
+  launder a flood.
 - **Empty application data** is allowed, and worth nothing to whoever reads
   it, so at most `max_empty_records` (default 32) arrive in a row. Application
   data with content ends the run; nothing else does (a KeyUpdate, an alert or

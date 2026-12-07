@@ -401,6 +401,7 @@ struct GTLS_Conn {
   unsigned empty_run;               /* empty application-data records since one with content */
   unsigned warnings;                /* warning alerts ignored, in all */
   unsigned ku_queued;               /* KeyUpdate messages queued, not yet sealed */
+  int ku_answer_queued;             /* ... one of them asking for nothing back (an answer) */
 
   /* Resumption. */
   int resumed;                      /* the handshake is an abbreviated one */

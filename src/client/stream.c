@@ -398,6 +398,11 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
       if (c->ku_queued > 0) {
         c->ku_queued--;
       }
+      /* A flush seals the whole queue or fails the connection, so the
+       * queue running empty is where no answer waits any longer. */
+      if (c->ku_queued == 0) {
+        c->ku_answer_queued = 0;
+      }
       result = rotate(c, 1);
       if (result != GTLS_OK) {
         return result;
@@ -1012,6 +1017,9 @@ static GTLS_Result queue_key_update(GTLS_Conn * c, unsigned request) {
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   c->ku_queued++;
+  if (request == 0u) {
+    c->ku_answer_queued = 1;
+  }
   return GTLS_OK;
 }
 
@@ -1033,9 +1041,10 @@ GTLS_Result gtls_conn_on_key_update(GTLS_Conn * c, const unsigned char * msg,
     return result;
   }
   /* A request is answered before the next application data, with a
-   * KeyUpdate that asks for nothing back (section 4.6.3). One already
-   * waiting to go is the answer. */
-  if (request == 1u && c->ku_queued == 0 && !c->local_closed) {
+   * KeyUpdate that asks for nothing back (section 4.6.3). One such already
+   * waiting to go is the answer; one this end queued asking for an update
+   * in return is not. */
+  if (request == 1u && !c->ku_answer_queued && !c->local_closed) {
     return queue_key_update(c, 0);
   }
   return GTLS_OK;

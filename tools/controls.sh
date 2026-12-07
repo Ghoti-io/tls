@@ -96,7 +96,7 @@ record-overflow	src/client/stream.c	if (len > GTLS_RECORD_CIPHERTEXT_MAX \|\|	if
 stream-truncation	src/client/stream.c	return gtls_conn_fail(c, GTLS_ERR_TRUNCATED, GTLS_ALERT_NONE);	return GTLS_OK;	testStream
 stream-ccs-limit	src/client/stream.c	\|\| ++c->ccs_seen > GTLS_CCS_MAX	\|\| 0	testStream
 stream-ccs-before-retry	src/client/stream.c	if (c->role == GTLS_ROLE_CLIENT \&\& c->state == GTLS_STATE_WAIT_SH2 \&\&	if (0 \&\&	testStream
-key-update-answer	src/client/stream.c	if (request == 1u \&\& c->ku_queued == 0 \&\& !c->local_closed) {	if (0) {	testStream
+key-update-answer	src/client/stream.c	if (request == 1u \&\& !c->ku_answer_queued \&\& !c->local_closed) {	if (0) {	testStream
 key-update-limit	src/client/stream.c	if (c->sec.wr.seq + 1u >= c->sec.wr.limit) {	if (0) {	testStream
 bad-record-mac-alert	src/client/stream.c	return gtls_conn_fail(c, result, GTLS_ALERT_BAD_RECORD_MAC);	return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);	testStream
 server-alpn-overlap	src/server/server.c	    if (c->alpn_selected_len == 0) {\n      return 0;\n    }	    if (0) {\n      return 0;\n    }	testServer
@@ -113,10 +113,12 @@ fragment-interleave	src/client/stream.c	if (c->in.len != 0 \&\& (type == GTLS_CT
 fragment-alert-inner	src/client/stream.c	      if (c->in.len != 0) {\n        result = gtls_conn_unexpected(c);	      if (0) {\n        result = gtls_conn_unexpected(c);	testEdges
 fragment-app-data	src/client/stream.c	(c->in.len != 0 \&\& c->version != 0x0303u)) {	(c->in.len != 0 \&\& 0)) {	testEdges
 key-update-last	src/client/client.c	        (was_key_update \&\& c->mode == GTLS_MODE_STREAM))) {	(was_key_update \&\& 0))) {	testEdges
-key-update-after-close	src/client/stream.c	c->ku_queued == 0 \&\& !c->local_closed) {	c->ku_queued == 0) {	testEdges
+key-update-after-close	src/client/stream.c	!c->ku_answer_queued \&\& !c->local_closed) {	!c->ku_answer_queued) {	testEdges
 key-update-run-reset	src/client/stream.c	c->ku_run = 0; /* data between updates: they are not a flood */	(void)0;	testEdges
 key-update-queued-count	src/client/stream.c	      if (c->ku_queued > 0) {\n        c->ku_queued--;\n      }	      if (c->ku_queued > 0) {\n      }	testEdges
-key-update-answer-once	src/client/stream.c	if (request == 1u \&\& c->ku_queued == 0 \&\& !c->local_closed) {	if (request == 1u \&\& !c->local_closed) {	testEdges
+key-update-answer-once	src/client/stream.c	if (request == 1u \&\& !c->ku_answer_queued \&\& !c->local_closed) {	if (request == 1u \&\& !c->local_closed) {	testEdges
+key-update-own-request-not-answer	src/client/stream.c	  if (request == 0u) {\n    c->ku_answer_queued = 1;	  if (1) {\n    c->ku_answer_queued = 1;	testStream	KeyUpdate.AnUpdateThisEndAskedForItselfIsNotTheAnswerToARequest
+key-update-answer-sent	src/client/stream.c	      if (c->ku_queued == 0) {\n        c->ku_answer_queued = 0;\n      }	      if (0) {\n        c->ku_answer_queued = 0;\n      }	testStream	KeyUpdate.RequestsReadBeforeTheAnswerGoesOutGetOneAnswerAndEachReadAloneGetsItsOwn
 server-alert-key	src/client/stream.c	(c->state == GTLS_STATE_CONNECTED \|\| c->state == GTLS_STATE_S_WAIT_FIN \|\|\n          c->state == GTLS_STATE_S_WAIT_EOED \|\| c->state == GTLS_STATE_S_WAIT_CERT \|\|\n          c->state == GTLS_STATE_S_WAIT_CV)) {	(c->state == GTLS_STATE_CONNECTED \|\| c->state == GTLS_STATE_S_WAIT_FIN \|\|\n          c->state == GTLS_STATE_S_WAIT_CERT \|\|\n          c->state == GTLS_STATE_S_WAIT_CV)) {	testEarly	EarlyClose.*
 client-dummy-record	src/client/stream.c	if (c->role == GTLS_ROLE_CLIENT \&\& c->context->middlebox_compat) {	if (0) {	testEdges
 alpn-bytes	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(o->alpn[k].p, x->alpn + off + 1u, n) == GSEC_OK	o->alpn[k].len == n	testEdges
