@@ -12,7 +12,10 @@
  * HelloRequest the client answers with a warning, a ClientHello the server
  * answers with one), and close_notify. A second kind of run resumes the
  * ticket: the session is made with an allocator that never fails, and the
- * abbreviated handshake, its data and its close are swept.
+ * abbreviated handshake, its data and its close are swept. A third asks for
+ * the client's certificate, under each mode, and the client presents one: the
+ * request, the client's chain and CertificateVerify, and the bytes both ends
+ * keep for that signature allocate too.
  *
  * At every N, once everything is freed, no block is live; the failure was
  * reported (a creation call or a connection said out-of-memory, never another
@@ -231,6 +234,52 @@ SweepRun full_with_failure_at(long n, TestAlloc & alloc, Cred & cred, const Flow
   return out;
 }
 
+/**
+ * A full handshake in which the server asks for the client's certificate
+ * (@p mode) and the client presents @p client's chain, then the conversation,
+ * the Nth allocation failing. The server's trust store for the client's chain
+ * allocates from the swept allocator too.
+ */
+SweepRun mtls_with_failure_at(long n, TestAlloc & alloc, Cred & cred, Cred & client, const Flow & f,
+    GTLS_ClientAuthMode mode) {
+  SweepRun out;
+  alloc.count = 0;
+  alloc.fail_at = -1;
+  Pair p(cred);
+  p.trust.reset(new Trust({cred.root}, &alloc.a));
+  Trust strust({client.root}, &alloc.a);
+  configure(p, f, &f.suite, f.groups);
+  const void * chain[1] = {client.chain[0].data()};
+  size_t lens[1] = {client.chain[0].size()};
+  p.ccfg.chain = chain;
+  p.ccfg.chain_lens = lens;
+  p.ccfg.chain_count = 1;
+  p.ccfg.key = client.key;
+  p.scfg.client_auth = mode;
+  p.scfg.trust = strust.store;
+  alloc.count = 0;
+  alloc.fail_at = n;
+  p.allocator = &alloc.a;
+  out.create = p.build();
+  if (out.create != GTLS_OK) {
+    out.any_oom = out.create == GTLS_ERR_OOM;
+    return out;
+  }
+  p.run();
+  GTLS_ClientAuthStatus cs = GTLS_CLIENT_AUTH_REFUSED;
+  GTLS_ClientAuthStatus ss = GTLS_CLIENT_AUTH_REFUSED;
+  (void)gtls_conn_client_auth(p.c.conn, &cs, nullptr);
+  (void)gtls_conn_client_auth(p.s.conn, &ss, nullptr);
+  /* No ticket carries the client's identity yet: none under require, an
+   * empty one under request, and so no session either way. */
+  const bool good = p.connected() && gtls_conn_version(p.s.conn) == 0x0303 &&
+      cs == GTLS_CLIENT_AUTH_AUTHENTICATED && ss == GTLS_CLIENT_AUTH_AUTHENTICATED &&
+      gtls_conn_session_count(p.c.conn) == 0 && p.c.conn->raw.held == 0 && p.s.conn->raw.held == 0;
+  out.clean = good && converse(p, out);
+  look_at_failures(p, n, out);
+  return out;
+}
+
 /** A session from a clean full handshake, with the default allocator. */
 GTLS_Session * make_session(Cred & cred, const Flow & f) {
   Pair p(cred);
@@ -425,6 +474,16 @@ TEST_P(Alloc12Sweep, FailingEachAllocationOfAResumptionAndItsConversationIsRepor
 
 INSTANTIATE_TEST_SUITE_P(Flows, Alloc12Sweep, ::testing::ValuesIn(kFlows),
     [](const ::testing::TestParamInfo<Flow> & info) { return std::string(info.param.name); });
+
+TEST(Alloc12ClientAuth, FailingEachAllocationOfAHandshakeThatAuthenticatesTheClientIsReportedAndLeaksNothing) {
+  const Flow & f = kFlows[0];
+  std::unique_ptr<Cred> cred = file_cred(f.cred);
+  std::unique_ptr<Cred> client = file_cred("ed");
+  for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUIRE, GTLS_CLIENT_AUTH_REQUEST}) {
+    SCOPED_TRACE(mode == GTLS_CLIENT_AUTH_REQUIRE ? "require" : "request");
+    sweep([&](long n, TestAlloc & a) { return mtls_with_failure_at(n, a, *cred, *client, f, mode); }, 40, 2000);
+  }
+}
 
 TEST(Alloc12SessionId, FailingEachAllocationOfAClientKeepingASessionIdIsReportedAndLeaksNothing) {
   /* One end only, against the scripted server: 19 allocations when this was written. */

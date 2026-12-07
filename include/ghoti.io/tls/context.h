@@ -38,16 +38,22 @@
  * external pre-shared key. It is refused with ::GTLS_ERR_UNSUPPORTED while it
  * is not built, rather than ignored, so a caller who sets one finds out.
  *
- * **Client authentication (TLS 1.3).** A server asks for a client
+ * **Client authentication.** A server asks for a client
  * certificate when ::GTLS_ContextConfig::client_auth says so, checks the
  * chain against its ::GTLS_ContextConfig::trust for the purpose clientAuth
  * (there is no host-name check: the library reports the client's identity and
  * the caller decides what it may do), and checks the client's
- * CertificateVerify and Finished. A client answers every TLS 1.3
+ * CertificateVerify and Finished. A client answers every
  * CertificateRequest: with the first of its identities that fits the
  * request, or with an empty Certificate when none does, and it never fails a
- * TLS 1.3 handshake for want of a certificate. ::gtls_conn_client_auth reports the outcome on either side and
- * ::gtls_conn_peer_chain the chain and the path that validated it.
+ * handshake for want of a certificate. Both versions are built, with the
+ * same configuration, checks and results, and the same alerts but one: an
+ * empty Certificate under ::GTLS_CLIENT_AUTH_REQUIRE is `certificate_required`
+ * under TLS 1.3 (RFC 8446 section 4.4.2.4) and `handshake_failure` under TLS
+ * 1.2, which has no such alert (RFC 5246 section 7.4.6), both with
+ * ::GTLS_ERR_CERT_REQUIRED. ::gtls_conn_client_auth reports the outcome on
+ * either side and ::gtls_conn_peer_chain the chain and the path that
+ * validated it.
  *
  * A TLS 1.3 client is connected once it has sent its Finished, and the
  * server's verdict on its certificate comes after that: a refusal arrives as
@@ -59,19 +65,32 @@
  * checked.
  *
  * Until tickets carry a client's identity, a server issues no ticket to a
- * client it authenticated (tickets are optional, RFC 8446 section 4.6.1),
- * and a server in ::GTLS_CLIENT_AUTH_REQUIRE resumes none, so that no
- * resumption admits a client the full handshake would have asked for a
- * certificate. A ::GTLS_CLIENT_AUTH_REQUEST server still issues tickets to
- * a client that declined, and resumes them without a request.
+ * client it authenticated (tickets are optional, RFC 8446 section 4.6.1;
+ * under TLS 1.2, which promised one when it acknowledged the extension, the
+ * NewSessionTicket is empty, RFC 5077 section 3.3), and a server in
+ * ::GTLS_CLIENT_AUTH_REQUIRE resumes none (under TLS 1.2 it does not
+ * acknowledge the session_ticket extension either), so that no resumption
+ * admits a client the full handshake would have asked for a certificate. A
+ * ::GTLS_CLIENT_AUTH_REQUEST server still issues tickets to a client that
+ * declined, and resumes them without a request.
  *
- * TLS 1.2 client authentication is not built. A server context with a
- * ::GTLS_ContextConfig::client_auth mode and TLS 1.2 enabled is refused with
- * ::GTLS_ERR_UNSUPPORTED, since it would otherwise complete 1.2 handshakes
- * without the certificate it requires. A client with TLS 1.2 enabled, with
- * identities or without, answers a TLS 1.3 CertificateRequest and fails a
- * TLS 1.2 one with ::GTLS_ERR_UNSUPPORTED (`handshake_failure`), even where
- * the server would have gone on without a certificate.
+ * Under TLS 1.2 (RFC 5246 sections 7.4.4, 7.4.6 and 7.4.8) the request
+ * carries `certificate_types` (rsa_sign when ::GTLS_ContextConfig::sig_algs
+ * has a scheme for an RSA key, ecdsa_sign when it has one for an ECDSA or
+ * Ed25519 key, RFC 8422 section 5.5) and ::GTLS_ContextConfig::sig_algs as
+ * its one signature list; the client's chain is still held to
+ * ::GTLS_ContextConfig::sig_algs_cert, as under TLS 1.3. The client's
+ * CertificateVerify signs every handshake message from the ClientHello to
+ * its ClientKeyExchange, so both ends keep those bytes until it is made or
+ * checked (a full TLS 1.2 handshake with a request only; they are wiped when
+ * dropped), and the extended master secret's session hash covers the
+ * client's Certificate (RFC 7627 section 3). A CertificateVerify under MD5 or
+ * SHA-1, or under any scheme the server did not list, is
+ * `illegal_parameter` (RFC 9155 section 5). A TLS 1.2 server runs
+ * ::GTLS_ContextConfig::peer_policy once the client's Finished has verified,
+ * before its own Finished; a TLS 1.2 client runs it at the ServerHelloDone,
+ * before its flight, so its certificate never reaches a server its policy
+ * refuses.
  *
  * **TLS 1.2.** A context of either role may enable TLS 1.2 beside TLS 1.3
  * or on its own (::GTLS_ContextConfig::versions). A client that enables both
@@ -116,7 +135,7 @@ extern "C" {
 /** @brief Which end of the connection this endpoint is. */
 typedef enum GTLS_Role {
   GTLS_ROLE_CLIENT = 1, ///< Dials; authenticates the server.
-  GTLS_ROLE_SERVER = 2  ///< Accepts; presents an identity, and may ask for the client's (TLS 1.3).
+  GTLS_ROLE_SERVER = 2  ///< Accepts; presents an identity, and may ask for the client's.
 } GTLS_Role;
 
 /** @name Protocol versions, as a mask
@@ -236,9 +255,10 @@ struct GTLS_Conn;
  * passed: it can narrow the verdict, never widen it.
  *
  * Called once per handshake that received a chain: by a client for the
- * server's, once the server's Finished has verified (under TLS 1.3 before the
- * client's own flight goes out; under TLS 1.2, whose client sends its
- * Finished first, after it); by a server for the client's, once the client's
+ * server's, before the client's own flight goes out (under TLS 1.3 once the
+ * server's Finished has verified; under TLS 1.2, whose client sends its
+ * flight first, at the ServerHelloDone, once the ServerKeyExchange's
+ * signature has verified); by a server for the client's, once the client's
  * Finished has verified. It is not called for a connection whose peer sent no
  * certificate. @p peer has the received chain, the validated path, the policy
  * set and the resumed flag; the caller can run its revocation or pinning
@@ -257,9 +277,9 @@ typedef int (*GTLS_PeerPolicyFn)(void * user, const struct GTLS_Conn * conn,
 
 /** @name How an identity fits a CertificateRequest (::GTLS_CertRequestInfo::fit)
  * @{ */
-#define GTLS_FIT_KEY 0x01u      ///< Its key can sign a CertificateVerify under a scheme the request lists and this client's ::GTLS_ContextConfig::sig_algs allow. Without it the identity cannot be sent.
-#define GTLS_FIT_CHAIN 0x02u    ///< Every signature on its chain is listed in the request's `signature_algorithms_cert` (else `signature_algorithms`).
-#define GTLS_FIT_FILTERS 0x04u  ///< Its leaf matches the request's `oid_filters` for keyUsage and extendedKeyUsage (RFC 8446 section 4.2.5).
+#define GTLS_FIT_KEY 0x01u      ///< Its key can sign a CertificateVerify under a scheme the request lists and this client's ::GTLS_ContextConfig::sig_algs allow (under TLS 1.2 the scheme's rules for that version, and the key's type listed in `certificate_types`). Without it the identity cannot be sent.
+#define GTLS_FIT_CHAIN 0x02u    ///< Every signature on its chain is listed in the request's `signature_algorithms_cert` (else `signature_algorithms`; under TLS 1.2, `supported_signature_algorithms`).
+#define GTLS_FIT_FILTERS 0x04u  ///< Its leaf matches the request's `oid_filters` for keyUsage and extendedKeyUsage (RFC 8446 section 4.2.5). Always set under TLS 1.2, which has no filters.
 #define GTLS_FIT_HINTED 0x08u   ///< A certificate on its chain was issued by a CA the request names in `certificate_authorities`.
 /** @} */
 
@@ -275,13 +295,15 @@ typedef struct GTLS_CertRequestInfo {
   size_t sig_alg_count;                   ///< At least 1.
   const uint16_t * sig_algs_cert;         ///< `signature_algorithms_cert`, or NULL when not sent.
   size_t sig_alg_cert_count;              ///< 0 when not sent.
-  const unsigned char * authorities;      ///< `certificate_authorities`: each entry a 2-byte length and a DER Name, back to back; NULL when not sent.
+  const unsigned char * authorities;      ///< `certificate_authorities`: each entry a 2-byte length and a DER Name, back to back; NULL when not sent, or (TLS 1.2, which always sends the list) when empty.
   size_t authorities_len;                 ///< Bytes of @p authorities.
   const unsigned char * oid_filters;      ///< `oid_filters`: each entry a 1-byte length and an OID, then a 2-byte length and its values; NULL when not sent.
   size_t oid_filters_len;                 ///< Bytes of @p oid_filters.
   const unsigned * fit;                   ///< For each identity, in the order configured, its `GTLS_FIT_*` bits.
   size_t identity_count;                  ///< Entries in @p fit.
   size_t suggested;                       ///< The identity the library would send (the first with every bit but GTLS_FIT_HINTED, preferring one with it as well), or ::GTLS_NO_IDENTITY.
+  const unsigned char * certificate_types; ///< TLS 1.2's `certificate_types` (RFC 5246 section 7.4.4), one byte each (1 rsa_sign, 64 ecdsa_sign); NULL under TLS 1.3, which has none.
+  size_t certificate_type_count;          ///< Entries in @p certificate_types; 0 under TLS 1.3.
 } GTLS_CertRequestInfo;
 
 /**
@@ -418,7 +440,7 @@ typedef struct GTLS_ContextConfig {
   size_t chain_count;             ///< Length of @p chain.
   const GCERT_Key * key;          ///< The private key for @p chain.
   /**
-   * @name Client authentication (TLS 1.3)
+   * @name Client authentication
    * @{ */
   GTLS_ClientAuthMode client_auth; ///< A server's: whether it asks for a client certificate. Default ::GTLS_CLIENT_AUTH_NONE. A client refuses any other value (::GTLS_ERR_INVALID).
   GTLS_CaHints ca_hints;          ///< A server's `certificate_authorities` setting. Default ::GTLS_CA_HINTS_ANCHORS. The list is made when the context is: a list past what the message can carry (its 65535 bytes, or ::GTLS_Limits::max_output_bytes with the largest Certificate beside it) is ::GTLS_ERR_LIMIT, never cut short. A client is free to cap the list lower, and one on this library's defaults refuses more than 1024 names or a name over 4096 bytes (::GTLS_Limits::max_ca_names, ::GTLS_Limits::max_ca_name_bytes): keep the trust store to the CAs that issue the clients, or choose ::GTLS_CA_HINTS_LIST or ::GTLS_CA_HINTS_NONE. Anything but the default without a ::client_auth mode, and on a client, is ::GTLS_ERR_INVALID.
@@ -548,9 +570,7 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   identity with names or a default index, or a selection callback and no
  *   identity, a hint that is not a DER Name, or a required policy that is
  *   not a well-formed OID or is one too many;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or a server with a
- *   ::GTLS_ContextConfig::client_auth mode and TLS 1.2 enabled (TLS 1.2
- *   client authentication is not built); ::GTLS_ERR_LIMIT for a hints list
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field; ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the
  *   extension, a chain too large to send within ::GTLS_Limits::max_output_bytes,

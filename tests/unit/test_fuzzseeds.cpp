@@ -90,7 +90,7 @@ static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");
 const char * const kStateNames[] = {"NEW", "WAIT_SH", "WAIT_SH2", "WAIT_EE", "WAIT_CERT", "WAIT_CV",
     "WAIT_FIN", "CONNECTED", "FAILED", "S_WAIT_CH", "S_WAIT_CH2", "S_WAIT_FIN", "S_WAIT_EOED",
     "WAIT_CERT12", "WAIT_SKE", "WAIT_SHD", "WAIT_CCS12", "WAIT_FIN12", "WAIT_NST12", "S_WAIT_CKE",
-    "S_WAIT_CCS12", "S_WAIT_FIN12", "S_WAIT_CERT", "S_WAIT_CV"};
+    "S_WAIT_CCS12", "S_WAIT_FIN12", "S_WAIT_CERT", "S_WAIT_CV", "S_WAIT_CERT12", "S_WAIT_CV12"};
 static_assert(sizeof kStateNames / sizeof kStateNames[0] == GTLS_STATE_COUNT, "a name for every state");
 
 /** The states in @p want that @p got lacks, by name. */

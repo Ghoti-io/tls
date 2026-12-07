@@ -1645,9 +1645,9 @@ PLANTS = {
     # signature checked over the wrong randoms, a ServerHello without extended master secret taken,
     # and a HelloRequest left unanswered.
     "tls12-client-finished": ("src/client/client.c",
-                              "through ClientKeyExchange. */\n  if (result == GTLS_OK) {\n"
+                              "through CertificateVerify. */\n  if (result == GTLS_OK) {\n"
                               "    result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,",
-                              "through ClientKeyExchange. */\n  if (result == GTLS_OK) {\n"
+                              "through CertificateVerify. */\n  if (result == GTLS_OK) {\n"
                               "    result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 0, c->scratch.th,",
                               ["client/tls12-default-ed", "client/tls12-default-rsa", "client/tls12-suite-rsa-chacha"]),
     "tls12-ske-signed-randoms": ("src/client/client.c",

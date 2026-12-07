@@ -396,14 +396,20 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * handshake has completed (see ::GTLS_PeerChain).
  *
  * The server's chain on a client; the client's on a server, when it sent
- * one. Before the handshake has completed, and when the peer sent no chain
- * (a server whose client declined, or a resumed connection), @p out has a
- * @p count of 0 (and @p resumed set on a resumed connection). TLS 1.2: the
- * server's chain on a client.
+ * one; in either version. Before the handshake has completed, and when the
+ * peer sent no chain (a server whose client declined, or a resumed
+ * connection), @p out has a @p count of 0 (and @p resumed set on a resumed
+ * connection).
+ *
+ * Like ::gtls_conn_client_auth, this keeps working after a failure, so that
+ * the chain a connection was refused over can be logged: @p out has the
+ * chain as received (a @p count of 0 when the failure came before one), and
+ * a path only when the chain itself passed every check and something later
+ * failed (its signature, a Finished, the policy callback). A failed
+ * connection's chain is for diagnosis, never an identity.
  *
  * @param out Receives the chain. Not NULL; written on ::GTLS_OK only.
- * @return ::GTLS_OK, ::GTLS_ERR_INVALID (a NULL argument), or
- *   ::GTLS_ERR_FAILED.
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
  */
 GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain * out);
 
@@ -432,8 +438,6 @@ typedef enum GTLS_ClientAuthStatus {
  * an alert (::gtls_conn_peer_alert) that the message interface does not even
  * show the library. Unlike most accessors this one keeps working after a
  * failure, so the reason can be read.
- *
- * TLS 1.2: always ::GTLS_CLIENT_AUTH_NOT_REQUESTED (not built).
  *
  * @param status Receives the outcome. Not NULL.
  * @param identity Receives the index of the identity a client sent when

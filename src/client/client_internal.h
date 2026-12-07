@@ -130,6 +130,11 @@ struct GTLS_Context {
    * and its size checked, once when the context is made. */
   unsigned char * cr_msg;
   size_t cr_len;
+  /* The TLS 1.2 request (RFC 5246 section 7.4.4), built the same way when
+   * TLS 1.2 is enabled: certificate_types from sig_algs, the same list and
+   * the same hints. */
+  unsigned char * cr12_msg;
+  size_t cr12_len;
   size_t hint_count;                /* names in its certificate_authorities */
   unsigned char policy_oids[GTLS_REQUIRED_POLICIES_MAX][255]; /* the required policies, copied */
   const unsigned char * policy_ptr[GTLS_REQUIRED_POLICIES_MAX];
@@ -178,6 +183,9 @@ typedef enum GTLS_State {
    * CertificateVerify, then S_WAIT_FIN. */
   GTLS_STATE_S_WAIT_CERT,   /* wants the client's Certificate */
   GTLS_STATE_S_WAIT_CV,     /* wants the client's CertificateVerify */
+  /* TLS 1.2 client authentication, on a server that sent a CertificateRequest. */
+  GTLS_STATE_S_WAIT_CERT12, /* flight through ServerHelloDone sent; wants the client's Certificate */
+  GTLS_STATE_S_WAIT_CV12,   /* ClientKeyExchange in after a chain; wants the client's CertificateVerify */
   GTLS_STATE_COUNT
 } GTLS_State;
 
@@ -409,7 +417,13 @@ struct GTLS_Conn {
   int peer_has_path;
   GCERT_PolicySet peer_policies;
 
-  /* Client authentication (TLS 1.3). */
+  /* The handshake messages as sent and received, for a TLS 1.2
+   * CertificateVerify (RFC 5246 section 7.4.8), held only while one may be
+   * made or checked (gtls_conn_raw_start, gtls_conn_raw_drop). It is not in
+   * @p sec: that wipe would lose the block, not free it. */
+  GTLS_RawTranscript raw;
+
+  /* Client authentication (both versions). */
   GTLS_ClientAuthStatus cauth;      /* the outcome gtls_conn_client_auth reports */
   size_t cauth_identity;            /* client: the identity sent, with GTLS_CLIENT_AUTH_AUTHENTICATED */
   GTLS_ClientAuthStatus cauth_next; /* what cauth becomes: a client's once its flight is queued, a server's once the client's Finished is in */
@@ -548,10 +562,44 @@ GTLS_Result gtls_server_on_client_certificate_verify(GTLS_Conn * c,
 GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c);
 
 /**
- * A client's handling of a CertificateRequest in WAIT_CERT: the identity is
- * chosen now (or none), and sent by ::gtls_client_send_answer once the
- * server's Finished has verified: Certificate, then CertificateVerify when
- * there is a chain. A no-op when no request came. clientauth.c.
+ * The TLS 1.2 raw transcript (::GTLS_Conn::raw). Start holds it, bounded by
+ * what a handshake can come to (every message received counts against
+ * ::GTLS_Limits::max_handshake_total, and what this end sends against its
+ * output twice over), and takes the ClientHello. Absorb puts a handshake
+ * message into the running transcript and, while it is held, the raw one.
+ * Drop wipes and frees it, and is the one way it is let go. Start and absorb
+ * fail the connection on an error.
+ */
+GTLS_Result gtls_conn_raw_start(GTLS_Conn * c, const unsigned char * hello, size_t len);
+GTLS_Result gtls_conn_absorb(GTLS_Conn * c, const unsigned char * msg, size_t len);
+void gtls_conn_raw_drop(GTLS_Conn * c);
+
+/**
+ * A server's handling of the client's TLS 1.2 Certificate (S_WAIT_CERT12)
+ * and CertificateVerify (S_WAIT_CV12), over the bytes in ::GTLS_Conn::raw.
+ * clientauth.c.
+ */
+GTLS_Result gtls_server_on_client_certificate12(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now);
+GTLS_Result gtls_server_on_client_certificate_verify12(GTLS_Conn * c,
+    const unsigned char * msg, size_t msg_len);
+
+/**
+ * A client's TLS 1.2 flight up to its ClientKeyExchange's place: the
+ * Certificate answering a request (the chain, or empty), queued and
+ * absorbed. A no-op when no request came. And, once the ClientKeyExchange is
+ * in, its CertificateVerify over ::GTLS_Conn::raw when it sent a chain, after
+ * which the buffer is dropped and the outcome set. clientauth.c.
+ */
+GTLS_Result gtls_client_send_certificate12(GTLS_Conn * c);
+GTLS_Result gtls_client_send_certificate_verify12(GTLS_Conn * c);
+
+/**
+ * A client's handling of a CertificateRequest (TLS 1.3 in WAIT_CERT, TLS 1.2
+ * in WAIT_SHD): the identity is chosen now (or none). Under TLS 1.3 it is
+ * sent by ::gtls_client_send_answer once the server's Finished has verified:
+ * Certificate, then CertificateVerify when there is a chain (a no-op when no
+ * request came); under TLS 1.2 by the two functions above. clientauth.c.
  */
 GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len);

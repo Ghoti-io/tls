@@ -134,15 +134,14 @@ TEST(Context12, AServerWithoutAClientAuthModeRefusesSignatureAlgorithmsCert) {
     c.sig_alg_cert_count = 1;
     EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_INVALID) << v;
   }
-  /* The control: with a mode and a store under TLS 1.3 it is taken. With TLS
-   * 1.2 enabled the mode is refused, the list or not: 1.2 client
-   * authentication is not built. */
+  /* The control: with a mode and a store it is taken, under either version
+   * or both. */
   c.client_auth = GTLS_CLIENT_AUTH_REQUIRE;
   c.trust = w.trust->store;
-  c.versions = GTLS_VERSION_TLS13;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK);
-  c.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
-  EXPECT_EQ(make_ctx(c, &ctx), GTLS_ERR_UNSUPPORTED);
+  for (unsigned v : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12, GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    c.versions = v;
+    EXPECT_EQ(make_ctx(c, &ctx), GTLS_OK) << v;
+  }
   c.client_auth = GTLS_CLIENT_AUTH_NONE;
   c.trust = nullptr;
   c.sig_algs_cert = nullptr;

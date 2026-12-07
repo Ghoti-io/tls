@@ -70,7 +70,7 @@ IMAGE = os.environ.get("GHOTI_TLS_GNUTLS_IMAGE", "localhost/ghoti-tls-oracle-gnu
 PIN = "GnuTLS 3.8.9 nettle 3.10.1"
 CASE_TIMEOUT = 40
 POPULATION_FLOOR = 162   # cases a full run must have run
-PASS_FLOOR = 129         # and how many of them must have interoperated
+PASS_FLOOR = 131         # and how many of them must have interoperated
 KINDS = base.KINDS
 
 # Priority strings. Each case's string is one of these with its own additions; the run prints it.
@@ -226,8 +226,9 @@ def population13(role):
         c("refuse-wrong-name", server_name="other.example.com", expect="refuse", our_alert=42)
         c("refuse-sni-fatal", theirs=["--sni-hostname", "other.example.com", "--sni-hostname-fatal"],
           expect="refuse", peer_alert=112)
-        c("refuse-certificate-request", cert_request=True, expect="refuse", our_alert=40,
-          ours_has=["Unsupported feature"], declared="certificate-request")
+        # gnutls-serv without -a asks for a client certificate and goes on without one; a client with
+        # no identity answers with an empty Certificate (RFC 8446 section 4.4.2).
+        c("certificate-request-declined", cert_request=True)
     else:
         c("refuse-tls12-only-client", P12, expect="refuse", our_alert=70)
         c("refuse-no-common-group", P13 + ":-GROUP-ALL:+GROUP-SECP521R1", expect="refuse", our_alert=40)
@@ -301,8 +302,8 @@ def population12(role):
         c("refuse-alpn-no-overlap", ours=["--alpn", "h2"], theirs=["--alpn", "spdy/3", "--alpn-fatal"],
           expect="refuse", peer_alert=120)
         c("refuse-wrong-name", server_name="other.example.com", expect="refuse", our_alert=42)
-        c("refuse-certificate-request", cert_request=True, expect="refuse", our_alert=40,
-          ours_has=["Unsupported feature"], declared="certificate-request")
+        # The same under TLS 1.2: an empty Certificate (RFC 5246 section 7.4.6), and no CertificateVerify.
+        c("certificate-request-declined", cert_request=True)
         c("refuse-tls13-only-client", P12, ours=["--versions", "13"], expect="refuse", peer_alert=40,
           theirs_has=["No supported cipher suites"])
     else:

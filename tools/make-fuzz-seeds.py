@@ -1091,6 +1091,26 @@ def main():
         rs_or_pm["tls12-flip-client-second-flight"] = tls12(0x0f, 0x40, flip(0, 260, 1))
         rs_or_pm["tls12-flip-late"] = tls12(0x0f, 0x40, flip(1, 700, 1))
         rs_or_pm["tls12-flip-two"] = tls12(0x0f, 0x43, flip(0, 30, 1), flip(1, 500, 2))
+    # Client authentication under TLS 1.2, in the pump: bit 2 a server that
+    # requires a certificate and a client that presents one, bit 3 a server
+    # that requests one and a client with none. Fed a byte at a time, the
+    # server stops before the client's Certificate and before its
+    # CertificateVerify.
+    pm = seeds["pump"]
+    pm["mtls12-required"] = tls12(0x0f, 0x44)
+    pm["mtls12-required-rsa"] = tls12(0x0f, 0x47)
+    pm["mtls12-required-p384"] = tls12(0x09, 0x46)
+    pm["mtls12-required-bytewise"] = tls12(0x2f, 0x44)
+    pm["mtls12-declined"] = tls12(0x0f, 0x48)
+    pm["mtls12-declined-bytewise"] = tls12(0x2f, 0x48)
+    pm["mtls12-flip-client-certificate"] = tls12(0x0f, 0x44, flip(0, 300, 1))
+    pm["mtls12-flip-server-request"] = tls12(0x0f, 0x44, flip(1, 400, 1))
+    pm["mtls12-flip-client-certificate-verify"] = tls12(0x0f, 0x44, flip(0, 580, 1))
+    # The client's whole flight is one record, so the server reads its
+    # Certificate, ClientKeyExchange and CertificateVerify in one call: a
+    # CertificateVerify whose length says 4096 bytes more, fed a byte at a
+    # time, leaves it waiting for the rest in S_WAIT_CV12.
+    pm["mtls12-client-certificate-verify-longer-bytewise"] = tls12(0x2f, 0x44, flip(0, 543, 0x10))
 
     bad = 0
     for kind, files in seeds.items():

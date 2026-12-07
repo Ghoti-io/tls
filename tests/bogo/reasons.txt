@@ -443,9 +443,7 @@ fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchDefault-TLS-T
 fail	CertificateSelection-Server-SignatureAlgorithmECDSACurve-MatchSecond-TLS-TLS13	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
 fail	CertificateSelection-Server-SignatureAlgorithmImpactsECDHEOnly-TLS-TLS12	a server picks its identity by server_name alone (the default otherwise), not by the client's signature algorithms among several identities
 fail	CertificateSelection-Server-CertificateType-*	raw public keys (RFC 7250) are not built: the server answers an X.509 certificate
-fail	ClientAuth-NoCertificate-Client-TLS-*	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
-fail	NoClientCertificate-TLS12	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
-fail	VerifyPreferences-Enforced	client authentication is not built
+fail	VerifyPreferences-Enforced	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the illegal_parameter expected
 fail	ExtendedMasterSecret-NoToNo-Client	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
 fail	ExtendedMasterSecret-NoToNo-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
 fail	ExtendedMasterSecret-NoToYes-Server	a TLS 1.2 handshake without extended_master_secret is refused (RFC 7627 5.4 permits aborting), so a peer that omits it fails
@@ -496,7 +494,6 @@ fail	Alternate*WarningAlerts	a warning alert other than close_notify is treated 
 fail	Resume-Server-BinderWrongLength*	a binder of the wrong length does not parse, which the library answers with decode_error (RFC 8446 6.2) before any comparison could give decrypt_error
 fail	TrailingMessageData-*Finished-TLS	a Finished with trailing bytes does not parse, which the library answers with decode_error (RFC 8446 6.2), not as a digest mismatch
 fail	DuplicateExtension*	RFC 8446 4.2 forbids a repeated extension without naming the alert; the library answers illegal_parameter, the runner wants decode_error
-fail	TrailingMessageData-CertificateRequest-TLS	TLS 1.2 client authentication is not built: a client refuses a TLS 1.2 CertificateRequest with handshake_failure
 fail	TrailingMessageData-TLS13-CertificateRequest-TLS	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
 fail	ExtensionTrailingData-*Client-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is one the runner expects
 fail	RejectEmptyCertificateAuthorities-Client-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected

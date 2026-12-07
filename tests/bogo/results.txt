@@ -2470,14 +2470,14 @@ UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Sync
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-DTLS-Sync-SplitHandshakeRecords
-FAIL	ClientAuth-NoCertificate-Client-TLS-Async	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Sync	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
-FAIL	ClientAuth-NoCertificate-Client-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+PASS	ClientAuth-NoCertificate-Client-TLS-Async
+PASS	ClientAuth-NoCertificate-Client-TLS-Async-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS-Async-PackHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS-Async-SplitHandshakeRecords
+PASS	ClientAuth-NoCertificate-Client-TLS-Sync
+PASS	ClientAuth-NoCertificate-Client-TLS-Sync-ImplicitHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS-Sync-PackHandshake
+PASS	ClientAuth-NoCertificate-Client-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-TLS13-QUIC-Async
 UNIMPLEMENTED	ClientAuth-NoCertificate-Client-TLS13-QUIC-Sync
 PASS	ClientAuth-NoCertificate-Client-TLS13-TLS-Async
@@ -5223,7 +5223,7 @@ UNIMPLEMENTED	NoClientCertificate-Server-TLS12
 UNIMPLEMENTED	NoClientCertificate-Server-TLS13
 FAIL	NoClientCertificate-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	NoClientCertificate-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
-FAIL	NoClientCertificate-TLS12	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+PASS	NoClientCertificate-TLS12
 PASS	NoClientCertificate-TLS13
 UNIMPLEMENTED	NoClientCertificateRequested-Server-TLS1
 UNIMPLEMENTED	NoClientCertificateRequested-Server-TLS11
@@ -7788,7 +7788,7 @@ PASS	TrailingDataWithFinished-Server-TLS12
 PASS	TrailingDataWithFinished-Server-TLS13
 PASS	TrailingKeyShareData-TLS13
 UNIMPLEMENTED	TrailingMessageData-CertificateRequest-DTLS
-FAIL	TrailingMessageData-CertificateRequest-TLS	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=handshake_failure received=none; exit status 1
+PASS	TrailingMessageData-CertificateRequest-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateStatus-DTLS
 UNIMPLEMENTED	TrailingMessageData-CertificateStatus-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateVerify-DTLS

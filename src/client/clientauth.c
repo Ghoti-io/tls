@@ -21,10 +21,12 @@
 /**
  * @file clientauth.c
  *
- * The peer's chain, either role, and TLS 1.3 client authentication: a
- * server's checks of the client's Certificate and CertificateVerify, a
+ * The peer's chain, either role, and client authentication in both versions:
+ * a server's checks of the client's Certificate and CertificateVerify, a
  * client's choice of identity for a CertificateRequest and the messages it
- * answers with, the caller's policy callback, and the accessors.
+ * answers with, the caller's policy callback, and the accessors. TLS 1.2's
+ * CertificateVerify signs the handshake's own bytes (RFC 5246 section
+ * 7.4.8), which ::GTLS_Conn::raw keeps.
  */
 
 #include <ghoti.io/tls/macros.h>
@@ -66,17 +68,20 @@ static unsigned alert_for_chain(const GTLS_Conn * c, GTLS_Result result) {
 }
 
 /**
- * 1 when a leaf key of kind @p key can make a TLS 1.3 CertificateVerify
- * under some scheme of this server's list: a client whose key can make none
- * could never be verified, and its certificate is of a kind this server does
- * not take.
+ * 1 when a leaf key of kind @p key can make a CertificateVerify under some
+ * scheme of this server's list, as the version reads it (TLS 1.3 allows no
+ * PKCS#1 there; TLS 1.2 does, and reads an ECDSA code as a hash only): a
+ * client whose key can make none could never be verified, and its
+ * certificate is of a kind this server does not take. Under TLS 1.2 this is
+ * also the request's certificate_types, which are made from the same list.
  */
-static int leaf_kind_usable(const GTLS_Context * x, uint32_t key) {
+static int leaf_kind_usable(const GTLS_Context * x, uint32_t key, int tls12) {
   size_t i;
 
   for (i = 0; i < x->sig_alg_count; i++) {
-    if (gtls_cv_scheme_ok((unsigned)x->sig_algs[i]) &&
-        gcert_key_scheme_fits(x->sig_algs[i], key)) {
+    if (tls12 ? gcert_key_scheme_fits_tls12(x->sig_algs[i], key)
+              : gtls_cv_scheme_ok((unsigned)x->sig_algs[i]) &&
+                    gcert_key_scheme_fits(x->sig_algs[i], key)) {
       return 1;
     }
   }
@@ -89,6 +94,7 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
   size_t total = 0;
   size_t off = 0;
   size_t i;
+  int pathed = 0;
   GTLS_Result result;
 
   if (cert->count == 0 || cert->count > GTLS_CERT_MAX || c->peer != NULL) {
@@ -125,22 +131,23 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
         return gtls_conn_fail(c, result, GTLS_ALERT_UNSUPPORTED_CERTIFICATE);
       }
     }
-    if (result == GTLS_OK) {
-      c->peer_has_path = 1;
-    }
+    pathed = result == GTLS_OK;
   }
   if (result == GTLS_OK && c->role == GTLS_ROLE_SERVER) {
     GCERT_X509 leaf;
 
     if (gcert_x509_parse(kept.der[0], kept.der_len[0], &leaf) != GCERT_OK) {
       result = GTLS_ERR_CERT_INVALID;
-    } else if (!leaf_kind_usable(c->context, leaf.key)) {
+    } else if (!leaf_kind_usable(c->context, leaf.key, c->version == 0x0303u)) {
       result = GTLS_ERR_CERT_PURPOSE;
     }
   }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, alert_for_chain(c, result));
   }
+  /* The path is reported only for a chain every check here passed, so that
+   * after a later failure one is still told from a refused chain. */
+  c->peer_has_path = pathed;
   c->leaf = gcu_allocator_malloc(c->allocator, kept.der_len[0]);
   if (c->leaf == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
@@ -202,7 +209,11 @@ GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out) {
     return GTLS_ERR_INVALID;
   }
   if (c->state == GTLS_STATE_FAILED) {
-    return GTLS_ERR_FAILED;
+    /* What was received, for the caller to log why it failed: a refused
+     * chain, with no path (the path is there only for a chain that passed
+     * its own checks before something else failed). */
+    gtls_conn_fill_peer_chain(c, out);
+    return GTLS_OK;
   }
   if (c->state != GTLS_STATE_CONNECTED) {
     memset(out, 0, sizeof *out);
@@ -558,15 +569,37 @@ static int hinted(const GTLS_CertRequest * cr, const GTLS_ServerIdentity * id) {
 }
 
 /**
+ * Is a key of kind @p key among a TLS 1.2 request's certificate_types? RSA
+ * is rsa_sign; ECDSA and Ed25519 are ecdsa_sign (RFC 8422 sections 5.5 and
+ * 3.1).
+ */
+static int type_listed(const GTLS_CertRequest * cr, uint32_t key) {
+  unsigned want = key == GCERT_X509_RSA ? GTLS_CERT_TYPE_RSA_SIGN : GTLS_CERT_TYPE_ECDSA_SIGN;
+  size_t i;
+
+  for (i = 0; i < cr->cert_type_count; i++) {
+    if (cr->cert_types[i] == want) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/**
  * How identity @p id fits the request (the GTLS_FIT_* bits), and in
  * @p scheme the CertificateVerify scheme it would sign with: the first of
- * this client's signature_algorithms that the request lists, TLS 1.3 allows
- * there, and the key can make (RSA-PSS needs emLen >= 2 hLen + 2).
+ * this client's signature_algorithms that the request lists, the version
+ * allows there, and the key can make (RSA-PSS needs emLen >= 2 hLen + 2).
+ * TLS 1.3 allows no PKCS#1 in a CertificateVerify; TLS 1.2 reads an ECDSA
+ * code as the hash only (::gcert_key_scheme_fits_tls12), and the key's kind
+ * must also be among the request's certificate_types (RFC 5246 section
+ * 7.4.6). A TLS 1.2 request has no signature_algorithms_cert or filters.
  */
 static unsigned fit_identity(const GTLS_Context * x, const GTLS_CertRequest * cr,
     const GTLS_ServerIdentity * id, unsigned * scheme) {
   const uint16_t * certs = cr->has_sig_algs_cert ? cr->sig_algs_cert : cr->sig_algs;
   size_t cert_count = cr->has_sig_algs_cert ? cr->sig_alg_cert_count : cr->sig_alg_count;
+  const uint16_t * mapped = cr->tls12 ? id->schemes12 : id->schemes13;
   GCERT_X509 leaf;
   unsigned fit = 0;
   size_t i;
@@ -574,21 +607,25 @@ static unsigned fit_identity(const GTLS_Context * x, const GTLS_CertRequest * cr
   *scheme = 0;
   for (i = 0; i < x->sig_alg_count && *scheme == 0; i++) {
     unsigned s = (unsigned)x->sig_algs[i];
+    int fits = cr->tls12
+        ? gcert_key_scheme_fits_tls12((GCERT_SigScheme)s, id->key_kind) &&
+              type_listed(cr, id->key_kind)
+        : gtls_cv_scheme_ok(s) && gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind);
 
-    if (has_u16(cr->sig_algs, cr->sig_alg_count, s) && gtls_cv_scheme_ok(s) &&
-        gcert_key_scheme_fits((GCERT_SigScheme)s, id->key_kind) &&
+    if (has_u16(cr->sig_algs, cr->sig_alg_count, s) && fits &&
         gtls_identity_key_can_sign(id, s)) {
       *scheme = s;
       fit |= GTLS_FIT_KEY;
     }
   }
-  /* Section 4.4.2.3: the chain's signatures are in signature_algorithms_cert,
-   * else in signature_algorithms. */
+  /* RFC 8446 section 4.4.2.3: the chain's signatures are in
+   * signature_algorithms_cert, else in signature_algorithms; RFC 5246
+   * section 7.4.6: in supported_signature_algorithms. */
   if (id->schemes_known) {
     int all = 1;
 
     for (i = 0; i < id->scheme_count; i++) {
-      if (id->schemes13[i] == 0 || !has_u16(certs, cert_count, id->schemes13[i])) {
+      if (mapped[i] == 0 || !has_u16(certs, cert_count, mapped[i])) {
         all = 0;
       }
     }
@@ -608,7 +645,7 @@ static unsigned fit_identity(const GTLS_Context * x, const GTLS_CertRequest * cr
 
 #define GTLS_FIT_NEEDED (GTLS_FIT_KEY | GTLS_FIT_CHAIN | GTLS_FIT_FILTERS)
 
-GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned char * msg,
+static GTLS_Result on_certificate_request_inner(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len) {
   const GTLS_Context * x = c->context;
   GTLS_CertRequest cr;
@@ -621,18 +658,25 @@ GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned cha
   GTLS_Result result;
 
   if (c->cert_requested) {
-    return gtls_conn_unexpected(c); /* one request in a handshake (section 4.3.2) */
+    /* One request in a handshake: RFC 8446 section 4.3.2, and RFC 5246
+     * section 7.3's flight, which has one place for it. */
+    return gtls_conn_unexpected(c);
   }
-  result = gtls_msg_parse_certificate_request(msg + 4, msg_len - 4u, &c->limits, &cr, &alert);
+  if (c->version == 0x0303u) {
+    result = gtls_msg_parse_certificate_request12(msg + 4, msg_len - 4u, &c->limits, &cr,
+        &alert);
+  } else {
+    result = gtls_msg_parse_certificate_request(msg + 4, msg_len - 4u, &c->limits, &cr, &alert);
+  }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, alert);
   }
   if (cr.context_len != 0) {
     return gtls_conn_illegal(c); /* empty in the handshake (section 4.3.2) */
   }
-  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  result = gtls_conn_absorb(c, msg, msg_len);
   if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+    return result; /* the connection has been failed */
   }
   c->cert_requested = 1;
   memset(fit, 0, sizeof fit);
@@ -660,10 +704,14 @@ GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned cha
     info.sig_alg_count = cr.sig_alg_count;
     info.sig_algs_cert = cr.has_sig_algs_cert ? cr.sig_algs_cert : NULL;
     info.sig_alg_cert_count = cr.has_sig_algs_cert ? cr.sig_alg_cert_count : 0u;
-    info.authorities = cr.has_authorities ? cr.authorities : NULL;
+    /* TLS 1.2 always carries the list, and an empty one names no CA
+     * (RFC 5246 section 7.4.4): reported as TLS 1.3's absent extension. */
+    info.authorities = cr.has_authorities && cr.authorities_len != 0 ? cr.authorities : NULL;
     info.authorities_len = cr.has_authorities ? cr.authorities_len : 0u;
     info.oid_filters = cr.has_filters ? cr.filters : NULL;
     info.oid_filters_len = cr.has_filters ? cr.filters_len : 0u;
+    info.certificate_types = cr.tls12 ? cr.cert_types : NULL;
+    info.certificate_type_count = cr.tls12 ? cr.cert_type_count : 0u;
     info.fit = fit;
     info.identity_count = x->identity_count;
     info.suggested = suggested;
@@ -684,6 +732,18 @@ GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned cha
   c->cauth_next_identity = suggested;
   c->cauth_scheme = schemes[suggested];
   return GTLS_OK;
+}
+
+GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  GTLS_Result result = on_certificate_request_inner(c, msg, msg_len);
+
+  /* A TLS 1.2 client that will send no chain makes no CertificateVerify,
+   * and needs the handshake's bytes no more. */
+  if (result == GTLS_OK && c->cauth_next != GTLS_CLIENT_AUTH_AUTHENTICATED) {
+    gtls_conn_raw_drop(c);
+  }
+  return result;
 }
 
 /* ------------------------------------------------ a client's answer */
@@ -780,6 +840,197 @@ GTLS_Result gtls_client_send_answer(GTLS_Conn * c) {
   result = send_answer_inner(c, hash, hlen, sig);
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
   (void)gsec_wipe(c->scratch.content, sizeof c->scratch.content);
+  if (result != GTLS_OK) {
+    return c->state == GTLS_STATE_FAILED ? result
+        : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->cauth = c->cauth_next;
+  c->cauth_identity = c->cauth_next_identity;
+  return GTLS_OK;
+}
+
+/* ------------------------------------------- TLS 1.2: a server's checks */
+
+GTLS_Result gtls_server_on_client_certificate12(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now) {
+  GTLS_CertificateMsg cert;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_client_certificate12(msg + 4, msg_len - 4u, &c->limits, &cert);
+  if (result != GTLS_OK) {
+    return refused(c, gtls_conn_fail_parse(c, result));
+  }
+  if (cert.count == 0) {
+    /* RFC 5246 section 7.4.6: no certificate. Under require the handshake
+     * fails with handshake_failure, which the section names; under request
+     * it goes on without one, and no CertificateVerify follows. */
+    if (c->context->client_auth == GTLS_CLIENT_AUTH_REQUIRE) {
+      return refuse(c, GTLS_ERR_CERT_REQUIRED, GTLS_ALERT_HANDSHAKE_FAILURE);
+    }
+    result = gtls_conn_absorb(c, msg, msg_len);
+    if (result != GTLS_OK) {
+      return result; /* the connection has been failed */
+    }
+    gtls_conn_raw_drop(c); /* nothing will be signed over it */
+    c->cauth_next = GTLS_CLIENT_AUTH_DECLINED;
+    c->state = GTLS_STATE_S_WAIT_CKE;
+    return GTLS_OK;
+  }
+  result = gtls_conn_check_peer_chain(c, &cert, now);
+  if (result != GTLS_OK) {
+    return refused(c, result);
+  }
+  result = gtls_conn_absorb(c, msg, msg_len);
+  if (result != GTLS_OK) {
+    return result; /* the connection has been failed */
+  }
+  /* The ClientKeyExchange comes next, and the CertificateVerify after it. */
+  c->state = GTLS_STATE_S_WAIT_CKE;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_server_on_client_certificate_verify12(GTLS_Conn * c,
+    const unsigned char * msg, size_t msg_len) {
+  const GTLS_Context * x = c->context;
+  GTLS_CertificateVerifyMsg cv;
+  GCERT_X509 leaf;
+  GCERT_Result verdict;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_certificate_verify(msg + 4, msg_len - 4u, &c->limits, &cv);
+  if (result != GTLS_OK) {
+    return refused(c, gtls_conn_fail_parse(c, result));
+  }
+  /* RFC 5246 section 7.4.8: a scheme the request listed (this server's
+   * signature_algorithms), and one the leaf's key makes as TLS 1.2 reads
+   * it. MD5 and SHA-1 are never in the list (the context refuses them), so
+   * this is also RFC 9155 section 5's refusal of them, with the
+   * illegal_parameter it names. */
+  if (!listed(x->sig_algs, x->sig_alg_count, cv.scheme) ||
+      gcert_x509_parse(c->leaf, c->leaf_len, &leaf) != GCERT_OK ||
+      !gcert_key_scheme_fits_tls12((GCERT_SigScheme)cv.scheme, leaf.key)) {
+    return refuse(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER);
+  }
+  if (!c->raw.held || c->raw.buf.err != GTLS_OK) {
+    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR); /* absorb caught any error */
+  }
+  /* Over the handshake messages from the ClientHello through the
+   * ClientKeyExchange, as they went, under the scheme's own hash (Ed25519:
+   * none). */
+  verdict = gcert_x509_verify_signature_tls12(&leaf, (GCERT_SigScheme)cv.scheme,
+      c->raw.buf.data, c->raw.buf.len, cv.signature, cv.signature_len);
+  gtls_conn_raw_drop(c);
+  if (verdict != GCERT_OK) {
+    return refuse(c, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR);
+  }
+  result = gtls_conn_absorb(c, msg, msg_len);
+  if (result != GTLS_OK) {
+    return result; /* the connection has been failed */
+  }
+  c->cauth_next = GTLS_CLIENT_AUTH_AUTHENTICATED;
+  c->state = GTLS_STATE_S_WAIT_CCS12;
+  return GTLS_OK;
+}
+
+/* ------------------------------------------- TLS 1.2: a client's answer */
+
+/** The identity chosen for the request, or NULL when the answer is empty. */
+static const GTLS_ServerIdentity * chosen(const GTLS_Conn * c) {
+  return c->cauth_next == GTLS_CLIENT_AUTH_AUTHENTICATED
+      ? &c->context->identities[c->cauth_next_identity] : NULL;
+}
+
+GTLS_Result gtls_client_send_certificate12(GTLS_Conn * c) {
+  const GTLS_ServerIdentity * id = chosen(c);
+  const unsigned char * ptr[GTLS_CERT_MAX] = {NULL};
+  size_t lens[GTLS_CERT_MAX] = {0};
+  size_t count = 0;
+  size_t off = 0;
+  size_t i;
+  GTLS_Buf m;
+  GTLS_Result result;
+
+  if (!c->cert_requested) {
+    return GTLS_OK;
+  }
+  /* RFC 5246 section 7.4.6: the chain, or no certificates at all. */
+  if (id != NULL) {
+    for (i = 0; i < id->chain_count; i++) {
+      ptr[i] = id->chain + off;
+      lens[i] = id->chain_len[i];
+      off += id->chain_len[i];
+    }
+    count = id->chain_count;
+  }
+  gtls_buf_init(&m, c->allocator, c->limits.max_output_bytes);
+  result = gtls_msg_build_client_certificate12(count != 0 ? ptr : NULL,
+      count != 0 ? lens : NULL, count, &m);
+  if (result == GTLS_OK) {
+    result = m.err;
+  }
+  if (result != GTLS_OK) {
+    gtls_buf_free(&m);
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  result = gtls_conn_absorb(c, m.data, m.len);
+  if (result == GTLS_OK) {
+    result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, m.data, m.len);
+  }
+  gtls_buf_free(&m);
+  return result; /* either has failed the connection on an error */
+}
+
+static GTLS_Result send_certificate_verify12_inner(GTLS_Conn * c,
+    const GTLS_ServerIdentity * id, unsigned char * sig) {
+  size_t sig_len = 0;
+  GCERT_Result signed_ok;
+  GTLS_Buf m;
+  GTLS_Result result;
+
+  if (!c->raw.held || c->raw.buf.err != GTLS_OK) {
+    return GTLS_ERR_INTERNAL; /* held since the ClientHello; absorb caught any error */
+  }
+  /* RFC 5246 section 7.4.8: over the handshake messages from the
+   * ClientHello through the ClientKeyExchange, as they went, under the
+   * scheme's own hash (Ed25519: none). */
+  signed_ok = gcert_key_sign_tls12(id->key, (GCERT_SigScheme)c->cauth_scheme, c->raw.buf.data,
+      c->raw.buf.len, sig, GCERT_SIG_MAX, &sig_len);
+  gtls_conn_raw_drop(c);
+  switch (signed_ok) {
+    case GCERT_OK:
+      break;
+    case GCERT_ERR_IO:
+      return GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
+    default:
+      return GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
+  }
+  gtls_buf_init(&m, c->allocator, 4096u);
+  result = gtls_msg_build_certificate_verify(c->cauth_scheme, sig, sig_len, &m);
+  if (result == GTLS_OK) {
+    result = m.err;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_conn_absorb(c, m.data, m.len);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, m.data, m.len);
+  }
+  gtls_buf_free(&m);
+  return result;
+}
+
+GTLS_Result gtls_client_send_certificate_verify12(GTLS_Conn * c) {
+  const GTLS_ServerIdentity * id = chosen(c);
+  unsigned char sig[GCERT_SIG_MAX];
+  GTLS_Result result = GTLS_OK;
+
+  if (!c->cert_requested) {
+    return GTLS_OK;
+  }
+  if (id != NULL) {
+    result = send_certificate_verify12_inner(c, id, sig);
+    (void)gsec_wipe(sig, sizeof sig);
+  }
   if (result != GTLS_OK) {
     return c->state == GTLS_STATE_FAILED ? result
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);

@@ -767,6 +767,9 @@ struct Sim12Options {
   bool flip_signature = false;
   /* The rest of the flight. */
   bool cert_request = false;
+  bool cert_request_twice = false;  /* with cert_request, the request sent twice */
+  Bytes cr_body;                    /* with cert_request, the CertificateRequest's body; empty: types
+                                       {ecdsa_sign}, schemes {0x0403}, no CAs */
   Bytes shd_body;
   bool hello_request_in_flight = false;
   bool separate_records = false;    /* one record per message */
@@ -847,6 +850,12 @@ class Sim12Server {
   Bytes client_ticket;         /* ... holding this */
   bool resuming = false;
   std::vector<Record12> client_plain;   /* what the client sent, opened */
+  Bytes raw;                   /* every handshake message absorbed, back to back */
+  Bytes cr_msg;                /* the CertificateRequest sent, if one was */
+  Bytes client_cert_msg;       /* the client's Certificate, when a request was sent */
+  Bytes client_cv_msg;         /* its CertificateVerify, when it sent one */
+  bool client_cv_ok = false;   /* that CertificateVerify verified over raw through the ClientKeyExchange */
+  Bytes session_hash;          /* the transcript hash through the ClientKeyExchange */
 
   explicit Sim12Server(const Sim12Options & opts) : o(opts) {
     std::memset(&rd, 0, sizeof rd);
@@ -861,7 +870,10 @@ class Sim12Server {
   Sim12Server(const Sim12Server &) = delete;
   Sim12Server & operator=(const Sim12Server &) = delete;
 
-  void absorb(const Bytes & m) { ASSERT_EQ(gtls_transcript_update(&tr, m.data(), m.size()), GTLS_OK); }
+  void absorb(const Bytes & m) {
+    raw.insert(raw.end(), m.begin(), m.end());
+    ASSERT_EQ(gtls_transcript_update(&tr, m.data(), m.size()), GTLS_OK);
+  }
 
   Bytes th() {
     Bytes out(GTLS_HASH_MAX);
@@ -1044,6 +1056,12 @@ class Sim12Server {
     if (o.mut_ske) o.mut_ske(ske_msg);
     absorb(ske_msg);
 
+    if (o.cert_request) {
+      cr_msg = SimServer::wrap(GTLS_HS_CERTIFICATE_REQUEST,
+          o.cr_body.empty() ? Bytes{1, 64, 0, 2, 4, 3, 0, 0} : o.cr_body);
+      absorb(cr_msg);
+      if (o.cert_request_twice) absorb(cr_msg);
+    }
     shd_msg = SimServer::wrap(GTLS_HS_SERVER_HELLO_DONE, o.shd_body);
     absorb(shd_msg);
 
@@ -1054,8 +1072,8 @@ class Sim12Server {
     msgs.push_back(cert_msg);
     msgs.push_back(ske_msg);
     if (o.cert_request) {
-      /* certificate_types {ecdsa_sign}, supported_signature_algorithms {0x0403}, no CAs */
-      msgs.push_back(SimServer::wrap(GTLS_HS_CERTIFICATE_REQUEST, Bytes{1, 64, 0, 2, 4, 3, 0, 0}));
+      msgs.push_back(cr_msg);
+      if (o.cert_request_twice) msgs.push_back(cr_msg);
     }
     msgs.push_back(shd_msg);
     if (o.ticket_after_shd) {
@@ -1198,36 +1216,82 @@ class Sim12Server {
   }
 
   /**
-   * Take the client's second flight (ClientKeyExchange, ChangeCipherSpec,
-   * Finished), check it, and return the server's ChangeCipherSpec and
-   * Finished.
+   * Take the client's second flight (its Certificate when a request was sent,
+   * ClientKeyExchange, its CertificateVerify when the Certificate had a
+   * chain, ChangeCipherSpec, Finished), check it, and return the server's
+   * ChangeCipherSpec and Finished. The session hash runs through the
+   * ClientKeyExchange, the Certificate included (RFC 7627 section 3), and the
+   * CertificateVerify is checked over every message before it, as sent (RFC
+   * 5246 section 7.4.8), both from this server's own copies.
    */
   Bytes accept_flight(const Bytes & wire) {
     std::vector<Record12> recs = split_records(wire);
-    EXPECT_EQ(recs.size(), 3u) << "ClientKeyExchange, ChangeCipherSpec, Finished";
-    if (recs.size() != 3u) return Bytes();
-    EXPECT_EQ(recs[0].type, GTLS_CT_HANDSHAKE);
-    EXPECT_EQ(recs[0].version, 0x0303u);
-    EXPECT_EQ(recs[1].type, GTLS_CT_CHANGE_CIPHER_SPEC);
-    EXPECT_EQ(recs[1].body, Bytes{1});
-    EXPECT_EQ(recs[2].type, GTLS_CT_HANDSHAKE);
-    const Bytes & cke = recs[0].body;
-    EXPECT_EQ(cke[0], GTLS_HS_CLIENT_KEY_EXCHANGE);
+    size_t n_hs = 0;
+    Bytes hs;
+    while (n_hs < recs.size() && recs[n_hs].type == GTLS_CT_HANDSHAKE) {
+      EXPECT_EQ(recs[n_hs].version, 0x0303u);
+      hs.insert(hs.end(), recs[n_hs].body.begin(), recs[n_hs].body.end());
+      n_hs++;
+    }
+    EXPECT_EQ(recs.size(), n_hs + 2u) << "the handshake messages, ChangeCipherSpec, Finished";
+    if (n_hs == 0 || recs.size() != n_hs + 2u) return Bytes();
+    EXPECT_EQ(recs[n_hs].type, GTLS_CT_CHANGE_CIPHER_SPEC);
+    EXPECT_EQ(recs[n_hs].body, Bytes{1});
+    EXPECT_EQ(recs[n_hs + 1].type, GTLS_CT_HANDSHAKE);
+    std::vector<Bytes> msgs;
+    for (size_t at = 0; at + 4 <= hs.size();) {
+      size_t n = (static_cast<size_t>(hs[at + 1]) << 16) | (static_cast<size_t>(hs[at + 2]) << 8) | hs[at + 3];
+      EXPECT_LE(at + 4 + n, hs.size()) << "a message cut short";
+      if (at + 4 + n > hs.size()) return Bytes();
+      msgs.push_back(Bytes(hs.begin() + at, hs.begin() + at + 4 + n));
+      at += 4 + n;
+    }
+    size_t m = 0;
+    GTLS_Limits lim;
+    gtls_limits_default(&lim);
+    GTLS_CertificateMsg cert;
+    std::memset(&cert, 0, sizeof cert);
+    if (o.cert_request) {
+      EXPECT_TRUE(m < msgs.size() && msgs[m][0] == GTLS_HS_CERTIFICATE) << "the client's Certificate first";
+      if (m >= msgs.size() || msgs[m][0] != GTLS_HS_CERTIFICATE) return Bytes();
+      client_cert_msg = msgs[m++];
+      EXPECT_EQ(gtls_msg_parse_client_certificate12(client_cert_msg.data() + 4,
+                    client_cert_msg.size() - 4, &lim, &cert), GTLS_OK);
+      absorb(client_cert_msg);
+    }
+    EXPECT_TRUE(m < msgs.size() && msgs[m][0] == GTLS_HS_CLIENT_KEY_EXCHANGE) << "ClientKeyExchange";
+    if (m >= msgs.size() || msgs[m][0] != GTLS_HS_CLIENT_KEY_EXCHANGE) return Bytes();
+    const Bytes cke = msgs[m++];
     Bytes point(cke.begin() + 5, cke.end());
     EXPECT_EQ(static_cast<size_t>(cke[4]), point.size());
     absorb(cke);
     Bytes pms;
     EXPECT_TRUE(premaster(point, &pms)) << "the client's point";
-    Bytes session_hash = th();
+    session_hash = th();
     master.assign(48, 0);
     EXPECT_EQ(gtls_tls12_master_secret(hash, pms.data(), pms.size(), session_hash.data(),
                   master.data()), GTLS_OK);
+    if (cert.count != 0) {
+      EXPECT_TRUE(m < msgs.size() && msgs[m][0] == GTLS_HS_CERTIFICATE_VERIFY) << "CertificateVerify";
+      if (m >= msgs.size() || msgs[m][0] != GTLS_HS_CERTIFICATE_VERIFY) return Bytes();
+      client_cv_msg = msgs[m++];
+      GTLS_CertificateVerifyMsg cv;
+      GCERT_X509 leaf;
+      client_cv_ok = gtls_msg_parse_certificate_verify(client_cv_msg.data() + 4,
+                         client_cv_msg.size() - 4, &lim, &cv) == GTLS_OK &&
+          gcert_x509_parse(cert.der[0], cert.der_len[0], &leaf) == GCERT_OK &&
+          gcert_x509_verify_signature_tls12(&leaf, static_cast<GCERT_SigScheme>(cv.scheme), raw.data(),
+              raw.size(), cv.signature, cv.signature_len) == GCERT_OK;
+      absorb(client_cv_msg);
+    }
+    EXPECT_EQ(m, msgs.size()) << "nothing more before the ChangeCipherSpec";
     install_keys();
     /* The client's Finished, opened and checked. */
-    Bytes header = plain_record(recs[2].type, recs[2].version, recs[2].body);
+    const Record12 & fr = recs[n_hs + 1];
+    Bytes header = plain_record(fr.type, fr.version, fr.body);
     Bytes fin(GTLS_RECORD_CIPHERTEXT_MAX);
     size_t fin_len = 0;
-    EXPECT_EQ(gtls_record12_open(&rd, header.data(), header.data() + 5, recs[2].body.size(),
+    EXPECT_EQ(gtls_record12_open(&rd, header.data(), header.data() + 5, fr.body.size(),
                   fin.data(), &fin_len), GTLS_OK);
     fin.resize(fin_len);
     Bytes want(12);
@@ -1304,6 +1368,17 @@ struct Sim12ClientOptions {
   int ccs_count = 1;                /* ChangeCipherSpec records after ClientKeyExchange */
   bool flip_finished = false;       /* one byte of verify_data flipped */
   int finished_len = 12;
+  /* Its answer to a CertificateRequest (RFC 5246 sections 7.4.6 and 7.4.8). */
+  std::vector<Bytes> chain;         /* the Certificate's chain; empty: an empty Certificate */
+  const GCERT_Key * key = nullptr;  /* signs the CertificateVerify */
+  unsigned cv_scheme = 0x0807;      /* the scheme it signs under */
+  unsigned cv_scheme_on_wire = 0;   /* when nonzero, the scheme the message names in its place */
+  bool omit_certificate = false;    /* no Certificate though one was asked for */
+  bool omit_cv = false;             /* no CertificateVerify after a chain */
+  bool cv_anyway = false;           /* a CertificateVerify after an empty Certificate */
+  int cv_skip = -1;                 /* signed over the messages without the one at this index
+                                       (0 the ClientHello ... in the order they went) */
+  bool flip_cv = false;             /* one byte of the signature flipped */
 };
 
 /**
@@ -1322,7 +1397,9 @@ class Sim12Client {
   unsigned suite = 0;
   unsigned group = 0;
   Bytes client_random, server_random, server_point, master;
-  Bytes sh_msg, cert_msg, ske_msg, shd_msg;
+  Bytes sh_msg, cert_msg, ske_msg, cr_msg, shd_msg;
+  Bytes client_cert_msg, cke_msg, cv_msg;   /* what it sent, when it did */
+  Bytes session_hash;               /* the transcript hash through the ClientKeyExchange */
   GTLS_RecordKeys rd, wr;
   bool flight_ok = false;           /* the server's first flight was whole and in order */
   bool server_finished_ok = false;
@@ -1408,15 +1485,17 @@ class Sim12Client {
       msgs.push_back(Bytes(hs.begin() + at, hs.begin() + at + 4 + n));
       at += 4 + n;
     }
-    flight_ok = msgs.size() == 4u && at == hs.size() && msgs[0][0] == GTLS_HS_SERVER_HELLO &&
+    const bool asked = msgs.size() == 5u && msgs[3][0] == GTLS_HS_CERTIFICATE_REQUEST;
+    flight_ok = (msgs.size() == 4u || asked) && at == hs.size() && msgs[0][0] == GTLS_HS_SERVER_HELLO &&
         msgs[1][0] == GTLS_HS_CERTIFICATE && msgs[2][0] == GTLS_HS_SERVER_KEY_EXCHANGE &&
-        msgs[3][0] == GTLS_HS_SERVER_HELLO_DONE;
-    EXPECT_TRUE(flight_ok) << "ServerHello, Certificate, ServerKeyExchange, ServerHelloDone";
+        msgs.back()[0] == GTLS_HS_SERVER_HELLO_DONE;
+    EXPECT_TRUE(flight_ok) << "ServerHello, Certificate, ServerKeyExchange, [CertificateRequest,] ServerHelloDone";
     if (!flight_ok) return Bytes();
     sh_msg = msgs[0];
     cert_msg = msgs[1];
     ske_msg = msgs[2];
-    shd_msg = msgs[3];
+    cr_msg = asked ? msgs[3] : Bytes();
+    shd_msg = msgs.back();
     GTLS_Limits lim;
     gtls_limits_default(&lim);
     GTLS_ServerHello sh;
@@ -1430,17 +1509,30 @@ class Sim12Client {
     group = ske.group;
     server_point.assign(ske.point, ske.point + ske.point_len);
     EXPECT_EQ(gtls_transcript_select(&tr, hash), GTLS_OK);
-    for (const Bytes * m : {&hello_msg, &sh_msg, &cert_msg, &ske_msg, &shd_msg}) {
-      absorb(*m);
+    std::vector<Bytes> sent = {hello_msg, sh_msg, cert_msg, ske_msg};
+    if (asked) sent.push_back(cr_msg);
+    sent.push_back(shd_msg);
+    for (const Bytes & m : sent) {
+      absorb(m);
     }
 
     Bytes out;
     if (o.ccs_first) {
       append_rec(out, plain_record(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, Bytes{1}));
     }
-    if (o.certificate_first) {
-      append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303,
-          SimServer::wrap(GTLS_HS_CERTIFICATE, Bytes{0, 0, 0})));
+    if ((asked && !o.omit_certificate) || o.certificate_first) {
+      Bytes entries;
+      for (const Bytes & c : asked ? o.chain : std::vector<Bytes>()) {
+        SimServer::put24(entries, static_cast<unsigned>(c.size()));
+        entries.insert(entries.end(), c.begin(), c.end());
+      }
+      Bytes body;
+      SimServer::put24(body, static_cast<unsigned>(entries.size()));
+      body.insert(body.end(), entries.begin(), entries.end());
+      client_cert_msg = SimServer::wrap(GTLS_HS_CERTIFICATE, body);
+      absorb(client_cert_msg);
+      sent.push_back(client_cert_msg);
+      append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303, client_cert_msg));
     }
     Bytes point = client_point(group);
     Bytes pms = premaster();
@@ -1448,9 +1540,31 @@ class Sim12Client {
     Bytes body{static_cast<unsigned char>(point.size())};
     body.insert(body.end(), point.begin(), point.end());
     Bytes cke = SimServer::wrap(GTLS_HS_CLIENT_KEY_EXCHANGE, body);
+    cke_msg = cke;
     absorb(cke);
+    sent.push_back(cke);
     append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303, cke));
-    Bytes session_hash = th();
+    session_hash = th();
+    const bool chain_sent = asked && !o.omit_certificate && !o.chain.empty();
+    if ((chain_sent && !o.omit_cv) || (asked && o.cv_anyway)) {
+      Bytes signed_part;
+      for (size_t i = 0; i < sent.size(); i++) {
+        if (static_cast<int>(i) != o.cv_skip) signed_part.insert(signed_part.end(), sent[i].begin(), sent[i].end());
+      }
+      Bytes sig(GCERT_SIG_MAX);
+      size_t sig_len = 0;
+      EXPECT_EQ(gcert_key_sign_tls12(o.key, static_cast<GCERT_SigScheme>(o.cv_scheme), signed_part.data(),
+                    signed_part.size(), sig.data(), sig.size(), &sig_len), GCERT_OK);
+      sig.resize(sig_len);
+      if (o.flip_cv && !sig.empty()) sig[sig.size() / 2] ^= 1;
+      Bytes cv;
+      SimServer::put16(cv, o.cv_scheme_on_wire != 0 ? o.cv_scheme_on_wire : o.cv_scheme);
+      SimServer::put16(cv, static_cast<unsigned>(sig.size()));
+      cv.insert(cv.end(), sig.begin(), sig.end());
+      cv_msg = SimServer::wrap(GTLS_HS_CERTIFICATE_VERIFY, cv);
+      absorb(cv_msg);
+      append_rec(out, plain_record(GTLS_CT_HANDSHAKE, 0x0303, cv_msg));
+    }
     master.assign(48, 0);
     EXPECT_EQ(gtls_tls12_master_secret(hash, pms.data(), pms.size(), session_hash.data(),
                   master.data()), GTLS_OK);

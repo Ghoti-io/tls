@@ -10,11 +10,10 @@ traffic secrets** (what QUIC needs). It is built on `certificate` (chains,
 names, signatures) and `security` (the primitives). **Either role may also
 speak TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
 9325's profile), over the byte-stream interface, beside TLS 1.3 or alone.
-**Client authentication is built for TLS 1.3, in both roles**: a server
-asks for a client certificate, optionally or as a requirement, and checks it
-against its own trust store; a client answers with the first of its
-identities that fits the request, or with none. TLS 1.2 client
-authentication is not built yet; see [Status](#status). **Session
+**Client authentication is built for both versions, in both roles**: a
+server asks for a client certificate, optionally or as a requirement, and
+checks it against its own trust store; a client answers with the first of its
+identities that fits the request, or with none. **Session
 tickets and resumption are built, in both roles and both versions, and
 stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and
@@ -272,8 +271,21 @@ reproduce the recorded 1.2 handshakes byte for byte and run a 1.2 loopback),
 and Windows under wine. Every line of `src/` that the tests never execute is
 classified in `documentation/design.md`, under Coverage.
 
+**Built (2026-12-07):** client authentication in the handshake, in both
+versions and both roles: a server asks optionally or as a requirement, names
+the CAs it trusts (or a list, or none), checks the client's chain for
+clientAuth, its CertificateVerify and Finished, and lets a policy callback
+refuse; a client picks the first identity that fits the request (or lets a
+callback pick) and otherwise answers with an empty Certificate. Under TLS 1.2
+both ends keep the handshake bytes the CertificateVerify signs only while it
+can be needed, and wipe them. Both ends report the outcome and the peer's
+chain, which can still be read after a failure, to log why. A ticket does not
+yet carry the client's identity, so a server that authenticated the client
+issues none that resumes, and one that requires a certificate resumes none.
+
 **Not built, in the order they are planned:** the `http`
-adapter; mutual authentication and revocation in the handshake; QUIC
+adapter; tickets that carry a client's identity, and revocation in the
+handshake; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended
@@ -281,8 +293,6 @@ master secret is derived), compression, heartbeat, versions below 1.2,
 `TLS_FALLBACK_SCSV`, a server-side session-id cache, and TLS 1.2 on the
 message interface.
 Nothing here has run on macOS, and Windows only under wine
-(`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile). A server never asks for
-a client certificate, and a client that is asked (`CertificateRequest`) is
-refused with `GTLS_ERR_UNSUPPORTED`.
+(`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile).
 
 Patches are not being accepted at this time; see CONTRIBUTING.md.

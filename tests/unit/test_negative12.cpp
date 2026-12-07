@@ -213,8 +213,10 @@ const Case kCases[] = {
     /* --- ServerHelloDone and what may stand in its place --- */
     {"ServerHelloDoneWithABody", "ed", [](Run12 & t) { t.o.shd_body = Bytes{0}; },
         GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
-    {"CertificateRequest", "ed", [](Run12 & t) { t.o.cert_request = true; },
-        GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE},
+    {"CertificateRequestWithoutSchemes", "ed", [](Run12 & t) {
+          t.o.cert_request = true;
+          t.o.cr_body = Bytes{1, 64, 0, 0, 0, 0};
+        }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
     {"MoreAfterServerHelloDoneInItsRecord", "ed", [](Run12 & t) { t.o.flight_after_shd = true; },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
     /* --- ChangeCipherSpec --- */
@@ -582,8 +584,9 @@ TEST(StateTable12, EveryMessageTypeInEveryWaitingState) {
         EXPECT_EQ(r, GTLS_OK) << "ignored in every state of the handshake";
         EXPECT_EQ(gtls_conn_state(d.t.c.conn), w.state);
       } else if (type == GTLS_HS_CERTIFICATE_REQUEST && w.state == GTLS_STATE_WAIT_SHD) {
-        EXPECT_EQ(r, GTLS_ERR_UNSUPPORTED);
-        EXPECT_EQ(gtls_conn_alert(d.t.c.conn), GTLS_ALERT_HANDSHAKE_FAILURE);
+        /* Taken here (RFC 5246 section 7.3), and an empty body does not parse. */
+        EXPECT_EQ(r, GTLS_ERR_CORRUPT);
+        EXPECT_EQ(gtls_conn_alert(d.t.c.conn), GTLS_ALERT_DECODE_ERROR);
       } else {
         EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
         EXPECT_EQ(gtls_conn_alert(d.t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);

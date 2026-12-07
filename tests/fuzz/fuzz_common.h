@@ -1118,6 +1118,9 @@ inline const Pki12 & pki12() {
 /** The schemes an RSA key signs deterministically: PKCS#1 v1.5 (PSS draws its salt from the kernel). */
 static const GCERT_SigScheme kPkcs1Schemes[3] = {GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384,
     GCERT_SIG_RSA_PKCS1_SHA512};
+/** Those, and Ed25519 for a client certificate's CertificateVerify. */
+static const GCERT_SigScheme kPkcs1SchemesAndEd25519[4] = {GCERT_SIG_RSA_PKCS1_SHA256,
+    GCERT_SIG_RSA_PKCS1_SHA384, GCERT_SIG_RSA_PKCS1_SHA512, GCERT_SIG_ED25519};
 
 /**
  * The TLS 1.2 server of server12_one, made from its options byte. It is a
@@ -2330,7 +2333,11 @@ struct PumpRandom {
  * and bit 7 has the server enable TLS 1.3 as well, so its 1.2 ServerHello
  * carries the RFC 8446 sentinel to a client that offered 1.2 alone. An RSA
  * key signs with PKCS#1 v1.5 here, the client offering nothing else: PSS
- * draws its salt from the kernel, which would make a run unrepeatable.
+ * draws its salt from the kernel, which would make a run unrepeatable. In the
+ * pump, bits 2 and 3 ask for the client's certificate as bits 0 and 1 do
+ * under TLS 1.3 (the Ed25519 leaf, its CertificateVerify over the bytes kept
+ * since the ClientHello; a client offering PKCS#1 alone offers Ed25519 behind
+ * it, to sign with).
  */
 inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (size < 1) {
@@ -2353,6 +2360,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (tls12) {
       kind = last & 3u;
       server13 = (last & 0x80u) != 0;
+      if (!resume) {
+        mtls = (last & 4u) != 0;
+        mtls_declined = !mtls && (last & 8u) != 0;
+      }
     } else if (!resume) {
       mtls = (last & 1u) != 0;
       mtls_declined = !mtls && (last & 2u) != 0;
@@ -2425,8 +2436,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       scfg.tls12_suite_count = 1;
     }
     if (kind == 3) {
-      ccfg.sig_algs = kPkcs1Schemes;
-      ccfg.sig_alg_count = 3;
+      ccfg.sig_algs = mtls ? kPkcs1SchemesAndEd25519 : kPkcs1Schemes;
+      ccfg.sig_alg_count = mtls ? 4 : 3;
     }
   }
   GTLS_Group cgroups[2] = {groups[((opt >> 2) & 3u) % 3u], GTLS_GROUP_X25519};

@@ -45,6 +45,7 @@
 #include <ghoti.io/security/secret.h>
 #include <ghoti.io/security/x25519.h>
 
+#include <stdint.h>
 #include <string.h>
 
 /* Orders of the two NIST curves, big-endian, for rejection sampling. */
@@ -94,6 +95,7 @@ GTLS_Result gtls_conn_fail(GTLS_Conn * c, GTLS_Result result, unsigned alert) {
     c->failure = result;
     c->alert = alert;
     wipe_secrets(c);
+    gtls_conn_raw_drop(c);
     gtls_conn_drop_sessions(c);
     if (c->app_in.data != NULL) {
       (void)gsec_wipe(c->app_in.data, c->app_in.cap);
@@ -147,6 +149,43 @@ GTLS_Result gtls_conn_illegal(GTLS_Conn * c) {
 
 GTLS_Result gtls_conn_unexpected(GTLS_Conn * c) {
   return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+/* ------------------------------------------- the TLS 1.2 raw transcript */
+
+/** @p a + @p b, or SIZE_MAX when the sum does not fit. */
+static size_t add_capped(size_t a, size_t b) {
+  return a > SIZE_MAX - b ? SIZE_MAX : a + b;
+}
+
+GTLS_Result gtls_conn_raw_start(GTLS_Conn * c, const unsigned char * hello, size_t len) {
+  size_t out = c->limits.max_output_bytes;
+  size_t max = add_capped(add_capped(c->limits.max_handshake_total, out), out);
+  GTLS_Result result = gtls_raw_transcript_start(&c->raw, c->allocator, max);
+
+  if (result == GTLS_OK) {
+    result = gtls_raw_transcript_append(&c->raw, hello, len);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_absorb(GTLS_Conn * c, const unsigned char * msg, size_t len) {
+  GTLS_Result result = gtls_transcript_update(&c->sec.transcript, msg, len);
+
+  if (result == GTLS_OK) {
+    result = gtls_raw_transcript_append(&c->raw, msg, len); /* a no-op when not held */
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return GTLS_OK;
+}
+
+void gtls_conn_raw_drop(GTLS_Conn * c) {
+  gtls_raw_transcript_end(&c->raw); /* wipes the bytes before it frees them */
 }
 
 /* ------------------------------------------------------------------ object */
@@ -243,6 +282,7 @@ void gtls_conn_free(GTLS_Conn * c) {
   }
   allocator = c->allocator;
   gtls_conn_drop_sessions(c);
+  gtls_conn_raw_drop(c);
   gtls_buf_free(&c->in);
   gtls_buf_free(&c->hello);
   for (i = 0; i < GTLS_EPOCH_COUNT; i++) {
@@ -687,6 +727,16 @@ static GTLS_Result begin_handshake(GTLS_Conn * c) {
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  /* A client that could answer a TLS 1.2 CertificateRequest with a chain
+   * keeps the handshake's bytes from here, for the CertificateVerify that
+   * signs them (RFC 5246 section 7.4.8); until the server's answer says it
+   * will not be made. */
+  if (c->context->identity_count != 0 && (c->context->versions & GTLS_VERSION_TLS12) != 0) {
+    result = gtls_conn_raw_start(c, c->hello.data, c->hello.len);
+    if (result != GTLS_OK) {
+      return result; /* the connection has been failed */
+    }
+  }
   c->state = GTLS_STATE_WAIT_SH;
   return GTLS_OK;
 }
@@ -1115,15 +1165,19 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   memcpy(c->server_random, sh->random, GTLS_TLS12_RANDOM_LEN);
   (void)gtls_tls12_suite_params(sh->suite, &hash, NULL, NULL, NULL);
   result = gtls_transcript_select(&c->sec.transcript, hash);
-  if (result == GTLS_OK) {
-    result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
-  }
   /* The 1.3 key share and any session on offer have no use under 1.2. */
   gtls_conn_wipe_kx(c);
   gtls_session_free(c->offer);
   c->offer = NULL;
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  result = gtls_conn_absorb(c, msg, msg_len);
+  if (result != GTLS_OK) {
+    return result; /* the connection has been failed */
+  }
+  if (c->resumed) {
+    gtls_conn_raw_drop(c); /* an abbreviated handshake has no CertificateRequest */
   }
   c->suite12 = (GTLS_Tls12Suite)sh->suite;
   c->version = 0x0303u;
@@ -1162,6 +1216,9 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
       return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
     }
   }
+  /* TLS 1.3 from here, a ServerHello or a HelloRetryRequest: no TLS 1.2
+   * CertificateVerify will be made, so the bytes kept for one go. */
+  gtls_conn_raw_drop(c);
   /* Before anything else is believed: a sentinel here means a 1.2 server
    * answered a 1.3 offer because someone made it say so. */
   if (len >= 34u && gtls_msg_downgrade_sentinel(body + 2) != 0) {
@@ -1603,9 +1660,9 @@ static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
   if (!fits) {
     return gtls_conn_fail(c, GTLS_ERR_CERT_INVALID, GTLS_ALERT_UNSUPPORTED_CERTIFICATE);
   }
-  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  result = gtls_conn_absorb(c, msg, msg_len);
   if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+    return result; /* the connection has been failed */
   }
   c->state = GTLS_STATE_WAIT_SKE;
   return GTLS_OK;
@@ -1678,9 +1735,9 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
   if (result != GTLS_OK) {
     return gtls_conn_illegal(c); /* not a point, or one of small order */
   }
-  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  result = gtls_conn_absorb(c, msg, msg_len);
   if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+    return result; /* the connection has been failed */
   }
   c->group = (GTLS_Group)ske.group;
   c->state = GTLS_STATE_WAIT_SHD;
@@ -1688,10 +1745,13 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
 }
 
 /**
- * ServerHelloDone, and the client's flight that answers it: ClientKeyExchange,
- * the master secret over the session hash (RFC 7627 section 4), the record
- * keys of both directions, and the client's Finished. The stream layer sends
- * ClientKeyExchange in the clear, then ChangeCipherSpec, then the Finished
+ * ServerHelloDone, and the client's flight that answers it: the Certificate a
+ * CertificateRequest asked for (RFC 5246 section 7.4.6), ClientKeyExchange,
+ * the master secret over the session hash (RFC 7627 sections 3 and 4: the
+ * transcript through ClientKeyExchange, that Certificate included), the
+ * CertificateVerify when a chain went (section 7.4.8), the record keys of
+ * both directions, and the client's Finished. The stream layer sends the
+ * plaintext messages in the clear, then ChangeCipherSpec, then the Finished
  * under the new keys; the read keys wait for the server's ChangeCipherSpec.
  */
 static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char * msg,
@@ -1705,14 +1765,27 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
-  result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
+  result = gtls_conn_absorb(c, msg, msg_len);
   if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+    return result; /* the connection has been failed */
+  }
+  if (!c->cert_requested) {
+    gtls_conn_raw_drop(c); /* no request, so no CertificateVerify to sign */
+  }
+  /* The server is authenticated: its chain checked and its ServerKeyExchange
+   * signed. The caller's policy may still refuse its chain, before anything
+   * of this client's goes out, its certificate included. */
+  result = gtls_conn_run_peer_policy(c);
+  if (result == GTLS_OK) {
+    result = gtls_client_send_certificate12(c);
+  }
+  if (result != GTLS_OK) {
+    return result; /* the connection has been failed */
   }
   gtls_buf_init(&cke, c->allocator, 4u + 1u + GTLS_KX_MAX);
   result = gtls_msg_build_client_key_exchange(c->kx12_pub, c->kx12_pub_len, &cke);
   if (result == GTLS_OK) {
-    result = gtls_transcript_update(&c->sec.transcript, cke.data, cke.len);
+    result = gtls_conn_absorb(c, cke.data, cke.len);
   }
   if (result == GTLS_OK) {
     result = gtls_conn_queue(c, GTLS_EPOCH_INITIAL, cke.data, cke.len);
@@ -1732,6 +1805,15 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   }
   (void)gsec_wipe(c->sec.pms12, sizeof c->sec.pms12);
   c->sec.pms12_len = 0;
+  /* The CertificateVerify comes after ClientKeyExchange, outside the session
+   * hash and inside what the Finished covers. */
+  if (result == GTLS_OK) {
+    result = gtls_client_send_certificate_verify12(c);
+    if (result != GTLS_OK) {
+      return result; /* the connection has been failed */
+    }
+    result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  }
   if (result == GTLS_OK) {
     result = gtls_tls12_traffic_keys_in(suite, c->sec.master12, c->hello.data + 6,
         c->server_random, &c->scratch.keys12, &c->scratch.prf12);
@@ -1746,7 +1828,8 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   if (result == GTLS_OK) {
     result = gtls_record12_keys_install(&c->sec.rd, suite, &c->scratch.keys12, 0, 0);
   }
-  /* The client's Finished, over the transcript through ClientKeyExchange. */
+  /* The client's Finished, over the transcript through ClientKeyExchange, or
+   * through CertificateVerify. */
   if (result == GTLS_OK) {
     result = gtls_tls12_finished_verify_data(hash, c->sec.master12, 1, c->scratch.th,
         c->scratch.verify, &c->scratch.prf12);
@@ -1922,12 +2005,8 @@ static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
-  /* The server is authenticated; the caller's policy may still refuse its
-   * chain (a resumption received none). */
-  result = gtls_conn_run_peer_policy(c);
-  if (result != GTLS_OK) {
-    return result;
-  }
+  /* The caller's policy saw the server's chain before this client's flight
+   * went (a resumption received none). */
   result = gtls_transcript_update(&c->sec.transcript, msg, msg_len);
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
@@ -2034,8 +2113,10 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
       }
       return on_server_key_exchange(c, msg, msg_len);
     case GTLS_STATE_WAIT_SHD:
+      /* RFC 5246 section 7.3: a CertificateRequest comes after the
+       * ServerKeyExchange and before ServerHelloDone, at most once. */
       if (type == GTLS_HS_CERTIFICATE_REQUEST) {
-        return gtls_conn_fail(c, GTLS_ERR_UNSUPPORTED, GTLS_ALERT_HANDSHAKE_FAILURE);
+        return gtls_client_on_certificate_request(c, msg, msg_len);
       }
       if (type != GTLS_HS_SERVER_HELLO_DONE) {
         return gtls_conn_unexpected(c);
@@ -2186,6 +2267,8 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
     case GTLS_STATE_S_WAIT_CKE:
     case GTLS_STATE_S_WAIT_CCS12:
     case GTLS_STATE_S_WAIT_FIN12:
+    case GTLS_STATE_S_WAIT_CERT12:
+    case GTLS_STATE_S_WAIT_CV12:
     case GTLS_STATE_COUNT:
       break;
   }
@@ -2247,6 +2330,7 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     GTLS_Result result;
     GTLS_State before;
     int was_key_update;
+    int was_cr;
 
     if (c->in.len >= 4u) {
       body = ((size_t)c->in.data[1] << 16) | ((size_t)c->in.data[2] << 8) |
@@ -2282,6 +2366,7 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     }
     before = c->state;
     was_key_update = c->in.data[0] == GTLS_HS_KEY_UPDATE;
+    was_cr = c->in.data[0] == GTLS_HS_CERTIFICATE_REQUEST;
     result = on_message(c, c->in.data, c->in.len, unix_time);
     c->in.len = 0;
     if (result != GTLS_OK) {
@@ -2293,11 +2378,13 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
      * ServerHello to ServerHelloDone, and ends there: what follows comes
      * after the ChangeCipherSpec; or, with session_ticket acknowledged, after
      * a NewSessionTicket the server sends once it has read the client's
-     * flight. Resuming, the ServerHello and a NewSessionTicket may share a
-     * record, and the ChangeCipherSpec ends it. */
+     * flight. A CertificateRequest, which may share a record with the
+     * ServerHelloDone after it, does not end it. Resuming, the ServerHello
+     * and a NewSessionTicket may share a record, and the ChangeCipherSpec
+     * ends it. */
     if (len > 0 && (gtls_conn_expected_epoch(c->state) != gtls_conn_expected_epoch(before) ||
         (before == GTLS_STATE_WAIT_SH && c->version != 0x0303u) || before == GTLS_STATE_WAIT_SH2 ||
-        before == GTLS_STATE_WAIT_SHD ||
+        (before == GTLS_STATE_WAIT_SHD && !was_cr) ||
         c->state == GTLS_STATE_WAIT_CCS12 || c->state == GTLS_STATE_S_WAIT_CCS12 ||
         before == GTLS_STATE_S_WAIT_CH || before == GTLS_STATE_S_WAIT_CH2 ||
         (was_key_update && c->mode == GTLS_MODE_STREAM))) {
@@ -2438,6 +2525,8 @@ static int negotiated(const GTLS_Conn * c) {
     case GTLS_STATE_S_WAIT_CKE:
     case GTLS_STATE_S_WAIT_CCS12:
     case GTLS_STATE_S_WAIT_FIN12:
+    case GTLS_STATE_S_WAIT_CERT12:
+    case GTLS_STATE_S_WAIT_CV12:
       return 1;
     default:
       return 0;

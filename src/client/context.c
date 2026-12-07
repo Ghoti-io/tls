@@ -441,21 +441,100 @@ static GTLS_Result copy_policies(GTLS_Context * c, const GTLS_ContextConfig * co
 }
 
 /**
- * Build a server's CertificateRequest (RFC 8446 section 4.3.2) once: an empty
- * context, signature_algorithms, signature_algorithms_cert (always sent: the
- * server holds a client's chain to it), and certificate_authorities from the
- * hints. It and the largest Certificate the server sends have to fit the
- * output a connection holds, beside the rest of the flight.
+ * One version's CertificateRequest over the hints in @p names, into
+ * @p msg and @p msg_len (the context's block). TLS 1.3 (RFC 8446 section
+ * 4.3.2): an empty context, signature_algorithms, signature_algorithms_cert
+ * (always sent: the server holds a client's chain to it), and
+ * certificate_authorities. TLS 1.2 (RFC 5246 section 7.4.4):
+ * certificate_types for the key kinds the list can verify (rsa_sign;
+ * ecdsa_sign, which covers Ed25519 too, RFC 8422 sections 5.5 and 3.1),
+ * the list as supported_signature_algorithms, and the names, the list
+ * written when empty. It and the largest Certificate the server sends have
+ * to fit the output a connection holds, beside the rest of the flight.
+ */
+static GTLS_Result build_one_request(GTLS_Context * c, int tls12, const unsigned char ** names,
+    size_t * lens, size_t count, unsigned char ** msg, size_t * msg_len) {
+  GTLS_CertRequestParams p;
+  unsigned char types[2];
+  size_t type_count = 0;
+  size_t largest = 0;
+  size_t i;
+  GTLS_Buf b;
+  GTLS_Result result;
+
+  memset(&p, 0, sizeof p);
+  p.sig_algs = c->sig_algs;
+  p.sig_alg_count = c->sig_alg_count;
+  p.authorities = count != 0 ? names : NULL;
+  p.authority_lens = count != 0 ? lens : NULL;
+  p.authority_count = count;
+  if (tls12) {
+    int rsa = 0;
+    int ec = 0;
+
+    for (i = 0; i < c->sig_alg_count; i++) {
+      rsa |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_RSA);
+      ec |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_P256) ||
+          gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_ED25519);
+    }
+    if (rsa) {
+      types[type_count++] = (unsigned char)GTLS_CERT_TYPE_RSA_SIGN;
+    }
+    if (ec) {
+      types[type_count++] = (unsigned char)GTLS_CERT_TYPE_ECDSA_SIGN;
+    }
+    p.cert_types = types;
+    p.cert_type_count = type_count;
+    /* The header, the types and their length byte, the list and its
+     * length, and the names' length and at most 65535 bytes of them. */
+    gtls_buf_init(&b, c->allocator,
+        4u + 1u + sizeof types + 2u + 2u * GTLS_CH_LIST_MAX + 2u + 0xffffu);
+    result = gtls_msg_build_certificate_request12(&p, &b);
+  } else {
+    p.sig_algs_cert = c->sig_algs_cert;
+    p.sig_alg_cert_count = c->sig_alg_cert_count;
+    /* The header, the empty context's length byte, and the extensions'
+     * length and at most 65535 bytes of them. */
+    gtls_buf_init(&b, c->allocator, 4u + 1u + 2u + 0xffffu);
+    result = gtls_msg_build_certificate_request(&p, &b);
+  }
+  if (result == GTLS_OK && b.err != GTLS_OK) {
+    result = b.err;
+  }
+  if (result == GTLS_OK) {
+    for (i = 0; i < c->identity_count; i++) {
+      size_t one = 8u + 5u * c->identities[i].chain_count + c->identities[i].chain_bytes;
+
+      largest = one > largest ? one : largest;
+    }
+    /* The room build_identity leaves beside a Certificate for the rest of
+     * the flight, kept beside the request too. */
+    if (b.len + largest + 1024u > c->limits.max_output_bytes) {
+      result = GTLS_ERR_LIMIT;
+    }
+  }
+  if (result != GTLS_OK) {
+    gtls_buf_free(&b);
+    if (result != GTLS_ERR_OOM && result != GTLS_ERR_INVALID) {
+      result = GTLS_ERR_LIMIT; /* names past what the message can carry */
+    }
+    return result;
+  }
+  *msg = b.data; /* the buffer's block, now the context's */
+  *msg_len = b.len;
+  return GTLS_OK;
+}
+
+/**
+ * Build a server's CertificateRequest once for each version it enables,
+ * from the hints (see build_one_request).
  */
 static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig * config) {
   const unsigned char ** names = NULL;
   size_t * lens = NULL;
   size_t cap = 0;
   size_t count = 0;
-  size_t largest = 0;
   size_t i;
-  GTLS_CertRequestParams p;
-  GTLS_Buf b;
   GTLS_Result result = GTLS_OK;
 
   if (c->client_auth == GTLS_CLIENT_AUTH_NONE) {
@@ -507,44 +586,14 @@ static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig
       }
     }
   }
+  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0) {
+    result = build_one_request(c, 0, names, lens, count, &c->cr_msg, &c->cr_len);
+  }
+  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS12) != 0) {
+    result = build_one_request(c, 1, names, lens, count, &c->cr12_msg, &c->cr12_len);
+  }
   if (result == GTLS_OK) {
-    memset(&p, 0, sizeof p);
-    p.sig_algs = c->sig_algs;
-    p.sig_alg_count = c->sig_alg_count;
-    p.sig_algs_cert = c->sig_algs_cert;
-    p.sig_alg_cert_count = c->sig_alg_cert_count;
-    p.authorities = count != 0 ? names : NULL;
-    p.authority_lens = count != 0 ? lens : NULL;
-    p.authority_count = count;
-    /* The header, the empty context's length byte, and the extensions'
-     * length and at most 65535 bytes of them. */
-    gtls_buf_init(&b, c->allocator, 4u + 1u + 2u + 0xffffu);
-    result = gtls_msg_build_certificate_request(&p, &b);
-    if (result == GTLS_OK && b.err != GTLS_OK) {
-      result = b.err;
-    }
-    if (result == GTLS_OK) {
-      for (i = 0; i < c->identity_count; i++) {
-        size_t msg = 8u + 5u * c->identities[i].chain_count + c->identities[i].chain_bytes;
-
-        largest = msg > largest ? msg : largest;
-      }
-      /* The room build_identity leaves beside a Certificate for the rest of
-       * the flight, kept beside the request too. */
-      if (b.len + largest + 1024u > c->limits.max_output_bytes) {
-        result = GTLS_ERR_LIMIT;
-      }
-    }
-    if (result == GTLS_OK) {
-      c->cr_msg = b.data; /* the buffer's block, now the context's */
-      c->cr_len = b.len;
-      c->hint_count = count;
-    } else {
-      gtls_buf_free(&b);
-      if (result != GTLS_ERR_OOM && result != GTLS_ERR_INVALID) {
-        result = GTLS_ERR_LIMIT; /* names past what the message can carry */
-      }
-    }
+    c->hint_count = count;
   }
   gcu_allocator_free(c->allocator, names);
   gcu_allocator_free(c->allocator, lens);
@@ -603,12 +652,6 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   }
   if (config->psk != NULL || config->psk_len != 0 || config->psk_identity != NULL ||
       config->psk_identity_len != 0) {
-    return GTLS_ERR_UNSUPPORTED;
-  }
-  if (config->role == GTLS_ROLE_SERVER && config->client_auth != GTLS_CLIENT_AUTH_NONE &&
-      (config->versions & GTLS_VERSION_TLS12) != 0) {
-    /* TLS 1.2 client authentication is not built, and a server that asks
-     * under 1.3 would complete 1.2 handshakes without it. */
     return GTLS_ERR_UNSUPPORTED;
   }
   if (config->role == GTLS_ROLE_CLIENT) {
@@ -934,6 +977,7 @@ void gtls_context_free(GTLS_Context * context) {
     }
     gcu_allocator_free(allocator, context->identities);
     gcu_allocator_free(allocator, context->cr_msg);
+    gcu_allocator_free(allocator, context->cr12_msg);
     (void)gsec_wipe(context, sizeof *context);
     gcu_allocator_free(allocator, context);
   }
