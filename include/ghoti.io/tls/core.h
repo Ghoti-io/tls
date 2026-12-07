@@ -321,6 +321,17 @@ typedef struct GTLS_Limits {
    * Default 32. There is no zero.
    */
   uint32_t max_oid_filters;
+  /**
+   * Most post-handshake CertificateRequests (RFC 8446 section 4.6.2) one TLS
+   * 1.3 connection takes part in: a server sends at most this many
+   * (::gtls_conn_request_client_auth is ::GTLS_ERR_LIMIT past it), and a
+   * client answers at most this many (one more is ::GTLS_ERR_LIMIT and
+   * `unexpected_message`). Each costs a client a signature, so a server
+   * cannot make it sign without end. Binds only a connection whose context
+   * sets ::GTLS_ContextConfig::post_handshake_auth. Default 16. There is no
+   * zero: a context that wants none leaves post_handshake_auth unset.
+   */
+  uint32_t max_post_handshake_auth;
 } GTLS_Limits;
 
 /**

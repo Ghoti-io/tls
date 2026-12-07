@@ -66,6 +66,7 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_ca_names, 1024u);
   EXPECT_EQ(limits.max_ca_name_bytes, 4096u);
   EXPECT_EQ(limits.max_oid_filters, 32u);
+  EXPECT_EQ(limits.max_post_handshake_auth, 16u);
 }
 
 TEST(Limits, NullDefaultIsIgnored) {
@@ -119,6 +120,7 @@ const LimitField kLimitFields[] = {
     {"max_ca_names", &GTLS_Limits::max_ca_names, false},
     {"max_ca_name_bytes", &GTLS_Limits::max_ca_name_bytes, false},
     {"max_oid_filters", &GTLS_Limits::max_oid_filters, false},
+    {"max_post_handshake_auth", &GTLS_Limits::max_post_handshake_auth, false},
 };
 
 }  // namespace

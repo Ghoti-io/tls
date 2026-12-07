@@ -383,6 +383,12 @@ GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
  * 1.2: the ServerKeyExchange's signature and the server's Finished). A
  * failed connection answers ::GTLS_ERR_FAILED.
  *
+ * On a server that asked for a certificate after the handshake
+ * (::gtls_conn_request_client_auth), the chain the client answers with is
+ * reported the same way: only once its CertificateVerify, Finished and the
+ * policy callback have passed; while the answer is half-read, this reports
+ * what it did before the request.
+ *
  * A resumed connection had no Certificate. On a client its length is 0. On a
  * server that resumed a session whose client was authenticated, it is the
  * client's certificate the ticket carried (context.h, client authentication):
@@ -408,7 +414,10 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * connection). The exception is a server that resumed a session whose client
  * was authenticated: @p out has the client's certificate the ticket carried
  * as its one entry, no path, the policy set sealed with it, and @p resumed
- * set, from when ::gtls_conn_peer_certificate reports it.
+ * set, from when ::gtls_conn_peer_certificate reports it. A chain a client
+ * sent in answer to a post-handshake request is reported, with
+ * @p post_handshake set and @p resumed clear, from when
+ * ::gtls_conn_peer_certificate reports it.
  *
  * Like ::gtls_conn_client_auth, this keeps working after a failure, so that
  * the chain a connection was refused over can be logged: @p out has the
@@ -430,7 +439,8 @@ typedef enum GTLS_ClientAuthStatus {
   GTLS_CLIENT_AUTH_DECLINED_NONE_FITTED = 3, ///< A client: none of its identities fitted the request, and it sent an empty Certificate.
   GTLS_CLIENT_AUTH_DECLINED_BY_CALLBACK = 4, ///< A client: its ::GTLS_ContextConfig::select_identity declined, and it sent an empty Certificate.
   GTLS_CLIENT_AUTH_AUTHENTICATED = 5,        ///< A server: the client's chain, CertificateVerify, Finished and the policy callback all passed; or, resumed (::gtls_conn_resumed), the ticket carried the client's identity, every check of the resumption passed and the policy callback accepted it again. A client: it sent the identity reported and signed for it, or it resumed a session in which it did; the server's verdict comes later (context.h).
-  GTLS_CLIENT_AUTH_REFUSED = 6               ///< A server: it refused the client's certificate, or its absence, and the connection failed for it.
+  GTLS_CLIENT_AUTH_REFUSED = 6,              ///< A server: it refused the client's certificate, or its absence, and the connection failed for it.
+  GTLS_CLIENT_AUTH_PENDING = 7               ///< A server: it sent a post-handshake CertificateRequest (::gtls_conn_request_client_auth) and the client's answer has not completed; also after a failure that came before it did.
 } GTLS_ClientAuthStatus;
 
 /**
@@ -443,7 +453,10 @@ typedef enum GTLS_ClientAuthStatus {
  * certificate (its chain, its CertificateVerify, the policy callback, or its
  * absence under ::GTLS_CLIENT_AUTH_REQUIRE). A client reports what it did,
  * once its flight has been queued: which identity it sent, or why it sent
- * none. A resumed connection reports the identity of the session: a server
+ * none. A server that asked for a certificate after the handshake
+ * (::gtls_conn_request_client_auth) reports ::GTLS_CLIENT_AUTH_PENDING until
+ * the answer completes, then its outcome as above; a client reports what it
+ * sent in its latest answer. A resumed connection reports the identity of the session: a server
  * ::GTLS_CLIENT_AUTH_AUTHENTICATED when the ticket carried one (under TLS 1.3
  * as soon as it accepted the ticket, before early data), a client
  * ::GTLS_CLIENT_AUTH_AUTHENTICATED with the index of the identity whose

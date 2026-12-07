@@ -64,6 +64,21 @@
  * verified, so it never sends data to a client whose certificate it has not
  * checked.
  *
+ * **Post-handshake client authentication** (TLS 1.3, RFC 8446 section
+ * 4.6.2), with ::GTLS_ContextConfig::post_handshake_auth set on both ends: a
+ * server may ask for a certificate on a connected connection
+ * (::gtls_conn_request_client_auth), for example once it knows which
+ * resource the client wants. The client answers on the same terms as in the
+ * handshake, and the server checks the answer as it checks a handshake's:
+ * the chain, the CertificateVerify over the handshake through the client's
+ * Finished and the request, the Finished under the client's current
+ * application traffic secret, then the policy callback. One connection has
+ * at most one client identity: a server whose client is authenticated asks
+ * for none, and a client that declined may be asked again. It is never used
+ * under TLS 1.2 (whose renegotiation stays refused), over the message
+ * interface (QUIC forbids it, RFC 9001 section 4.4), or once ALPN has
+ * selected `h2` (RFC 8740 section 3).
+ *
  * **Resumption with a client identity** (RFC 8446 sections 4.2.11 and
  * 4.6.1, RFC 5077 section 4). A ticket issued to a client this server
  * authenticated carries the client's certificate (the leaf alone), the
@@ -71,10 +86,13 @@
  * anchor), the policies the path was valid for, and a digest of what judged
  * the chain: the trust store's anchors, ::GTLS_ContextConfig::sig_algs,
  * ::GTLS_ContextConfig::sig_algs_cert and the required policies. Such a
- * ticket resumes only on a server with a ::client_auth mode whose digest is
- * the same, up to and including that notAfter (RFC 5280 section 4.1.2.5);
- * otherwise it is passed over quietly and the handshake is a full one. The
- * mode itself is not in the digest: request and require both resume it.
+ * ticket resumes only on a server with a ::client_auth mode (or
+ * ::GTLS_ContextConfig::post_handshake_auth, which asks for clients too)
+ * whose digest is the same, up to and including that notAfter (RFC 5280
+ * section 4.1.2.5); otherwise it is passed over quietly and the handshake is
+ * a full one. The mode itself is not in the digest: request, require and
+ * post-handshake authentication all resume it. A ticket issued after a
+ * post-handshake answer carries the identity the same way.
  * Under ::GTLS_CLIENT_AUTH_REQUIRE a ticket without an identity (from a
  * client that declined under request) is passed over the same way, so no
  * resumption admits a client the full handshake would have refused. A
@@ -270,7 +288,8 @@ typedef struct GTLS_PeerChain {
    * Otherwise all zero when @p path_count is 0.
    */
   GCERT_PolicySet policies;
-  int resumed;                                    ///< 1 on a resumed connection, which received no chain (a server's may report the leaf a ticket carried).
+  int resumed;                                    ///< 1 on a resumed connection, which received no chain (a server's may report the leaf a ticket carried). 0 for a chain the client sent after the handshake, on a resumed connection too.
+  int post_handshake;                             ///< 1 for a chain a client sent in answer to a post-handshake CertificateRequest (::gtls_conn_request_client_auth).
 } GTLS_PeerChain;
 
 struct GTLS_Conn;
@@ -284,7 +303,9 @@ struct GTLS_Conn;
  * server's Finished has verified; under TLS 1.2, whose client sends its
  * flight first, at the ServerHelloDone, once the ServerKeyExchange's
  * signature has verified); by a server for the client's, once the client's
- * Finished has verified. A server calls it again on a resumption whose
+ * Finished has verified; and by a server for the chain a client sends in
+ * answer to a post-handshake request, once that answer's Finished has
+ * verified, with @p peer's post_handshake flag set. A server calls it again on a resumption whose
  * ticket carries the client's identity, with @p peer's resumed flag set, the
  * leaf as the only certificate, no path, and the policy set sealed in the
  * ticket: under TLS 1.3 once the PSK binder has verified, before any early
@@ -496,8 +517,33 @@ typedef struct GTLS_ContextConfig {
   size_t required_policy_count;   ///< Length of @p required_policies.
   GTLS_ClientIdentityFn select_identity; ///< A client's choice of identity, in place of the library's (which it is shown). NULL: the library's. A server, or a client with no identity, refuses it (::GTLS_ERR_INVALID).
   void * select_identity_user;    ///< Passed to @p select_identity.
-  GTLS_PeerPolicyFn peer_policy;  ///< A refusal of the peer's chain after the library's checks, either role. NULL: none. A server without a ::client_auth mode refuses it (::GTLS_ERR_INVALID).
+  GTLS_PeerPolicyFn peer_policy;  ///< A refusal of the peer's chain after the library's checks, either role. NULL: none. A server without a ::client_auth mode or ::post_handshake_auth refuses it (::GTLS_ERR_INVALID).
   void * peer_policy_user;        ///< Passed to @p peer_policy.
+  /**
+   * Post-handshake client authentication (RFC 8446 section 4.6.2), TLS 1.3
+   * over the record stream only. Default 0: off.
+   *
+   * On a client, non-zero offers `post_handshake_auth` in the ClientHello,
+   * and the client then answers each CertificateRequest the server sends
+   * after the handshake as it answers one in the handshake: with the first
+   * identity that fits (or ::select_identity's choice) and its
+   * CertificateVerify and Finished, or with an empty Certificate and
+   * Finished. Without it, such a request is `unexpected_message`, as the RFC
+   * requires.
+   *
+   * On a server, non-zero lets the caller ask for a certificate on a
+   * connected connection (::gtls_conn_request_client_auth), with or
+   * without a ::client_auth mode. It is a client-authentication setting like
+   * a mode: ::trust is required, and ::sig_algs_cert, ::ca_hints,
+   * ::required_policies and ::peer_policy are accepted with mode
+   * ::GTLS_CLIENT_AUTH_NONE. The request carries the same lists and hints as
+   * the handshake's.
+   *
+   * Either role: a context without TLS 1.3, or one that sets
+   * ::omit_end_of_early_data (QUIC, whose servers must not use it, RFC 9001
+   * section 4.4), refuses it (::GTLS_ERR_INVALID).
+   */
+  int post_handshake_auth;
   /** @} */
   /**
    * @name Session tickets (server)
@@ -594,20 +640,23 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   context in another, a client signature list with no scheme usable for a handshake
  *   signature under the versions enabled, or TLS 1.2 with
  *   ::GTLS_ContextConfig::omit_end_of_early_data; for client authentication,
- *   a server with a ::GTLS_ContextConfig::client_auth mode and no trust
- *   store, a server without one that sets the trust store, signature list
+ *   a server with a ::GTLS_ContextConfig::client_auth mode (or
+ *   ::GTLS_ContextConfig::post_handshake_auth) and no trust store, a server
+ *   with neither that sets the trust store, signature list
  *   for certificates, hints, required policies or policy callback, a client
  *   with a mode, hints, more than ::GTLS_CLIENT_IDENTITIES_MAX identities, an
  *   identity with names or a default index, or a selection callback and no
  *   identity, a hint that is not a DER Name, or a required policy that is
  *   not a well-formed OID or is one too many;
+ *   ::GTLS_ContextConfig::post_handshake_auth without TLS 1.3 or with
+ *   ::GTLS_ContextConfig::omit_end_of_early_data;
  *   ::GTLS_ERR_UNSUPPORTED for a reserved field; ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the
  *   extension, a chain too large to send within ::GTLS_Limits::max_output_bytes,
  *   or a ticket key list with ::GTLS_Limits::max_ticket_bytes too small for
  *   the largest ticket this library seals, a ticket count above
- *   ::GTLS_TICKET_COUNT_MAX (the ticket nonce is one byte), a server with
+ *   ::GTLS_TICKET_COUNT_MAX, a server with
  *   ::GTLS_ContextConfig::max_early_data and no replay callback or the
  *   callback without it, or a ::GTLS_ContextConfig::max_early_data above
  *   ::GTLS_Limits::max_early_data_bytes;

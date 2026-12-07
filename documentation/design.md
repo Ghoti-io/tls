@@ -39,10 +39,11 @@ accepts.
 
 | Document | What | Deviation |
 | --- | --- | --- |
-| RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); no post-handshake authentication, no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
+| RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); post-handshake client authentication (4.6.2) over the record stream, off unless both ends set it ([Post-handshake authentication](#post-handshake-authentication)); no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
 | RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it | no other extension of that RFC |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
+| RFC 8740 | no post-handshake authentication once ALPN has selected `h2` (section 3): a server does not ask, a client refuses a request with `unexpected_message` | the server's call refuses with `GTLS_ERR_UNSUPPORTED` rather than sending a request the client must refuse; `HTTP_1_1_REQUIRED` is the HTTP/2 layer's to send |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
 | RFC 5246 | TLS 1.2, both roles: the PRF (section 5), connection states and the sequence number (6.1), the AEAD record (6.2.3.3), the key block and its split (6.3), ChangeCipherSpec (7.1), alert levels and the error alerts (7.2, 7.2.2), the full and abbreviated handshakes (7.3), HelloRequest (7.4.1.1), ClientHello and ServerHello (7.4.1.2, 7.4.1.3), Certificate (7.4.2), ServerKeyExchange (7.4.3), CertificateRequest (7.4.4), ServerHelloDone (7.4.5), the client's Certificate (7.4.6) and CertificateVerify (7.4.8), `Finished` (7.4.9), the master secret's form (8.1), version negotiation (appendix E.1) | the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); resumption by ticket in both roles and, for a client, by a server's session id (RFC 5077, below; a server keeps no session-id cache and sends an empty one), client authentication in the full handshake only (see [TLS 1.2 client authentication](#tls-12-client-authentication)), none by renegotiation, no renegotiation (a HelloRequest, or a ClientHello after the handshake, is answered with `no_renegotiation`), no compression; the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
 | RFC 5077 | TLS 1.2 session tickets in both roles: `session_ticket` (section 3.2), NewSessionTicket (3.3), the abbreviated handshake and the client's fresh random session id with its ticket (3.4), and the ticket's protection (4: the recommended form is not followed; the state is sealed under the TLS 1.3 keyring and bound to its version) | one ticket per full handshake, none on a resumption (no renewal); a ticket that cannot be sealed at the client's Finished, or that is over the connection's ticket limit (which only a client's certificate in it makes), is sent empty |
@@ -459,6 +460,105 @@ that certificate, so a client never resumes as an identity it no longer has,
 and a resumed client reports `GTLS_CLIENT_AUTH_AUTHENTICATED` with the index
 of that identity.
 
+## Post-handshake authentication
+
+A TLS 1.3 server may ask for a client certificate after the handshake (RFC
+8446 section 4.6.2), for example once it knows which resource the client
+wants. It is off unless both contexts set `post_handshake_auth`; `context.h`
+and `record.h` (`gtls_conn_request_client_auth`) have the caller's view.
+
+**The offer.** A client with the flag sends the empty `post_handshake_auth`
+extension (section 4.2.6) in every ClientHello; a server reads it, and one
+with a body is `decode_error`. A context that sets the flag without TLS 1.3,
+or with `omit_end_of_early_data` (QUIC, RFC 9001 section 4.4), is refused.
+On a server the flag is a client-authentication setting like a mode: the
+trust store is required, the lists, hints, required policies and policy
+callback are accepted with mode none, the CertificateRequest is built when
+the context is (the handshake's, with its context left out) and so is the
+fingerprint of [A client's identity](#a-clients-identity), so an identity
+ticket resumes on it.
+
+**The request.** `gtls_conn_request_client_auth(conn, mode)` on a connected
+TLS 1.3 server over the record stream queues a CertificateRequest at the
+application epoch: a context of 32 bytes from the random source (section
+4.3.2: unique within the connection, and unpredictable, so that no answer
+can be signed in advance), then the extensions of the handshake's request.
+It is refused, with nothing sent and nothing changed, for a client, before
+the handshake has completed, under TLS 1.2, over the message interface, on a
+context without the flag, for mode none, while a request is outstanding and
+once the client is authenticated (`GTLS_ERR_INVALID`); when the client did
+not offer, or ALPN selected `h2` (RFC 8740 section 3; `GTLS_ERR_UNSUPPORTED`);
+past `GTLS_Limits::max_post_handshake_auth` requests or when the queue has no
+room (`GTLS_ERR_LIMIT`); once either end has closed (`GTLS_ERR_CLOSED`); and
+when the random source fails (`GTLS_ERR_IO`).
+
+**Bounds.** One request is outstanding at a time, and a connection has one
+client identity: a server whose client is authenticated (by the handshake, a
+resumed ticket or an earlier answer) asks for none, so no chain ever replaces
+another. A client that declined may be asked again. Both ends count against
+`GTLS_Limits::max_post_handshake_auth` (default 16, no zero): the server the
+requests it makes, the client the requests it answers. A client must answer
+every request (section 4.6.2), so a server could otherwise make it sign
+without end; past its limit a client fails with `GTLS_ERR_LIMIT` and
+`unexpected_message`.
+
+**Keys and transcript.** Both ends keep the running transcript hash of the
+handshake through the client's Finished as it was (the hash state, not the
+messages), and every request starts from a copy: the request, the client's
+Certificate and CertificateVerify join the copy, and the client's
+CertificateVerify signs it under the client's context string. The Finished
+is HMAC over it under the finished key of the client's application traffic
+secret of the generation that protects the Finished (section 4.4): a client
+takes its current write secret (`c_ap` while it has written nothing) and
+advances it once per KeyUpdate queued ahead of the answer, since the queue
+is sealed in order and each KeyUpdate moves the key as it goes; a server
+takes its current read secret, which by the Finished has followed every
+KeyUpdate before it. The copy is wiped when the answer completes, fails, or
+has been sent.
+
+**Interleaving.** Between the request and the client's Certificate a server
+reads what may come anyway: application data is delivered and KeyUpdates are
+taken. The answer's messages come together (section 4.6.2), so from the
+client's Certificate to its Finished anything else, application data and
+KeyUpdates included, is `unexpected_message`, and so is an answer's message
+with no request outstanding or out of its order. A Certificate whose context
+is not the outstanding request's is `illegal_parameter`. An empty Certificate
+is followed by the Finished alone.
+
+**Outcome.** From the request until the answer completes the server reports
+`GTLS_CLIENT_AUTH_PENDING`, and its accessors report what they did before the
+request. A chain, its CertificateVerify, its Finished and then the policy
+callback (called with `GTLS_PeerChain::post_handshake` set) passing make it
+`GTLS_CLIENT_AUTH_AUTHENTICATED`, and the peer accessors report the chain
+from then on, with `post_handshake` set and `resumed` clear even on a
+resumed connection: this chain was sent on this one. An empty Certificate
+and Finished make it `GTLS_CLIENT_AUTH_DECLINED` under request; under require
+it is `GTLS_ERR_CERT_REQUIRED` with `certificate_required`. A refused chain,
+CertificateVerify, context or policy fails the connection with the
+handshake's results and alerts and `GTLS_CLIENT_AUTH_REFUSED`; a Finished
+that does not verify fails it with `GTLS_ERR_FINISHED` and `decrypt_error`
+and leaves `GTLS_CLIENT_AUTH_PENDING`, since, as in the handshake, a broken
+answer is no verdict on a certificate.
+
+**Tickets.** After an authenticated answer the server issues
+`ticket_count` more tickets on the conditions of the handshake's, each
+carrying the identity, so a resumption is the authenticated client. A
+declined or refused answer issues none. Ticket nonces are unique within the
+connection (section 4.6.1): a counter over every ticket the connection
+issues, one byte below 256 and two (big-endian) from there, so the
+handshake's tickets keep the nonces 0, 1, ... they always had.
+
+**The client.** A client with the flag answers a request as it answers one
+in the handshake, with the first identity that fits (or `select_identity`'s
+choice), its CertificateVerify and Finished, or an empty Certificate and
+Finished, all at the application epoch, after anything already queued; it
+echoes the context whatever it is (keeping contexts unique is the server's
+duty). `gtls_conn_client_auth` reports what it sent in its latest answer,
+and sessions from tickets received after an authenticated answer record the
+identity. A request without having offered, under `h2`, or over the message
+interface is `unexpected_message`; one that crosses the client's own
+close_notify is left unanswered, since nothing follows a close_notify.
+
 ## Early data
 
 RFC 8446 sections 2.3, 4.2.10 and 8; `record.h` and `context.h` are the
@@ -729,7 +829,13 @@ header as additional data, and the outer type says application data
 | (server, TLS 1.3, asking) a Certificate entry with an extension (the request carried none to answer) | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a CertificateVerify that does not verify over the transcript through the client's Certificate under the client's context string | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
-| (client, TLS 1.3) a CertificateRequest whose context is not empty, or a second one | `GTLS_ERR_PROTOCOL` | `illegal_parameter`; `unexpected_message` |
+| (client, TLS 1.3) in the handshake, a CertificateRequest whose context is not empty, or a second one | `GTLS_ERR_PROTOCOL` | `illegal_parameter`; `unexpected_message` |
+| (client, TLS 1.3) after the handshake, a CertificateRequest without having offered `post_handshake_auth`, under ALPN `h2`, or over the message interface | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (client, TLS 1.3) after the handshake, a CertificateRequest past `max_post_handshake_auth` | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| (server, TLS 1.3, asked after the handshake) a Certificate, CertificateVerify or Finished with no request outstanding or out of its order; anything else (application data, a KeyUpdate, another message) between the client's Certificate and its Finished | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (server, TLS 1.3, asked after the handshake) a Certificate whose context is not the request's | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (server, TLS 1.3, asked after the handshake) the chain, its CertificateVerify, an empty Certificate under `GTLS_CLIENT_AUTH_REQUIRE`, the policy callback | as in the handshake (rows above) | as in the handshake |
+| (server, TLS 1.3, asked after the handshake) a Finished that does not verify under the client's application traffic secret of its generation | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, TLS 1.2, asking) anything but a Certificate after its flight; a CertificateVerify after an empty Certificate; anything but a CertificateVerify after a chain's ClientKeyExchange (its ChangeCipherSpec included) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server, TLS 1.2, asking) a CertificateVerify under MD5 or SHA-1, under a scheme its `sig_algs` does not list, or under one the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.2, asking) a CertificateVerify that does not verify over the handshake messages from the ClientHello to the ClientKeyExchange | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
@@ -834,6 +940,13 @@ asks whether that object is zero after the call.
   be seen. Every test that drives a connection (the loopback, the simulated server,
   the stream and message pairs) asks after each call, and so does each fuzzer after
   each input.
+- **The post-handshake transcript** (`pha_transcript`, in the connection's
+  secrets): the copy of the handshake's hash state a post-handshake answer is
+  checked over. It is a hash over handshake messages, not key material, but it
+  is wiped when the answer completes and once a client has sent its answer, and
+  a failure's wipe of the secrets covers it otherwise
+  (`Pha.AClientAnswersWithItsIdentity`, `Pha.ADeclineThenAnIdentity`; plants
+  `mtls-pha-server-transcript-kept`, `mtls-pha-client-transcript-kept`).
 - **Work areas of the pure functions**, owned by their callers: `GTLS_MacScratch`
   (finished key, binder key, expected MAC, a binder's early stage), `GTLS_Prf12Scratch`
   (the TLS 1.2 PRF's keyed HMAC state, A(i) and output block, the key block before its
@@ -2321,9 +2434,10 @@ What TLS 1.2 leaves out, each by decision, with the reason:
   either.
 - **Renegotiation**, in both roles (RFC 9325 section 3.5). It is where the
   renegotiation injection and the triple handshake attacks live. What it was
-  used for is either not built (a client certificate asked for mid-connection)
-  or done another way: at the key-usage limit the connection closes and the
-  caller reconnects. `renegotiation_info` is still sent and required, empty,
+  used for is done another way: a client certificate asked for
+  mid-connection is TLS 1.3's post-handshake authentication
+  ([Post-handshake authentication](#post-handshake-authentication)), and at
+  the key-usage limit the connection closes and the caller reconnects. `renegotiation_info` is still sent and required, empty,
   so a peer knows this end is not vulnerable (RFC 5746).
 - **The RFC 5246 master secret.** Only the extended master secret of RFC 7627
   is derived, and a handshake without it is refused, because the plain master
@@ -2352,8 +2466,9 @@ What TLS 1.2 leaves out, each by decision, with the reason:
 - **TLS 1.2 on the message interface.** It exists for QUIC, which requires
   TLS 1.3 (RFC 9001 section 4.2).
 
-And beyond TLS 1.2: client authentication after the handshake (TLS 1.3's
-post-handshake authentication, and TLS 1.2's by renegotiation); `psk_ke` without
+And beyond TLS 1.2: client authentication by renegotiation (TLS 1.3's
+post-handshake authentication is built, over the record stream; QUIC forbids
+it, RFC 9001 section 4.4); `psk_ke` without
 ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 (the way to refuse one is to retire its key); a replay store for early data
 (the callback is the seam; the store is the caller's, and a ticket not used

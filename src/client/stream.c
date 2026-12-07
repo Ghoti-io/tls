@@ -140,6 +140,24 @@ static GTLS_Result rotate(GTLS_Conn * c, int write) {
   return GTLS_OK;
 }
 
+GTLS_Result gtls_stream_client_next_write_secret(GTLS_Conn * c, unsigned char * out) {
+  const unsigned char * now = c->wr_epoch == GTLS_EPOCH_APPLICATION ? c->sec.wr_secret
+                                                                    : c->sec.schedule.c_ap;
+  unsigned i;
+  GTLS_Result result = GTLS_OK;
+
+  if (c->sec.schedule.stage < 3 || c->sec.schedule.hlen == 0) {
+    return GTLS_ERR_INTERNAL;
+  }
+  memcpy(out, now, c->sec.schedule.hlen);
+  /* Each KeyUpdate queued is sealed ahead of what is queued after it, and
+   * moves the key on as it goes (gtls_stream_flush). */
+  for (i = 0; i < c->ku_queued && result == GTLS_OK; i++) {
+    result = gtls_record_next_secret((uint32_t)c->suite, out, out, c->scratch.next);
+  }
+  return result;
+}
+
 /* ------------------------------------------------------------------ output */
 
 static GTLS_Result record_failed(GTLS_Conn * c, GTLS_Result result) {
@@ -619,6 +637,12 @@ static GTLS_Result on_app_data(GTLS_Conn * c, const unsigned char * pt, size_t p
    * (RFC 5246 section 6.2.1). */
   if (c->state != GTLS_STATE_CONNECTED ||
       (c->in.len != 0 && c->version != 0x0303u)) {
+    return gtls_conn_unexpected(c);
+  }
+  /* A client's answer to a post-handshake request comes whole, with nothing
+   * between its messages (RFC 8446 section 4.6.2); before it begins, data is
+   * what a server must be ready for. */
+  if (gtls_conn_pha_answer_open(c)) {
     return gtls_conn_unexpected(c);
   }
   if (pt_len == 0) {

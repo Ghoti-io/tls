@@ -293,6 +293,66 @@ GTLS_API GTLS_Result gtls_conn_close(GTLS_Conn * conn);
  */
 GTLS_API GTLS_Result gtls_conn_key_update(GTLS_Conn * conn, int request_peer);
 
+/**
+ * @brief Ask the client for its certificate after the handshake (RFC 8446
+ * section 4.6.2): post-handshake authentication, TLS 1.3, server role.
+ *
+ * Queues a CertificateRequest with a fresh random 32-byte context and the
+ * lists and hints of the handshake's request (context.h, client
+ * authentication). The connection carries on: application data and
+ * KeyUpdates may come before the client's answer, and the answer may take
+ * any time (a client may prompt its user). ::gtls_conn_client_auth reports
+ * ::GTLS_CLIENT_AUTH_PENDING until it is in, then:
+ *
+ * - a chain, its CertificateVerify, Finished and ::GTLS_ContextConfig::peer_policy
+ *   all passing: ::GTLS_CLIENT_AUTH_AUTHENTICATED, the chain reported by
+ *   ::gtls_conn_peer_certificate and ::gtls_conn_peer_chain (with
+ *   ::GTLS_PeerChain::post_handshake set) from then on, and tickets issued
+ *   after it carry the identity (::GTLS_ContextConfig::ticket_count more
+ *   are sent, on the conditions of the handshake's);
+ * - an empty Certificate and Finished: under ::GTLS_CLIENT_AUTH_REQUEST,
+ *   ::GTLS_CLIENT_AUTH_DECLINED and the connection goes on; under
+ *   ::GTLS_CLIENT_AUTH_REQUIRE the connection fails with
+ *   ::GTLS_ERR_CERT_REQUIRED and `certificate_required`;
+ * - a refused chain, CertificateVerify, policy or context: the connection
+ *   fails with the handshake's results and alerts, and
+ *   ::GTLS_CLIENT_AUTH_REFUSED;
+ * - a Finished that does not verify: the connection fails with
+ *   ::GTLS_ERR_FINISHED and `decrypt_error`, and the status stays
+ *   ::GTLS_CLIENT_AUTH_PENDING (as in the handshake, a broken answer is no
+ *   verdict on a certificate).
+ *
+ * The answer's messages come together: anything else between the client's
+ * Certificate and its Finished (application data, a KeyUpdate) is
+ * `unexpected_message`, and a Certificate that does not echo the context is
+ * `illegal_parameter`. The client's Finished is keyed from its application
+ * traffic secret as it stands when the Finished arrives, after any
+ * KeyUpdates.
+ *
+ * One request is outstanding at a time, and a connection has one identity:
+ * once the client is ::GTLS_CLIENT_AUTH_AUTHENTICATED (by the handshake, a
+ * resumed ticket or an earlier request) no request is made. After a
+ * decline, another may be.
+ *
+ * @param mode ::GTLS_CLIENT_AUTH_REQUEST or ::GTLS_CLIENT_AUTH_REQUIRE:
+ *   what an empty Certificate means.
+ * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a client, before the handshake
+ *   has completed, on a TLS 1.2 connection, on one driven through the
+ *   message interface (QUIC forbids it, RFC 9001 section 4.4), on a context
+ *   without ::GTLS_ContextConfig::post_handshake_auth, for another @p mode,
+ *   while a request is outstanding, and once the client is authenticated;
+ *   ::GTLS_ERR_UNSUPPORTED when the client did not offer
+ *   `post_handshake_auth`, or ALPN selected `h2` (RFC 8740 section 3); a
+ *   connection whose client may never be asked answers this at once and is
+ *   unchanged; ::GTLS_ERR_LIMIT past ::GTLS_Limits::max_post_handshake_auth
+ *   requests, or when the output has no room for the request (send what is
+ *   waiting and call again); ::GTLS_ERR_CLOSED once either end has closed;
+ *   ::GTLS_ERR_IO when the random source failed (nothing was sent);
+ *   ::GTLS_ERR_FAILED.
+ */
+GTLS_API GTLS_Result gtls_conn_request_client_auth(GTLS_Conn * conn,
+    GTLS_ClientAuthMode mode);
+
 /** @brief 1 once the peer's close_notify has been received. */
 GTLS_API int gtls_conn_peer_closed(const GTLS_Conn * conn);
 

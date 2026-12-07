@@ -13,7 +13,9 @@ speak TLS 1.2** (ECDHE with an AEAD, extended master secret required, under RFC
 **Client authentication is built for both versions, in both roles**: a
 server asks for a client certificate, optionally or as a requirement, and
 checks it against its own trust store; a client answers with the first of its
-identities that fits the request, or with none. **Session
+identities that fits the request, or with none. Under TLS 1.3 a server may
+also ask after the handshake, once it knows what the client wants (RFC 8446
+post-handshake authentication, off unless both ends turn it on). **Session
 tickets and resumption are built, in both roles and both versions, and
 stateless**: a server seals
 the state of a session into the ticket under a key the caller supplies and
@@ -286,6 +288,18 @@ configuration, so it resumes as that client, early data included, until the
 path expires or the configuration changes; the policy callback sees the
 resumed identity again, and a ticket too long for the connection's limit is
 withheld rather than issued without the identity.
+
+**Built (2026-12-07):** post-handshake client authentication under TLS 1.3,
+both roles, off unless both contexts turn it on: a server asks on a
+connected connection, with a fresh random context and the handshake's lists,
+and checks the answer as it checks a handshake's, its Finished keyed from the
+client's application traffic secret of the generation that protects it (any
+number of KeyUpdates before the answer); application data and KeyUpdates may
+come before the answer, and nothing may come between its messages. A
+connection has one client identity, tickets issued after the answer carry
+it, and each ticket's nonce is unique to its connection. Never under TLS 1.2,
+over the message interface (QUIC), or under HTTP/2. Checked by both ends
+against a Finished and transcript the tests compute on their own.
 
 **Not built, in the order they are planned:** the `http`
 adapter; revocation in the handshake; QUIC

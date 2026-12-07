@@ -126,6 +126,7 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_ca_names = 1024u;
   limits->max_ca_name_bytes = 4096u;
   limits->max_oid_filters = 32u;
+  limits->max_post_handshake_auth = 16u;
 }
 
 void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
@@ -171,6 +172,7 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_RESOLVE(max_ca_names)
   GTLS_RESOLVE(max_ca_name_bytes)
   GTLS_RESOLVE(max_oid_filters)
+  GTLS_RESOLVE(max_post_handshake_auth)
 #undef GTLS_RESOLVE
 #undef GTLS_RESOLVE_ZERO
 }

@@ -810,6 +810,9 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.sig_alg_cert_count = c->context->sig_alg_cert_count;
   p.tls12_suites = c->context->tls12_suites;
   p.tls12_suite_count = c->context->tls12_suite_count;
+  /* The context needs TLS 1.3 for it, which every hello it builds offers. */
+  p.post_handshake_auth = c->context->post_handshake_auth;
+  c->pha_offered = c->context->post_handshake_auth;
   memcpy(c->session_id, p.session_id, 32);
   c->session_id_len = p.session_id_len;
   if (o13 != NULL) {
@@ -2224,6 +2227,17 @@ static GTLS_Result on_post_handshake(GTLS_Conn * c, unsigned type,
   GTLS_NewSessionTicket t;
   GTLS_Result result;
 
+  /* A server waiting on the answer to its post-handshake request: once the
+   * client's Certificate is in, the rest of the answer and nothing else
+   * (section 4.6.2); before it, the Certificate or what may come anyway. */
+  if (c->role == GTLS_ROLE_SERVER &&
+      (gtls_conn_pha_answer_open(c) ||
+          (c->pha_state == GTLS_PHA_WAIT_CERT && type == GTLS_HS_CERTIFICATE))) {
+    return gtls_server_on_pha_message(c, msg, msg_len, now);
+  }
+  if (type == GTLS_HS_CERTIFICATE_REQUEST && c->role == GTLS_ROLE_CLIENT) {
+    return gtls_client_on_pha_request(c, msg, msg_len);
+  }
   if (type == GTLS_HS_KEY_UPDATE) {
     if (c->mode == GTLS_MODE_STREAM) {
       return gtls_conn_on_key_update(c, msg, msg_len);
@@ -2644,7 +2658,10 @@ GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,
   /* The certificate is trusted only once CertificateVerify and Finished have
    * both passed, or, for a client's identity a TLS 1.3 server resumed, once
    * the binder and the policy callback have (so early data has an owner). */
-  if (c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) {
+  if ((c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) ||
+      gtls_conn_pha_answer_open(c)) {
+    /* ... and a chain answering a post-handshake request once its
+     * CertificateVerify, Finished and the policy have passed. */
     *der = NULL;
     *len = 0;
     return GTLS_OK;

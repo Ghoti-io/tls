@@ -27,7 +27,10 @@
  * is built, signed and queued. RFC 8446 sections 4 and 7 and appendix A.2.
  *
  * Every failure goes through gtls_conn_fail(), as the client's do, so none
- * leaves a secret behind. The server sends no CertificateRequest, and refuses
+ * leaves a secret behind. A server whose context asks for client
+ * certificates adds the context's CertificateRequest to its flight (the
+ * checks of the answer are in clientauth.c, as is the request a TLS 1.3
+ * server may make after the handshake). A server without TLS 1.2 refuses
  * anything that does not offer TLS 1.3 with the alert that says so.
  *
  * Tickets (RFC 8446 sections 4.2.9 to 4.2.11 and 4.6.1). After the client's
@@ -156,6 +159,7 @@ typedef struct Offer {
   int has_alpn;
   GTLS_Name host;
   int early_data;   /* early_data was offered */
+  int pha;          /* post_handshake_auth was offered (section 4.2.6) */
   int psk;          /* pre_shared_key was offered */
   int psk_dhe;      /* ... with psk_dhe_ke among the modes */
   GTLS_PskOffer psk_offer;
@@ -396,6 +400,16 @@ static GTLS_Result read_offer(GTLS_Conn * c, const unsigned char * msg,
       return gtls_conn_fail_parse(c, result);
     }
     o->early_data = 1;
+  }
+  /* Whether this server may ask for a certificate after the handshake
+   * (sections 4.2.6 and 4.6.2). An extension with a body is malformed. */
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_POST_HANDSHAKE_AUTH);
+  if (e != NULL) {
+    result = gtls_msg_parse_ch_post_handshake_auth(e);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    o->pha = 1;
   }
   /* The only cookie this server could be sent is one it issued, and it
    * issues none. */
@@ -836,6 +850,7 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
    * server resumes with psk_dhe_ke alone (section 4.2.9). The hello that
    * decides is the last one. */
   c->tickets_wanted = o->psk_dhe;
+  c->pha_offered = o->pha;
   if (second) {
     /* c->suite is the retry's */
   } else if (r->active) {
@@ -2183,7 +2198,12 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   for (i = 0; i < x->ticket_count; i++) {
     GTLS_TicketPlain * p = &c->scratch.issue;
     GTLS_NewSessionTicket t;
-    unsigned char nonce = (unsigned char)i;
+    /* Every ticket of a connection has a nonce of its own (section 4.6.1),
+     * those issued after a post-handshake authentication included: a count,
+     * one byte up to 255 and two bytes after, so no two are the same
+     * string. */
+    unsigned char nonce[2];
+    size_t nonce_len = c->tickets_issued < 256u ? 1u : 2u;
     unsigned char * wire = c->scratch.ticket_wire;
     size_t wire_len = sizeof c->scratch.ticket_wire;
     size_t ticket_len = 0;
@@ -2191,6 +2211,11 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
     GTLS_Buf m;
     GTLS_Result result;
 
+    if (c->tickets_issued > 0xffffu) {
+      /* At most the handshake's tickets and one more set, after the one
+       * post-handshake authentication a connection can make: 510. */
+      return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+    }
     memset(p, 0, sizeof *p);
     if (!ticket_identity(c, p)) {
       c->ticket_withheld = 1;
@@ -2200,7 +2225,13 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
     p->version = 0x0304u;
     p->suite = (uint32_t)c->suite;
     p->psk_len = hlen;
-    result = gtls_resumption_psk(hash, c->sec.schedule.res, &nonce, 1, p->psk);
+    if (nonce_len == 1u) {
+      nonce[0] = (unsigned char)c->tickets_issued;
+    } else {
+      nonce[0] = (unsigned char)(c->tickets_issued >> 8);
+      nonce[1] = (unsigned char)c->tickets_issued;
+    }
+    result = gtls_resumption_psk(hash, c->sec.schedule.res, nonce, nonce_len, p->psk);
     if (result == GTLS_OK) {
       result = gtls_conn_draw(c, c->scratch.age, sizeof c->scratch.age);
     }
@@ -2224,8 +2255,8 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
       t.age_add = p->age_add;
       t.early_data = p->max_early_data != 0;
       t.max_early_data = p->max_early_data;
-      t.nonce = &nonce;
-      t.nonce_len = 1;
+      t.nonce = nonce;
+      t.nonce_len = nonce_len;
       t.ticket = wire;
       t.ticket_len = ticket_len;
       gtls_buf_init(&m, c->allocator, 4096u + ticket_len);
@@ -2248,6 +2279,7 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
       return c->state == GTLS_STATE_FAILED ? result
           : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
     }
+    c->tickets_issued++;
   }
   return GTLS_OK;
 }

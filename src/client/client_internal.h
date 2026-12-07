@@ -125,6 +125,7 @@ struct GTLS_Context {
   int omit_end_of_early_data;       /* QUIC: no EndOfEarlyData is sent, hashed or waited for */
   /* Client authentication. A client's identities are in identities above. */
   GTLS_ClientAuthMode client_auth;  /* a server's mode */
+  int post_handshake_auth;          /* a client offers post_handshake_auth; a server may request after the handshake */
   /* A server's CertificateRequest, whole: it is the same for every full
    * handshake (an empty context, the lists and the hints), so it is built,
    * and its size checked, once when the context is made. */
@@ -211,6 +212,11 @@ typedef struct GTLS_Secrets {
   unsigned char pms12[GTLS_KX_MAX];
   size_t pms12_len;
   unsigned char master12[GTLS_TLS12_MASTER_LEN];
+  /* Post-handshake authentication: the transcript of one request and its
+   * answer, a copy of @p transcript (which stays as it was at the client's
+   * Finished) with the CertificateRequest and the answer added. A server
+   * holds it while its request is outstanding, a client while it answers. */
+  GTLS_Transcript pha_transcript;
 } GTLS_Secrets;
 
 /** The bytes CertificateVerify signs fit this: 64 spaces, a context string, a zero byte and a hash. */
@@ -291,6 +297,22 @@ typedef GTLS_Result (*GTLS_ChainFn)(void * user, const GTLS_Conn * conn,
 typedef GTLS_Result (*GTLS_SignFn)(void * user, const GTLS_Conn * conn,
     unsigned scheme, const unsigned char * content, size_t content_len,
     unsigned char * out, size_t cap, size_t * out_len);
+
+/** The bytes of the context a server's post-handshake CertificateRequest carries. */
+#define GTLS_PHA_CONTEXT_LEN 32u
+
+/**
+ * Where a server is in the client's answer to its post-handshake
+ * CertificateRequest (RFC 8446 section 4.6.2). The connection stays
+ * CONNECTED throughout: application data and KeyUpdates may come before the
+ * answer, nothing may come inside it.
+ */
+typedef enum GTLS_PhaState {
+  GTLS_PHA_NONE = 0,      /* no request outstanding */
+  GTLS_PHA_WAIT_CERT,     /* request sent; wants the client's Certificate */
+  GTLS_PHA_WAIT_CV,       /* a chain came; wants its CertificateVerify */
+  GTLS_PHA_WAIT_FIN       /* wants the client's Finished */
+} GTLS_PhaState;
 
 /** Which interface a connection is driven through; the first call decides. */
 typedef enum GTLS_Mode {
@@ -438,7 +460,24 @@ struct GTLS_Conn {
   size_t cauth_next_identity;
   unsigned cauth_scheme;            /* client: the CertificateVerify scheme chosen */
   int cert_requested;               /* the handshake carried a CertificateRequest: a client took one, a server sent one */
+
+  /* Post-handshake authentication (TLS 1.3, RFC 8446 section 4.6.2). */
+  int pha_offered;                  /* the ClientHello carried post_handshake_auth: a client sent it, a server read it */
+  GTLS_PhaState pha_state;          /* server: where the answer to its request is */
+  GTLS_ClientAuthMode pha_mode;     /* server: what an empty answer means (request or require) */
+  unsigned char pha_ctx[GTLS_PHA_CONTEXT_LEN]; /* server: the outstanding request's context */
+  unsigned pha_count;               /* requests sent (server) or answered (client), against max_post_handshake_auth */
+  int peer_post_handshake;          /* server: @p peer answered a post-handshake request */
+  unsigned tickets_issued;          /* server: TLS 1.3 tickets issued; the next one's nonce */
 };
+
+/**
+ * 1 for a server context that checks clients' certificates: it has a
+ * ::GTLS_ClientAuthMode, or it may ask after the handshake. Its trust store,
+ * certificate lists, hints, required policies and ticket fingerprint exist
+ * for that.
+ */
+int gtls_context_checks_clients(const GTLS_Context * x);
 
 /* ------------------------------------------------ shared by the two roles */
 
@@ -602,6 +641,33 @@ GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c);
 GTLS_Result gtls_conn_raw_start(GTLS_Conn * c, const unsigned char * hello, size_t len);
 GTLS_Result gtls_conn_absorb(GTLS_Conn * c, const unsigned char * msg, size_t len);
 void gtls_conn_raw_drop(GTLS_Conn * c);
+
+/**
+ * Post-handshake authentication (RFC 8446 section 4.6.2), clientauth.c.
+ *
+ * A server's handling of a message while its request is outstanding
+ * (::GTLS_Conn::pha_state is not GTLS_PHA_NONE): the client's Certificate,
+ * CertificateVerify and Finished, in turn, and nothing else once the
+ * Certificate is in. A client's handling of a CertificateRequest on a
+ * connected connection: refused unless it offered the extension, over the
+ * record stream and not under h2, else answered at once, at the application
+ * epoch.
+ */
+GTLS_Result gtls_server_on_pha_message(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now);
+GTLS_Result gtls_client_on_pha_request(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len);
+/** 1 for a server between the client's Certificate and its Finished, where nothing else may come. */
+int gtls_conn_pha_answer_open(const GTLS_Conn * c);
+/** 1 when ALPN selected HTTP/2, under which RFC 8740 section 3 forbids post-handshake authentication. */
+int gtls_conn_alpn_is_h2(const GTLS_Conn * c);
+/**
+ * The client's application traffic secret of the generation its next
+ * record at the application epoch will be sealed under: the installed one
+ * (or, before its Finished has gone, the first), moved on once for each
+ * KeyUpdate queued ahead of it. Into @p out, one digest; stream.c.
+ */
+GTLS_Result gtls_stream_client_next_write_secret(GTLS_Conn * c, unsigned char * out);
 
 /**
  * A server's handling of the client's TLS 1.2 Certificate (S_WAIT_CERT12)

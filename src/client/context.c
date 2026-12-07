@@ -68,6 +68,11 @@ static const GTLS_Tls12Suite default_tls12_suites[GTLS_TLS12_SUITES_MAX] = {
   GTLS_TLS12_ECDHE_RSA_WITH_AES_256_GCM_SHA384
 };
 
+int gtls_context_checks_clients(const GTLS_Context * x) {
+  return x->role == GTLS_ROLE_SERVER &&
+      (x->client_auth != GTLS_CLIENT_AUTH_NONE || x->post_handshake_auth);
+}
+
 void gtls_context_config_default(GTLS_ContextConfig * config) {
   if (config == NULL) {
     return;
@@ -618,7 +623,7 @@ static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig
   size_t i;
   GTLS_Result result = GTLS_OK;
 
-  if (c->client_auth == GTLS_CLIENT_AUTH_NONE) {
+  if (!gtls_context_checks_clients(c)) {
     return GTLS_OK;
   }
   if (config->ca_hints == GTLS_CA_HINTS_LIST) {
@@ -670,7 +675,10 @@ static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig
   if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0) {
     result = build_one_request(c, 0, names, lens, count, &c->cr_msg, &c->cr_len);
   }
-  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS12) != 0) {
+  /* TLS 1.2 asks only in the handshake: post-handshake authentication is
+   * TLS 1.3's. */
+  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS12) != 0 &&
+      c->client_auth != GTLS_CLIENT_AUTH_NONE) {
     result = build_one_request(c, 1, names, lens, count, &c->cr12_msg, &c->cr12_len);
   }
   if (result == GTLS_OK) {
@@ -707,8 +715,14 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       (config->ca_hints == GTLS_CA_HINTS_LIST) != (config->ca_hint_count != 0)) {
     return GTLS_ERR_INVALID;
   }
+  if (config->post_handshake_auth &&
+      ((config->versions & GTLS_VERSION_TLS13) == 0 || config->omit_end_of_early_data)) {
+    /* Post-handshake authentication is TLS 1.3's (RFC 8446 section 4.6.2),
+     * and QUIC forbids it (RFC 9001 section 4.4). */
+    return GTLS_ERR_INVALID;
+  }
   if (config->role == GTLS_ROLE_SERVER) {
-    if (config->client_auth == GTLS_CLIENT_AUTH_NONE) {
+    if (config->client_auth == GTLS_CLIENT_AUTH_NONE && !config->post_handshake_auth) {
       /* Nothing that only client authentication reads can be set and then
        * do nothing: a store a server never checks a chain against looks like
        * protection it is not giving. */
@@ -843,6 +857,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->anti_replay_user = config->anti_replay_user;
   c->omit_end_of_early_data = config->omit_end_of_early_data != 0;
   c->client_auth = config->client_auth;
+  c->post_handshake_auth = config->post_handshake_auth != 0;
   c->select_identity = config->select_identity;
   c->select_identity_user = config->select_identity_user;
   c->peer_policy = config->peer_policy;
@@ -919,7 +934,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
           &c->sig_alg_cert_count)) {
     goto invalid;
   }
-  if (c->role == GTLS_ROLE_SERVER && c->client_auth != GTLS_CLIENT_AUTH_NONE &&
+  if (c->role == GTLS_ROLE_SERVER && gtls_context_checks_clients(c) &&
       c->sig_alg_cert_count == 0) {
     /* A server holds a client's chain to its list for certificates, which
      * is its handshake list unless it gave another. */
@@ -1035,7 +1050,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   if (c->role == GTLS_ROLE_SERVER) {
     GTLS_Result result = build_cert_request(c, config);
 
-    if (result == GTLS_OK && c->client_auth != GTLS_CLIENT_AUTH_NONE) {
+    if (result == GTLS_OK && gtls_context_checks_clients(c)) {
       result = client_auth_fingerprint(c);
     }
 
