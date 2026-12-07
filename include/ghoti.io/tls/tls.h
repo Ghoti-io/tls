@@ -23,16 +23,18 @@
  *
  * Umbrella header for the Ghoti.io TLS library.
  *
- * TLS 1.3 as a state machine over buffers: the handshake in both roles (the
- * client authenticates the server; the server presents an identity chosen by
- * SNI, selects ALPN, and retries with a HelloRetryRequest), the key schedule,
- * the traffic secrets by epoch for a caller that carries messages itself
- * (QUIC), and the record layer over a byte stream with key update,
- * close_notify and a truncation check for a caller that carries a stream.
- * Session tickets and PSK resumption are built, in both roles (session.h);
- * early data (0-RTT, with the replay decision left to the caller) is built in
- * both roles (record.h); client authentication and TLS 1.2 are later pieces.
- * See documentation/design.md.
+ * TLS 1.3 and TLS 1.2 as a state machine over buffers: the handshake in both
+ * roles (the client authenticates the server; the server presents an
+ * identity chosen by SNI, selects ALPN, retries with a HelloRetryRequest,
+ * and may ask for the client's certificate, in the handshake or, under TLS
+ * 1.3, after it), the key schedule, the traffic secrets by epoch for a
+ * caller that carries messages itself (QUIC, TLS 1.3 only), and the record
+ * layer over a byte stream with key update, close_notify and a truncation
+ * check for a caller that carries a stream. Session tickets and resumption
+ * are built in both roles and both versions (session.h), carrying a client's
+ * identity when it was authenticated; early data (0-RTT, with the replay
+ * decision left to the caller) in both roles (record.h). See
+ * documentation/design.md.
  */
 
 #ifndef GHOTI_IO_GTLS_TLS_H

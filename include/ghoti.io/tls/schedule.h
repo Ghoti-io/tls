@@ -31,7 +31,7 @@
  * the caller supplied, and every function wipes its intermediate keys.
  *
  * The three TLS 1.3 suites differ here only in hash and key length; the AEAD
- * itself belongs to the record layer, which is a later piece.
+ * itself belongs to the record layer (record.h).
  *
  * The TLS 1.2 schedule is here too: the PRF (RFC 5246 section 5), the
  * extended master secret (RFC 7627), and the key block and its split into

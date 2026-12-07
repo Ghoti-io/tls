@@ -36,7 +36,13 @@ offer skips the early records.
 
 [`examples/echo.c`](examples/echo.c) is an echo server and its client over TCP
 on the loopback, the whole shape of a caller that owns a socket (it is also the
-peer the OpenSSL interop gate talks to). The core of the client:
+peer the interop gates talk to). Its options cover client authentication as
+well: `--chain`, `--key` and `--next-identity` give either end its
+identities, `--client-auth request|require` has the server ask in the
+handshake, `--post-handshake-auth` and `--pha request|require` (with
+`--pha-path` under `--http`) ask after it, `--refuse-peer` installs a policy
+callback that refuses, and `--feed-records` hands the library one record at a
+time; the file comment lists them all. The core of the client:
 
 ```c
 #include <ghoti.io/tls/tls.h>
@@ -121,10 +127,29 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   names, suites, groups, signature schemes and `GTLS_Limits`. Immutable once
   made, shared by any number of connections, and **it outlives them**, as do
   the trust store, the allocator and the private keys it was given. The chains
-  are copied. A context of either role may enable TLS 1.2 (`versions`,
-  `tls12_suites`; and a client's `sig_algs_cert`); `sig_algs_cert` on a server,
-  a pre-shared key and a client certificate are refused with
-  `GTLS_ERR_UNSUPPORTED` rather than ignored.
+  are copied. The library starts no thread and keeps no global state:
+  connections from one context may run on any number of threads at once, each
+  connection on one thread at a time, and a session may be offered by several
+  at once; a callback runs on the thread of the connection it is about
+  (`documentation/design.md`, "Threads"). A context of either role may enable TLS 1.2 (`versions`,
+  `tls12_suites`; and `sig_algs_cert`). An external pre-shared key is refused
+  with `GTLS_ERR_UNSUPPORTED` rather than ignored, and a setting that only
+  client authentication reads (a server's `trust`, `sig_algs_cert`, required
+  policies or peer policy without a `client_auth` mode) with
+  `GTLS_ERR_INVALID`, since it would look like protection it is not giving.
+- **Client authentication**, in both versions and both roles: a server's
+  `client_auth` (`GTLS_CLIENT_AUTH_REQUEST` or `_REQUIRE`) asks for a client
+  certificate and checks it against its `trust` for the purpose clientAuth,
+  with `required_policies` and a `peer_policy` callback after the library's
+  own checks; a client answers from its `identities`, choosing by the
+  request's schemes, hints and filters or through `select_identity`, and
+  sends an empty Certificate when nothing fits. `gtls_conn_client_auth` says
+  what happened (not requested, declined, authenticated, refused) and which
+  identity; `gtls_conn_peer_certificate` and `gtls_conn_peer_chain` give the
+  chain. TLS 1.3 post-handshake authentication (`post_handshake_auth`,
+  `gtls_conn_request_client_auth`) asks again after the handshake; a ticket
+  issued to an authenticated client carries its identity into the resumption,
+  checked again there.
 - **`GTLS_Conn`** (`gtls_conn_new`, `gtls_conn_new_server`, `_start`, `_free`):
   one connection, driven through one interface.
 - **The stream interface** (`record.h`): `gtls_conn_stream_feed`,
@@ -301,8 +326,23 @@ it, and each ticket's nonce is unique to its connection. Never under TLS 1.2,
 over the message interface (QUIC), or under HTTP/2. Checked by both ends
 against a Finished and transcript the tests compute on their own.
 
+**Built (2026-12-07, later):** client authentication under the heavy gates,
+once, over the final code: ASan and UBSan, ThreadSanitizer over connections
+from shared contexts on several threads (a new test, `testThreads`, and a
+`make test-tsan` that refuses dependencies not built for it), Valgrind, an
+allocation-failure sweep over TLS 1.3 client authentication and a
+post-handshake answer, a scan of freed blocks for what client authentication
+holds (the TLS 1.2 handshake bytes, the client's leaf, a post-handshake
+exchange, an identity ticket issued or withheld), the constant-time gate,
+every fuzzer (the TLS 1.2 server fuzzer now asks for a client certificate,
+seeded with a scripted client flight for each check it makes), the 32-bit and
+big-endian targets, and Windows under wine. A KeyUpdate request that arrives
+while this end's own request waits to go out is answered (it was taken for
+the answer). Every line of `src/` the tests never execute is classified in
+`documentation/design.md`, under Coverage.
+
 **Not built, in the order they are planned:** the `http`
-adapter; revocation in the handshake; QUIC
+adapter; revocation in the handshake (a server's or a client's certificate); QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

@@ -8,7 +8,11 @@ session id (see [The TLS 1.2 client](#the-tls-12-client),
 [The TLS 1.2 server](#the-tls-12-server) and
 [TLS 1.2 resumption](#tls-12-resumption)); and, on 2026-12-05, its fuzzing,
 the controls for each of its checks and the
-[known attacks](#known-tls-12-attacks) it refuses. What is not built is listed under [Not here](#not-here).
+[known attacks](#known-tls-12-attacks) it refuses; on 2026-12-07,
+[client authentication](#client-authentication) in both versions and both
+roles, with [post-handshake authentication](#post-handshake-authentication),
+resumption as [a client's identity](#a-clients-identity), and the
+[thread contract](#threads) under ThreadSanitizer. What is not built is listed under [Not here](#not-here).
 
 ## What it is
 
@@ -76,8 +80,11 @@ of TLS 1.2 is already fixed here: extended master secret and
 `supported_groups` and `ec_point_formats`, the null compression method only,
 no RSA key transport and no 3DES. Where it is looser (TLS 1.0 and 1.1 for
 some systems, CBC, CCM and DHE suites), this library follows RFC 8996 and
-RFC 9325 instead. One thing it requires is not built in either version: OCSP
-stapling (`status_request`, its sections 3.4.1.5 and 4.4.1.5).
+RFC 9325 instead. Two things it requires are not built in either version:
+OCSP stapling (`status_request`, its sections 3.4.1.5 and 4.4.1.5), and the
+revocation check of a client's certificate that a server authenticating
+clients makes (its sections 3.2.2 and 3.5.1); until it is, a server that
+needs it checks the chain its `peer_policy` is shown.
 
 ## Layout
 
@@ -271,6 +278,109 @@ The server writes application data only once the client's Finished has
 verified, and reads and writes under the application keys from the moment its
 flight has gone out, as OpenSSL does, so an alert after the flight is sealed
 under the key the client has switched to.
+
+## Client authentication
+
+A server asks for a client certificate when its context has a
+`client_auth` mode, and a client answers from its identities; the same
+configuration, checks, results and alerts serve both versions, and
+[TLS 1.2 client authentication](#tls-12-client-authentication) lists what
+1.2 changes. `context.h` has the caller's view, and the result and alert of
+each refusal are in [What is checked](#what-is-checked-and-the-result-for-each).
+
+**The modes.** `GTLS_CLIENT_AUTH_NONE` (the default) never asks.
+`GTLS_CLIENT_AUTH_REQUEST` asks, and an empty Certificate goes on
+unauthenticated (`GTLS_CLIENT_AUTH_DECLINED`). `GTLS_CLIENT_AUTH_REQUIRE`
+asks, and an empty Certificate is `GTLS_ERR_CERT_REQUIRED`. Either mode
+requires a trust store, the anchors a client's chain must end at. A setting
+that only client authentication reads (a server's `trust`, `sig_algs_cert`,
+`ca_hints`, required policies or `peer_policy`) on a server without a mode
+or `post_handshake_auth` is `GTLS_ERR_INVALID`, since it would look like
+protection it is not giving; so are a mode or `ca_hints` on a client, and
+`select_identity` on a server.
+
+**The request.** A server builds its TLS 1.3 CertificateRequest once, when
+the context is made, and checks it fits the output queue beside the largest
+Certificate: an empty context, `signature_algorithms` (its `sig_algs`),
+`signature_algorithms_cert` when it set one, and `certificate_authorities`
+by `ca_hints`: the subject names of the trust store's anchors (the
+default), a list the caller gives (a PKI cross-certified with others, NIST
+SP 800-52r2 section 3.5.4), or none. A list past what the message can carry
+is `GTLS_ERR_LIMIT` when the context is made, never cut short. It sends no
+`oid_filters`. The request goes after EncryptedExtensions in a full
+handshake; a resumed handshake sends none (RFC 8446 section 4.3.2).
+
+**The server's checks.** The client's Certificate is checked as a client
+checks a server's, less the name: the path to an anchor (`certificate`'s
+validation, RFC 5280 section 6), the dates against the second the caller
+passes, every signature on it against `sig_algs_cert` (else `sig_algs`),
+the leaf's extendedKeyUsage for clientAuth and its keyUsage for
+digitalSignature, its key able to make a scheme of `sig_algs`, and the
+required policies (RFC 5280 section 6.1.1's user-initial-policy-set with
+initial-explicit-policy). There is no host-name check: the library reports
+the client's identity and the caller decides what it may do. Then the
+CertificateVerify (the scheme listed, fit for the leaf's key, the signature
+over the transcript under the client's context string), then the client's
+Finished, then the policy callback. Each failure is the connection's, with
+its check's result and alert, and `GTLS_CLIENT_AUTH_REFUSED`; a Finished
+that does not verify is `GTLS_ERR_FINISHED` and leaves the status where it
+was (`GTLS_CLIENT_AUTH_NOT_REQUESTED` in a handshake, since the status is set
+at the verdict), because a broken Finished is no verdict on a certificate.
+
+**The policy callback.** `peer_policy`, in either role, sees the peer's
+chain, the path that validated it and the policies the path is valid for,
+after every check of the library's has passed, and refuses with
+`GTLS_ERR_POLICY` and `access_denied`. A TLS 1.3 server calls it once the
+client's Finished has verified; a TLS 1.3 client once the server's Finished
+has, before anything of its own (its certificate included) goes out; under
+TLS 1.2 as that section says. It runs again on
+a resumed identity and on a post-handshake answer (`GTLS_PeerChain`'s
+`resumed` and `post_handshake` say which). It may not feed, write or free
+the connection.
+
+**The client.** A client with identities answers every CertificateRequest,
+and never fails a handshake for want of a certificate. An identity fits
+when its key can sign a scheme the request lists and its own `sig_algs`
+allow (`GTLS_FIT_KEY`), every signature on its chain is in the request's
+`signature_algorithms_cert` (else `signature_algorithms`;
+`GTLS_FIT_CHAIN`), and its leaf matches the request's `oid_filters` for
+keyUsage and extendedKeyUsage (RFC 8446 section 4.2.5; `GTLS_FIT_FILTERS`).
+The library's choice is the first identity that fits, preferring the first
+whose chain a CA named in `certificate_authorities` issued
+(`GTLS_FIT_HINTED`). `select_identity` sees the request, every identity's
+fit and the library's choice, and may choose another (one without
+`GTLS_FIT_KEY` is `GTLS_ERR_INVALID`, since nothing could sign for it) or
+decline. With nothing chosen the client sends an empty Certificate and
+reports why (`GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED`, `_NONE_FITTED`,
+`_BY_CALLBACK`); with an identity, its chain, a CertificateVerify and its
+Finished, and `GTLS_CLIENT_AUTH_AUTHENTICATED` with the identity's index.
+
+**The verdict comes late under TLS 1.3.** A TLS 1.3 client is connected
+once it has sent its Finished, and the server judges its certificate after
+that, so a refusal reaches the client as an alert on its next read
+(`gtls_conn_peer_alert`), not as a result of the handshake. A client's
+`GTLS_CLIENT_AUTH_AUTHENTICATED` says what it sent, not what the server
+decided. A server writes nothing before the client's Finished has verified,
+so it never sends data to a client it has not checked. TLS 1.2 has no such
+gap: the server's Finished comes after its verdict.
+
+**What a connection holds, and the limits.** The client's chain, once
+accepted, is the connection's until it is freed, and readable after a
+failure, to log why (`gtls_conn_peer_chain`, `gtls_conn_peer_certificate`).
+What a peer controls is capped as everywhere: the request's lists by
+`max_ca_names`, `max_ca_name_bytes` and `max_oid_filters`, the client's chain
+by `max_certificates` and `max_certificate_bytes`. Three caps are client
+authentication's own. `max_ticket_bytes` bounds a ticket, which an
+identity makes long (it carries the client's leaf); a ticket past it is
+withheld, never issued without the identity
+([A client's identity](#a-clients-identity)). `max_post_handshake_auth`
+bounds the post-handshake requests a server makes and a client answers
+([Post-handshake authentication](#post-handshake-authentication)). Under TLS
+1.2 both ends keep the handshake bytes the CertificateVerify signs, capped at
+`max_handshake_total` plus twice `max_output_bytes`, and only while they can
+be needed ([TLS 1.2 client authentication](#tls-12-client-authentication),
+"The bytes signed"). Each is wiped where it goes out of use
+([What is wiped](#what-is-wiped-and-what-can-be-seen)).
 
 ## Tickets and resumption
 
@@ -1002,6 +1112,50 @@ the tests see that through the internal function. The PRF's HMAC state is wiped 
 it is for an update that fails, which no argument it passes can cause, so that wipe has
 no plant (planted, it survived). The cost of this arrangement is a few kilobytes per connection and one 16 KB
 buffer per stream connection that has read a protected record.
+
+## Threads
+
+The library starts no thread, takes no lock and keeps no global or static
+state that changes. What it promises:
+
+- **A context is read-only once `gtls_context_new` returns.** Every
+  connection holds it as `const`, and nothing in the library writes through
+  it (the CertificateRequest, the client-authentication fingerprint and the
+  lists are built when it is made). Connections from one context may run on
+  any number of threads at once. Its trust store, keys and allocator are the
+  caller's and are shared the same way: `certificate` documents a trust
+  store as safe for any number of readers once nothing adds to it, and a key
+  as safe to sign with from several threads; the allocator has to be safe to
+  call from them.
+- **A connection is used by one thread at a time.** It holds the handshake,
+  the keys and the queues, and takes no lock; a caller that moves a
+  connection between threads orders the moves itself.
+- **A session is read-only once made.** `gtls_conn_set_session` copies what
+  it offers, so one session may be offered by connections on several threads
+  at once; `gtls_session_free` must not race with them.
+- **A callback runs on the thread of the connection it is about**, inside
+  the call that fed that connection. Callbacks of different connections from
+  one context run at once, so `peer_policy`, `select_identity`, `anti_replay`
+  and a random source shared through `gtls_conn_set_hooks` must be safe to
+  call from several threads, and the `user` pointer they share is the
+  caller's to guard.
+
+`testThreads` holds that up: four threads each run full and resumed
+handshakes, both versions, between connections from one client context and
+one server context, the server requiring a client certificate, tickets from
+one keyring, every thread offering the same session, and a peer policy and
+identity selection shared by all; each handshake must end as one thread
+alone would see it, and every callback must have been called once per
+handshake. `make test-tsan` builds the library and the tests with
+ThreadSanitizer and runs every test binary under it (the single-threaded
+ones too: the test that matters is the one that grows a thread later), and
+refuses to run unless every Ghoti.io library the tests load is built with
+ThreadSanitizer as well (`tools/tsan/require-tsan-deps.sh`), because a race
+in the part of each call that runs inside an uninstrumented dependency is
+invisible to it. `make check-tsan-plants` (`tools/tsan/check-tsan-plants.sh`)
+shows the gate can fail: a same-value write to a shared context's field at
+each server start, and to a shared session's at each offer, must each end the
+run with a ThreadSanitizer report, and the unplanted tree must run clean.
 
 ## The TLS 1.2 key schedule
 
@@ -2481,6 +2635,10 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 (the callback is the seam; the store is the caller's, and a ticket not used
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
-secret; DTLS; revocation in the handshake; the `http` adapter.
+secret; DTLS; revocation in the handshake, of a server's certificate or a
+client's (no OCSP stapling, no `status_request` in a CertificateRequest, no
+CRL or OCSP check of the client's chain: a server that must refuse a revoked
+client certificate does it in its `peer_policy`, which sees the chain and
+the path); the `http` adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client
 certificate (a client context's `chain` and `key`, refused today).

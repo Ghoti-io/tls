@@ -4,3 +4,6 @@
 # A case declares one in tools/oracle/interop_gnutls.py with `declared=`. A
 # difference that is not here fails `make check-interop-gnutls`; one that is
 # here and that no case shows any more fails it too.
+#
+# None today, client authentication in both roles and both versions
+# included.
