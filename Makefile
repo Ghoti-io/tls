@@ -268,7 +268,7 @@ TESTFLAGS := `PKG_CONFIG_PATH=$(PKG_CONFIG_LOOKUP_PATH) pkg-config --libs --cfla
 # check-symbols is right to reject in a shipping library.
 TEST_GATES ?= check-symbols check-aliasing check-stamps check-secret check-harden \
 	check-depfiles check-analyzer check-foundation check-ct check-fuzz-ub check-controls-anchors \
-	check-interop-anchors check-echo
+	check-interop-anchors check-echo check-sanitizer-build
 
 VALGRIND_FLAGS := --leak-check=full --show-leak-kinds=definite,indirect,possible --track-origins=yes --error-exitcode=1 --suppressions=tests/valgrind.supp
 
@@ -386,7 +386,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 	$(CC) $(CFLAGS) $(INCLUDE) -o $@ $< $(LDFLAGS) $(TLSLIBRARY) $(DEP_LIBS)
 
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing
-.PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles
+.PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles check-sanitizer-build
 .PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
 .PHONY: check-bogo bogo-plants ct-plants
@@ -1006,6 +1006,22 @@ TSAN_TEST_EXECUTABLES := $(addprefix $(TSAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSIO
 # halt_on_error: the first report ends the program with exitcode, so a race
 # is a failed test binary rather than a warning in a passing log.
 TSAN_RUN_OPTIONS := halt_on_error=1 exitcode=66 second_deadlock_stack=1
+
+# The sanitizer trees are built with their own flags (-O1 and the
+# instrumentation), and with -Werror a warning that only those flags raise
+# fails test-asan or test-tsan while `make test` passes; that went unseen until
+# a TSan run, because nothing else built those trees. So `make test` builds
+# every sanitizer test program, library objects and test objects and the link,
+# without running them: running is test-asan's and test-tsan's job (test-tsan
+# also needs dependencies built with ThreadSanitizer, which the link does not).
+# Linux only, where both sanitizers are part of the toolchain.
+check-sanitizer-build: ## Fail if the ASan+UBSan or ThreadSanitizer test programs stop building
+ifeq ($(OS_NAME), Linux)
+check-sanitizer-build: $(ASAN_TEST_EXECUTABLES) $(TSAN_TEST_EXECUTABLES)
+	@printf 'The ASan+UBSan and ThreadSanitizer test programs build.\n'
+else
+	@printf 'check-sanitizer-build: skipped (Linux only)\n'
+endif
 
 test-tsan: $(TSAN_TEST_EXECUTABLES) ## Build with ThreadSanitizer and run the tests (every Ghoti.io dependency in PREFIX built with it too)
 	@sh tools/tsan/require-tsan-deps.sh $(TSAN_APP_DIR)/testThreads$(EXE_EXTENSION) "$(LIB_INSTALL_PATH)/$(SUITE)"
