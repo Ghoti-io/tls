@@ -2441,49 +2441,66 @@ be reached and guarded nothing was removed (the signer's out-of-memory arm in
 `sign_cv`: certificate's signer never returns that result), so neither kind
 appears below.
 
-At 6a4db22, 97.7% of the 6,498 lines of `src/` executed. The 148 lines that
-did not are 127 defensive and unreachable, and 21 reachable and tested
-elsewhere (`gtls_from_gsec`, an inline mapping that `testCore` checks
-case by case); none is reachable without a test. Each reason names the lines
-it classifies, and the script that builds this table refuses a never-executed
+At 4172e92, 97.7% of the 8,157 lines of `src/` executed. The 184 lines
+that did not are 163 defensive and unreachable, and 21 reachable and tested
+elsewhere (`gtls_from_gsec`, an inline mapping that `testCore` checks case by
+case); none is reachable without a test. Each reason names the lines it
+classifies, and the script that builds this table refuses a never-executed
 line no reason names and a named line that executed, so a reason cannot come
 to cover a line it was not written for. The first run of this pass, at
-18e35b3 (before the tests below and the removed arm), measured 96.9% of
-6,497 lines.
+26aab6a (the same `src/`, before the tests below), measured 97.2%: 243 lines,
+92 of them not yet classified, most in code added since the earlier pass
+(client authentication under both versions, post-handshake authentication,
+tickets that carry the client's identity).
 
-What brought the reachable lines in:
+The earlier pass, at 6a4db22 (97.7% of 6,498 lines), added tests for each
+growth of the output, each random draw and each allocation of a TLS 1.2
+handshake, and for the parsers' refusals, and removed the signer's
+out-of-memory arm in `sign_cv`, which certificate's signer never returns.
 
-- the failure of the allocation that grows a connection's output, at each
-  record that can be the one to grow it (`testWire`, and two cases in
-  `testEarly`): the test brings the output to exactly its capacity ahead of
-  the record, by the data it writes, by how much of the output it consumes,
-  or by the length of an ALPN name that sizes the ClientHello, and fails the
-  one allocation of twice the capacity. It then checks the consequences: the
-  end failed for want of memory, and the output holds what it held plus at
-  most the alert the failure sent. That the refused allocation was the growth
-  is shown by this coverage run, in which each growth's failure arm is
-  executed only by these tests;
-- the failure of each random draw, in turn, in both roles, full and resumed,
-  under both versions and after a HelloRetryRequest (`Random12Sweep`,
-  `Random13Sweep`), and of each allocation of a client that keeps a session
-  id (`Alloc12SessionId`). The draws `certificate` makes inside an RSA
-  signature (the PSS salt and the blinding) come from the kernel, not from
-  the connection's random hook, so they are not failed: that failure is
-  `sign_cv`'s `GCERT_ERR_IO`, in the table below;
-- the certificate-signature scheme table read directly, a leaf too large to
-  parse, and a pool of certificates that exhausts the path search
-  (`ChainPath`);
-- a chain whose top names another issuer of the same length, and a chain
-  with a certificate that does not parse, which no `signature_algorithms_cert`
-  list admits;
-- a ClientHello brought through the raw-start seam whose `supported_groups`,
-  `signature_algorithms` or ALPN list does not parse, or that leaves
-  `supported_groups` out: the server's choice from that list is refused as
-  not offered (`Failures12.ARawHelloWhoseListsDoNotParseOffersNothingFromThem`);
-- malformed `signature_algorithms` and `signature_algorithms_cert` under 1.2,
-  a HelloRequest with a body during a 1.2 handshake, the test seam's chain
-  and scheme under 1.2, a certificate entry longer than its list, and the
-  raw-start seam's refusals.
+What this pass added, each a test of a line that was reachable and had none:
+
+- the failure of the growth of the bytes a TLS 1.2 end holds for the
+  CertificateVerify, at each message that can be the one to grow them: the
+  client's at the ServerHello, ServerKeyExchange, CertificateRequest and
+  ServerHelloDone, and the server's at its CertificateRequest and at the
+  client's Certificate (empty) and ClientKeyExchange
+  (`ClientAuth12Buffer.AGrowthOfTheHeldBytesThatFailsAtEachMessageFailsThatEnd`).
+  ALPN names the server does not take place the crossing, and a 255-byte name
+  it does take moves the ServerHello along so that every crossing is in
+  reach; each case fails the one allocation of the next capacity and checks
+  that the end failed for want of memory, with `internal_error`, the held
+  bytes let go of and the secrets wiped;
+- the failure of the growth of the server's handshake queue for its
+  CertificateRequest, and of the client's for its CertificateVerify
+  (`AllocAuthGrowth`), of the application queue for a post-handshake request
+  (`Pha.TheQueueCannotGrowForTheRequest`), of the block a ticket carrying a
+  long leaf is sealed into (`ResumeAuthIssue`), and of opening a ticket that
+  carries an identity after a HelloRetryRequest
+  (`PskRetry.OpeningALeftOutTicketThatCarriesAnIdentityCanRunOutOfMemory`);
+- a client's Certificate and CertificateVerify that do not parse, and a
+  message out of its place (a CertificateVerify with no Certificate before
+  it; a second ClientKeyExchange where the CertificateVerify is due), under
+  both versions (`ClientAuthFlight`, `ClientAuth12Flight`), each with its
+  result and alert;
+  and a leaf that does not parse under the test seam's chain verdict, which
+  is still refused;
+- malformed keyUsage and extendedKeyUsage values in a CertificateRequest's
+  `oid_filters` (short, overlong, a bad unused-bit count, an unused bit set,
+  each long-form length, and non-minimal and three-byte lengths), and a
+  certificate of the chain that does not parse, passed over when matching
+  `certificate_authorities` (`ClientAnswer`);
+- a post-handshake Finished of the wrong length, a request whose extensions
+  do not parse, and a selection callback that names an identity that is not
+  there (`Pha`);
+- a certificate-authorities hint list with a null name or an empty one;
+- a serialized session's client-identity flag, digest and name length,
+  checked under a valid integrity digest (`SessionBlob`).
+
+No defect was found. One check that no state reaches was kept rather than
+removed: the `S_WAIT_CV` disjunct of the flush that installs a server's
+application key, so that the list names every state after the server's
+flight.
 
 The known-answer self-test fails only if `security` computes a wrong answer,
 so its failure arms are defensive here; four plants
@@ -2493,58 +2510,77 @@ self-test to fail. Line numbers are those of the commit measured.
 
 | File | Function | Lines | Kind | Why not executed |
 | --- | --- | --- | --- | --- |
-| `src/client/client.c` | `hello_view` | 285 | defensive, unreachable | the stored ClientHello is at least a header long: gtls_conn_start and gtls_conn_start_raw both refuse a shorter one |
-| `src/client/client.c` | `offered_suite` | 296 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_u16` | 314 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_ext` | 339 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_alpn` | 397 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_alpn` | 401 | defensive, unreachable | both callers check offered_ext for ALPN first (the 1.2 ServerHello's and the EncryptedExtensions' extension checks) and refuse an answer to an extension not offered before asking which protocol |
-| `src/client/client.c` | `gtls_conn_gen_share` | 501 | defensive, unreachable | a scalar the generator drew always gives a public key on P-256 and P-384 (security rejects only zero and the order, which it never returns from its own scalar reduction) |
-| `src/client/client.c` | `patch_binder` | 600 | defensive, unreachable | the hello was built with room for the binders it patches; the length check guards the arithmetic |
-| `src/client/client.c` | `begin_early` | 635 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_hrr` | 862 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `accept_resumption12` | 980 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/client/client.c` | `on_server_hello12` | 1117 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_server_hello_inner` | 1256 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); the shared secret was checked before |
-| `src/client/client.c` | `on_encrypted_extensions` | 1348 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_certificate` | 1437 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_certificate_verify` | 1471, 1481 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_finished_inner` | 1536 | defensive, unreachable | gtls_stream_pin_early installs keys the client derived when it offered early data; it fails only as install_keys does |
-| `src/client/client.c` | `on_certificate12` | 1636 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_server_key_exchange` | 1684 | defensive, unreachable | the ServerKeyExchange parser bounds the parameters to an uncompressed point of at most 97 bytes |
-| `src/client/client.c` | `on_server_key_exchange` | 1711 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_server_hello_done_inner` | 1738 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_server_hello_done_inner` | 1748, 1749 | defensive, unreachable | the initial queue holds max_output_bytes, which the context requires to be at least a message plus 1024 bytes, and the ClientKeyExchange is under 110 bytes |
-| `src/client/client.c` | `on_new_session_ticket12` | 1891 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `queue_finished12` | 1927 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_finished12_inner` | 1955 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `keep_ticket` | 2103, 2104 | defensive, unreachable | the resumption PSK is HKDF-Expand-Label over the schedule's resumption secret: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_message` | 2200, 2212, 2214 | defensive, unreachable | the 1.2 states are dispatched by version before this switch, NEW and FAILED connections are refused by every caller, and COUNT is not a state |
-| `src/client/context.c` | `rsa_em_len` | 196, 197, 200 | defensive, unreachable | certificate stores an RSA modulus as its minimal magnitude and refuses a zero one, so there is no leading zero byte and no empty modulus |
+| `src/client/client.c` | `hello_view` | 334 | defensive, unreachable | the stored ClientHello is at least a header long: gtls_conn_start and gtls_conn_start_raw both refuse a shorter one |
+| `src/client/client.c` | `offered_suite` | 345 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_u16` | 363 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_ext` | 388 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_alpn` | 446 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_alpn` | 450 | defensive, unreachable | both callers check offered_ext for ALPN first (the 1.2 ServerHello's and the EncryptedExtensions' extension checks) and refuse an answer to an extension not offered before asking which protocol |
+| `src/client/client.c` | `gtls_conn_gen_share` | 550 | defensive, unreachable | a scalar the generator drew always gives a public key on P-256 and P-384 (security rejects only zero and the order, which it never returns from its own scalar reduction) |
+| `src/client/client.c` | `patch_binder` | 649 | defensive, unreachable | the hello was built with room for the binders it patches; the length check guards the arithmetic |
+| `src/client/client.c` | `begin_early` | 684 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_hrr` | 924 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `accept_resumption12` | 1056 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/client/client.c` | `on_server_hello12` | 1191 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_server_hello_inner` | 1341 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); the shared secret was checked before |
+| `src/client/client.c` | `on_encrypted_extensions` | 1433 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_certificate` | 1468 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_certificate_verify` | 1502, 1512 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_finished_inner` | 1573 | defensive, unreachable | gtls_stream_pin_early installs keys the client derived when it offered early data; it fails only as install_keys does |
+| `src/client/client.c` | `on_server_key_exchange` | 1732 | defensive, unreachable | the ServerKeyExchange parser bounds the parameters to an uncompressed point of at most 97 bytes |
+| `src/client/client.c` | `on_server_hello_done_inner` | 1812, 1813 | defensive, unreachable | the initial queue holds max_output_bytes, which the context requires to be at least a message plus 1024 bytes, and the ClientKeyExchange is under 110 bytes |
+| `src/client/client.c` | `session_identity` | 1928 | defensive, unreachable | SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `session12` | 1963, 1964 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `on_new_session_ticket12` | 1989 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `queue_finished12` | 2025 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_finished12_inner` | 2055 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `keep_ticket` | 2205, 2206 | defensive, unreachable | the resumption PSK is HKDF-Expand-Label over the schedule's resumption secret: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `keep_ticket` | 2219, 2220 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `on_message` | 2317, 2331, 2333 | defensive, unreachable | the 1.2 states are dispatched by version before this switch, NEW and FAILED connections are refused by every caller, and COUNT is not a state |
+| `src/client/clientauth.c` | `path_not_after` | 108, 115, 123 | defensive, unreachable | the path was validated a moment before from the same kept chain, pool and trust store, so every certificate on it parses and its anchor is in the store |
+| `src/client/clientauth.c` | `gtls_conn_check_peer_chain` | 142 | defensive, unreachable | callers handle an empty Certificate before asking, the parser caps the count at GTLS_CERT_MAX, and an end checks one peer chain: a handshake's, or a post-handshake one, which is refused once the client is authenticated |
+| `src/client/clientauth.c` | `gtls_conn_check_peer_chain` | 196 | defensive, unreachable | path_not_after fails only as above |
+| `src/client/clientauth.c` | `gtls_server_resume_identity` | 318 | defensive, unreachable | ticket decoding sets the identity flag together with the identity block and the leaf in it, and nothing is held from a peer at the ClientHello that resumes |
+| `src/client/clientauth.c` | `on_client_certificate` | 405, 416 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/clientauth.c` | `on_client_cv_inner` | 471, 480 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/clientauth.c` | `send_answer_inner` | 957 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/clientauth.c` | `send_answer_inner` | 964, 965, 966, 967 | defensive, unreachable | certificate's signer fails with GCERT_ERR_IO only when the kernel generator fails (RSA's salt and blinding), which no test can cause, and otherwise only on a scheme that does not fit the key or too little room, which the choice of scheme and GCERT_SIG_MAX rule out |
+| `src/client/clientauth.c` | `gtls_client_send_answer` | 995 | defensive, unreachable | the only caller sends the answer when the server asked for it; the check keeps the function a documented no-op otherwise |
+| `src/client/clientauth.c` | `gtls_server_on_client_certificate_verify12` | 1073 | defensive, unreachable | a 1.2 end that signs or checks a CertificateVerify has held the raw transcript since the ClientHello, and gtls_conn_absorb fails the connection on any error, so the held bytes are present and clean |
+| `src/client/clientauth.c` | `gtls_server_on_client_certificate_verify12` | 1086 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/clientauth.c` | `send_certificate_verify12_inner` | 1149 | defensive, unreachable | a 1.2 end that signs or checks a CertificateVerify has held the raw transcript since the ClientHello, and gtls_conn_absorb fails the connection on any error, so the held bytes are present and clean |
+| `src/client/clientauth.c` | `send_certificate_verify12_inner` | 1160, 1161, 1162, 1163 | defensive, unreachable | certificate's signer fails with GCERT_ERR_IO only when the kernel generator fails (RSA's salt and blinding), which no test can cause, and otherwise only on a scheme that does not fit the key or too little room, which the choice of scheme and GCERT_SIG_MAX rule out |
+| `src/client/clientauth.c` | `gtls_conn_request_client_auth` | 1253 | defensive, unreachable | the context builds the request whenever a TLS 1.3 context checks clients (which needs post_handshake_auth), with an empty context byte and the signature_algorithms extension, so it is present and at least 7 bytes |
+| `src/client/clientauth.c` | `on_pha_finished_inner` | 1319 | defensive, unreachable | a post-handshake answer is read only once the connection is connected, under the application read epoch |
+| `src/client/clientauth.c` | `gtls_server_on_pha_message` | 1360, 1386, 1387 | defensive, unreachable | the caller enters only with an answer open, and in WAIT_CERT only with a Certificate |
+| `src/client/context.c` | `rsa_em_len` | 201, 202, 205 | defensive, unreachable | certificate stores an RSA modulus as its minimal magnitude and refuses a zero one, so there is no leading zero byte and no empty modulus |
+| `src/client/context.c` | `build_one_request` | 507 | defensive, unreachable | the request builders return finish_message's b->err themselves, so the buffer cannot hold an error the result does not |
 | `src/client/stream.c` | `traffic_secret` | 93 | defensive, unreachable | every epoch a connection installs keys for has its secret derived first; the stream layer installs only those |
 | `src/client/stream.c` | `install_keys` | 106, 121 | defensive, unreachable | the secret exists (traffic_secret) and key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
 | `src/client/stream.c` | `rotate` | 138 | defensive, unreachable | the next secret is HKDF-Expand-Label over the current one: key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/client/stream.c` | `gtls_stream_flush` | 278 | defensive, unreachable | a server's first record (at most a 210-byte ServerHello, or a HelloRetryRequest) and its dummy record fit in the output's first growth, which is to 256 bytes, so the dummy record never grows it |
-| `src/client/stream.c` | `gtls_stream_flush` | 330, 353, 362, 384 | defensive, unreachable | install_keys and rotate fail only as above |
-| `src/client/stream.c` | `gtls_stream_flush` | 361, 363 | defensive, unreachable | every path that queues at the application epoch (KeyUpdate, NewSessionTicket) has installed the application write key in the same or an earlier flush; the branch keeps a later change from sealing one under the handshake key |
-| `src/client/stream.c` | `gtls_stream_flush` | 371 | defensive, unreachable | the application queue holds only whole messages that gtls_conn_queue put there, each under one record's size |
-| `src/client/stream.c` | `open_failed` | 526, 527 | defensive, unreachable | gtls_record_open and gtls_record12_open return only MISMATCH, LIMIT, PROTOCOL or OK to this caller (the arguments are the connection's own) |
-| `src/client/stream.c` | `opens_under_handshake` | 574 | defensive, unreachable | called only by a server that holds early data it cannot open, which needs a ClientHello processed and so a handshake secret |
-| `src/client/stream.c` | `on_early_data` | 606 | defensive, unreachable | the early-data buffer is reserved to the allowance when early data is accepted, and the line before checks the allowance |
-| `src/client/stream.c` | `process_record12` | 696, 697 | defensive, unreachable | check_header refuses every record type other than the four this switch names before a record is processed |
-| `src/client/stream.c` | `process_record_inner` | 745 | defensive, unreachable | install_keys fails only as above |
-| `src/client/stream.c` | `gtls_conn_on_key_update` | 1007 | defensive, unreachable | rotate fails only as above |
-| `src/client/stream.c` | `gtls_conn_write` | 1099, 1100, 1101 | defensive, unreachable | a connected end's flush has installed its application write key; install_keys fails only as above |
-| `src/client/stream.c` | `gtls_conn_write` | 1136 | defensive, unreachable | the loop stops at max_output_bytes and the output holds twice that and more, and a key at its limit is replaced (1.3) or closed (1.2) before this seal, so the seal never runs out of room or record numbers |
-| `src/client/stream.c` | `gtls_conn_write_early` | 1206 | defensive, unreachable | the early write key is derived when early data is offered; install_keys fails only as above |
-| `src/client/stream.c` | `gtls_conn_write_early` | 1214 | defensive, unreachable | as gtls_conn_write: the loop stops at max_output_bytes, under the output's size |
-| `src/client/stream.c` | `gtls_conn_write_early` | 1222 | defensive, unreachable | the copy kept for a resend is reserved to the allowance when early data is offered, and the allowance was checked |
-| `src/client/verify.c` | `build_path` | 109, 111, 112, 113 | defensive, unreachable | the leaf was parsed before the path is built and pool entries that do not parse are skipped, so certificate's chain builder answers only OK, MISMATCH, LIMIT or OOM here |
-| `src/client/verify.c` | `gtls_verify_chain_schemes` | 220, 239 | defensive, unreachable | called only after gtls_verify_chain_path accepted the same message and built the path from it, so it has a leaf and every certificate on the path parses |
+| `src/client/stream.c` | `gtls_stream_client_next_write_secret` | 150 | defensive, unreachable | called only by a connected client answering a post-handshake request, whose schedule is at stage 3 |
+| `src/client/stream.c` | `gtls_stream_flush` | 296 | defensive, unreachable | a server's first record (at most a 210-byte ServerHello, or a HelloRetryRequest) and its dummy record fit in the output's first growth, which is to 256 bytes, so the dummy record never grows it |
+| `src/client/stream.c` | `gtls_stream_flush` | 348, 372, 408 | defensive, unreachable | install_keys and rotate fail only on a secret not derived or a bad suite or key length, which the schedule and the negotiated suite never give |
+| `src/client/stream.c` | `gtls_stream_flush` | 369 | defensive, unreachable | the flush that sends a server's flight installs its application key while the server waits for the client's Certificate, Finished or EndOfEarlyData; the server is in WAIT_CV only later, so the disjunct names a state no flush reaches with the handshake key, and is kept so the list names every state after the flight |
+| `src/client/stream.c` | `gtls_stream_flush` | 380, 381, 382 | defensive, unreachable | every path that queues at the application epoch (KeyUpdate, NewSessionTicket, a post-handshake request or answer) has installed the application write key in the same or an earlier flush; the branch keeps a later change from sealing one under the handshake key |
+| `src/client/stream.c` | `gtls_stream_flush` | 390 | defensive, unreachable | the application queue holds only whole messages that gtls_conn_queue put there, each under one record's size |
+| `src/client/stream.c` | `open_failed` | 551, 552 | defensive, unreachable | gtls_record_open and gtls_record12_open return only MISMATCH, LIMIT, PROTOCOL or OK to this caller (the arguments are the connection's own) |
+| `src/client/stream.c` | `opens_under_handshake` | 599 | defensive, unreachable | called only by a server that holds early data it cannot open, which needs a ClientHello processed and so a handshake secret |
+| `src/client/stream.c` | `on_early_data` | 631 | defensive, unreachable | the early-data buffer is reserved to the allowance when early data is accepted, and the line before checks the allowance |
+| `src/client/stream.c` | `process_record12` | 727, 728 | defensive, unreachable | check_header refuses every record type other than the four this switch names before a record is processed |
+| `src/client/stream.c` | `process_record_inner` | 776 | defensive, unreachable | install_keys fails only as above |
+| `src/client/stream.c` | `gtls_conn_on_key_update` | 1041 | defensive, unreachable | rotate fails only as above |
+| `src/client/stream.c` | `gtls_conn_write` | 1134, 1135, 1136 | defensive, unreachable | a connected end's flush has installed its application write key; install_keys fails only as above |
+| `src/client/stream.c` | `gtls_conn_write` | 1171 | defensive, unreachable | the loop stops at max_output_bytes and the output holds twice that and more, and a key at its limit is replaced (1.3) or closed (1.2) before this seal, so the seal never runs out of room or record numbers |
+| `src/client/stream.c` | `gtls_conn_write_early` | 1241 | defensive, unreachable | the early write key is derived when early data is offered; install_keys fails only as above |
+| `src/client/stream.c` | `gtls_conn_write_early` | 1249 | defensive, unreachable | as gtls_conn_write: the loop stops at max_output_bytes, under the output's size |
+| `src/client/stream.c` | `gtls_conn_write_early` | 1257 | defensive, unreachable | the copy kept for a resend is reserved to the allowance when early data is offered, and the allowance was checked |
+| `src/client/verify.c` | `build_path` | 131, 133, 134, 135 | defensive, unreachable | the leaf was parsed before the path is built and pool entries that do not parse are skipped, so certificate's chain builder answers only OK, MISMATCH, LIMIT or OOM here |
+| `src/client/verify.c` | `gtls_verify_chain_schemes` | 250, 269 | defensive, unreachable | called only after gtls_verify_chain_path accepted the same message and built the path from it, so it has a leaf and every certificate on the path parses |
 | `src/core/core_internal.h` | `gtls_from_gsec` | 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 74 | reachable, tested elsewhere | testCore checks every mapping; the test's own object files are not instrumented, so this inline function is not measured there |
 | `src/core/selftest.c` | `selftest_tls12` | 53, 63 | defensive, unreachable | a known-answer self-test fails only if security computes a wrong answer; the self-test's failure arm is exercised by the controls that plant a wrong answer |
 | `src/core/selftest.c` | `gtls_selftest` | 81, 85, 86, 97 | defensive, unreachable | a known-answer self-test fails only if security computes a wrong answer; the self-test's failure arm is exercised by the controls that plant a wrong answer |
-| `src/msg/msg.c` | `finish_message` | 1684 | defensive, unreachable | no message this library builds has a body of 2^24 bytes: every buffer they are built in is capped far below it |
+| `src/msg/msg.c` | `finish_message` | 1717 | defensive, unreachable | no message this library builds has a body of 2^24 bytes: every buffer they are built in is capped far below it |
 | `src/record/record.c` | `prepare` | 79, 80 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
 | `src/record/record.c` | `gtls_record12_seal` | 476, 477 | defensive, unreachable | the AEAD seal fails only on a bad key or length, which the installed keys and the checked lengths never give |
 | `src/schedule/schedule.c` | `gtls_traffic_keys` | 162, 163 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
@@ -2558,23 +2594,25 @@ self-test to fail. Line numbers are those of the commit measured.
 | `src/schedule/schedule.c` | `gtls_schedule_master` | 423, 424 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
 | `src/schedule/schedule12.c` | `gtls_tls12_prf_in` | 133 | defensive, unreachable | the TLS 1.2 PRF is HMAC over a hash this library chose: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
 | `src/schedule/schedule12.c` | `gtls_tls12_traffic_keys_in` | 282 | defensive, unreachable | the TLS 1.2 PRF is HMAC over a hash this library chose: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `check_retry` | 514 | defensive, unreachable | the first ClientHello was parsed under the same limits before it was stored |
-| `src/server/server.c` | `emit` | 1161 | defensive, unreachable | every caller checks the builder's result before it emits, and security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `sign_cv` | 1184, 1185, 1186, 1187, 1188, 1189 | defensive, unreachable | certificate's signer fails with GCERT_ERR_IO only when the kernel generator fails (RSA's salt and blinding), which no test can cause, and otherwise only on a scheme that does not fit the key or too little room, which the choice of scheme and GCERT_SIG_MAX rule out |
-| `src/server/server.c` | `send_authentication` | 1249 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `send_flight_inner` | 1291, 1338, 1375, 1394 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/server/server.c` | `queue_finished12` | 1504 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `send_flight12_inner` | 1602 | defensive, unreachable | an uncompressed point is at most 97 bytes, so the signed parameters always fit |
-| `src/server/server.c` | `send_abbreviated12` | 1704 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/server/server.c` | `accept_early` | 1868 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `on_client_hello_inner` | 1930, 1943 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `on_end_of_early_data` | 2094 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `on_client_finished_inner` | 2135 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `on_client_key_exchange_inner` | 2198 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/server/server.c` | `on_client_finished12_inner` | 2301 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/server/server.c` | `gtls_server_on_message` | 2393, 2394, 2396 | defensive, unreachable | on_message sends a server here in one of two ways: once it has chosen TLS 1.2 (version 0x0303), whose states from then on are the 1.2 server states this switch names, and before that only in the four 1.3 server states its own switch names; NEW and FAILED connections are refused by every caller before on_message |
-| `src/session/session.c` | `gtls_session_serialize` | 215, 216 | defensive, unreachable | SHA-256 over a buffer this function sized fails only on a NULL argument |
-| `src/session/session.c` | `gtls_session_parse` | 322 | defensive, unreachable | SHA-256 over a buffer this function sized fails only on a NULL argument |
+| `src/server/server.c` | `check_retry` | 539 | defensive, unreachable | the first ClientHello was parsed under the same limits before it was stored |
+| `src/server/server.c` | `emit` | 1190 | defensive, unreachable | every caller checks the builder's result before it emits, and security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `sign_cv` | 1217, 1218, 1219, 1220, 1221, 1222 | defensive, unreachable | certificate's signer fails with GCERT_ERR_IO only when the kernel generator fails (RSA's salt and blinding), which no test can cause, and otherwise only on a scheme that does not fit the key or too little room, which the choice of scheme and GCERT_SIG_MAX rule out |
+| `src/server/server.c` | `send_authentication` | 1282 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `send_flight_inner` | 1324, 1371, 1401, 1424, 1443 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/server/server.c` | `queue_finished12` | 1553 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `send_flight12_inner` | 1660 | defensive, unreachable | an uncompressed point is at most 97 bytes, so the signed parameters always fit |
+| `src/server/server.c` | `send_abbreviated12` | 1776 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/server/server.c` | `accept_early` | 1979 | defensive, unreachable | SHA-256 over a PSK identity the parser bounded fails only on a NULL argument |
+| `src/server/server.c` | `on_client_hello_inner` | 2045, 2061 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `on_end_of_early_data` | 2301 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `on_client_finished_inner` | 2342 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `on_client_key_exchange_inner` | 2413 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/server/server.c` | `on_client_finished12_inner` | 2528 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/server/server.c` | `gtls_server_on_message` | 2661, 2662, 2664 | defensive, unreachable | on_message sends a server here in one of two ways: once it has chosen TLS 1.2 (version 0x0303), whose states from then on are the 1.2 server states this switch names, and before that only in the four 1.3 server states its own switch names; NEW and FAILED connections are refused by every caller before on_message |
+| `src/session/session.c` | `gtls_session_serialize` | 224, 225 | defensive, unreachable | SHA-256 over a buffer this function sized fails only on a NULL argument |
+| `src/session/session.c` | `gtls_session_parse` | 348 | defensive, unreachable | SHA-256 over a buffer this function sized fails only on a NULL argument |
+| `src/session/session.c` | `gtls_conn_set_session` | 513 | defensive, unreachable | SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/session/ticket.c` | `gtls_ticket_seal` | 274 | defensive, unreachable | the AES-GCM seal fails only on a bad key or length, which the fixed key length and the lengths checked before it rule out |
 
 ## Not here
 
