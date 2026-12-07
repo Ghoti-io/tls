@@ -284,6 +284,36 @@ typedef struct GTLS_Limits {
    * is ::GTLS_ERR_LIMIT.
    */
   uint32_t max_renegotiations;
+  /**
+   * Most distinguished names a client accepts in a CertificateRequest's
+   * `certificate_authorities` list, under either version (RFC 8446 section
+   * 4.2.4, RFC 5246 section 7.4.4). More is ::GTLS_ERR_LIMIT and
+   * `decode_error`, never a list read in part. The list is at most 65535
+   * bytes on the wire, which ordinary names fill at well under the default.
+   * A server never reads a CertificateRequest, so this binds clients only.
+   * Default 1024. There is no zero. A client in this build still refuses
+   * every CertificateRequest unread (client authentication is a later
+   * piece), so none of the three CertificateRequest caps binds a connection
+   * yet; they bind once a client answers one.
+   */
+  uint32_t max_ca_names;
+  /**
+   * Largest single distinguished name a client accepts in a
+   * CertificateRequest's `certificate_authorities` list, in bytes. Larger is
+   * ::GTLS_ERR_LIMIT and `decode_error`. Default 4096. There is no zero.
+   * Not yet binding: see ::GTLS_Limits::max_ca_names.
+   */
+  uint32_t max_ca_name_bytes;
+  /**
+   * Most entries a client accepts in a TLS 1.3 CertificateRequest's
+   * `oid_filters` extension (RFC 8446 section 4.2.5). More is
+   * ::GTLS_ERR_LIMIT and `decode_error`. Each entry's OID is at most 255
+   * bytes by the wire, and its values are read only for keyUsage and
+   * extendedKeyUsage, once each, so no byte cap is kept beside this one.
+   * Default 32. There is no zero. Not yet binding: see
+   * ::GTLS_Limits::max_ca_names.
+   */
+  uint32_t max_oid_filters;
 } GTLS_Limits;
 
 /**

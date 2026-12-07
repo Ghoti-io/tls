@@ -27,6 +27,8 @@ extern "C" {
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <type_traits>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -315,6 +317,249 @@ inline int client_one(const uint8_t * data, size_t size) {
   return 0;
 }
 
+/* ------------------------------------------- client authentication's messages */
+
+/** A copy of @p n schemes in the type the builders take, without a C++ enum load of an unnamed value. */
+inline std::vector<GCERT_SigScheme> as_schemes(const uint16_t * v, size_t n) {
+  std::vector<GCERT_SigScheme> out(n);
+  for (size_t i = 0; i < n; i++) {
+    std::underlying_type_t<GCERT_SigScheme> x = v[i];
+    std::memcpy(&out[i], &x, sizeof x);
+  }
+  return out;
+}
+
+/** The names of a parsed request, as views, checked against its count and caps. */
+inline std::vector<std::pair<const unsigned char *, size_t>> cr_names_checked(const GTLS_CertRequest & cr,
+    const GTLS_Limits & lim, const uint8_t * body, size_t len) {
+  std::vector<std::pair<const unsigned char *, size_t>> out;
+  size_t off = 0;
+  const unsigned char * dn;
+  size_t n;
+  while (gtls_msg_cr_authority_next(&cr, &off, &dn, &n)) {
+    if (n == 0 || n > lim.max_ca_name_bytes || dn < body || dn + n > body + len) die("a name view");
+    if (gcert_x509_name_equal(dn, n, dn, n) == GCERT_ERR_CORRUPT) die("a name that is not a Name was accepted");
+    out.emplace_back(dn, n);
+  }
+  if (out.size() != cr.authority_count || out.size() > lim.max_ca_names || off != cr.authorities_len) {
+    die("the names walked are not the names counted");
+  }
+  return out;
+}
+
+/** The alert a CertificateRequest parse names must be the one for its result. */
+inline void cr_alert_fits(GTLS_Result r, unsigned alert) {
+  const bool fits = ((r == GTLS_ERR_CORRUPT || r == GTLS_ERR_LIMIT) && alert == GTLS_ALERT_DECODE_ERROR) ||
+      (r == GTLS_ERR_PROTOCOL && (alert == GTLS_ALERT_ILLEGAL_PARAMETER || alert == GTLS_ALERT_MISSING_EXTENSION));
+  if (!fits) die("a refused CertificateRequest named the wrong alert");
+}
+
+/** Parse @p body as a request with @p fn and compare it, list for list, with @p a. */
+inline void cr_same(GTLS_Result (*fn)(const void *, size_t, const GTLS_Limits *, GTLS_CertRequest *, unsigned *),
+    const GTLS_Buf & b, const GTLS_CertRequest & a, const GTLS_Limits & lim, const uint8_t * abody, size_t alen) {
+  GTLS_CertRequest c;
+  unsigned alert = 0;
+  if (b.len < 4 || b.data[0] != GTLS_HS_CERTIFICATE_REQUEST ||
+      fn(b.data + 4, b.len - 4, &lim, &c, &alert) != GTLS_OK) {
+    die("a request built from a parsed one does not parse");
+  }
+  if (c.tls12 != a.tls12 || c.context_len != a.context_len ||
+      (a.context_len != 0 && std::memcmp(c.context, a.context, a.context_len) != 0) ||
+      c.cert_type_count != a.cert_type_count ||
+      (a.cert_type_count != 0 && std::memcmp(c.cert_types, a.cert_types, a.cert_type_count) != 0) ||
+      c.sig_alg_count != a.sig_alg_count || std::memcmp(c.sig_algs, a.sig_algs, 2 * a.sig_alg_count) != 0 ||
+      c.has_sig_algs_cert != a.has_sig_algs_cert || c.sig_alg_cert_count != a.sig_alg_cert_count ||
+      std::memcmp(c.sig_algs_cert, a.sig_algs_cert, 2 * a.sig_alg_cert_count) != 0 ||
+      c.authority_count != a.authority_count || c.has_filters) {
+    die("a request built from a parsed one parses to something else");
+  }
+  auto x = cr_names_checked(a, lim, abody, alen);
+  auto y = cr_names_checked(c, lim, b.data, b.len);
+  for (size_t i = 0; i < x.size(); i++) {
+    if (x[i].second != y[i].second || std::memcmp(x[i].first, y[i].first, x[i].second) != 0) {
+      die("a name changed on the way through the builder");
+    }
+  }
+}
+
+/** Every parse of a whole TLS 1.3 Certificate that has no entry extensions builds back to its own bytes. */
+inline void certificate13_round(const uint8_t * body, size_t len, const GTLS_Limits & lim) {
+  GTLS_CertificateMsg c;
+  if (gtls_msg_parse_certificate(body, len, &lim, &c) != GTLS_OK || c.has_entry_extensions) {
+    return;
+  }
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1u << 20);
+  if (gtls_msg_build_certificate_ctx(c.context, c.context_len, c.der, c.der_len, c.count, &b) != GTLS_OK ||
+      b.len != len + 4 || std::memcmp(b.data + 4, body, len) != 0) {
+    die("a Certificate with a context does not build back to itself");
+  }
+  gtls_buf_free(&b);
+}
+
+/**
+ * Option 14 of msg_one: a TLS 1.3 CertificateRequest, its alert, its views
+ * and caps, and the request rebuilt from what was read; then the same bytes
+ * as a Certificate with a context.
+ */
+inline void certrequest13_one(unsigned opt, const uint8_t * body, size_t len, GTLS_Limits lim) {
+  lim.max_ca_names = 1u + ((opt >> 4) & 7u);
+  lim.max_ca_name_bytes = 16u << ((opt >> 5) & 7u);
+  lim.max_oid_filters = 1u + ((opt >> 4) & 15u);
+  GTLS_CertRequest cr;
+  unsigned alert = 0;
+  GTLS_Result r = gtls_msg_parse_certificate_request(body, len, &lim, &cr, &alert);
+  if (r != GTLS_OK) {
+    cr_alert_fits(r, alert);
+  } else {
+    if (cr.tls12 || cr.cert_type_count != 0 || cr.sig_alg_count == 0 || cr.sig_alg_count > GTLS_CH_LIST_MAX ||
+        cr.sig_alg_cert_count > GTLS_CH_LIST_MAX || (cr.has_sig_algs_cert && cr.sig_alg_cert_count == 0) ||
+        cr.context_len > 255 || (cr.context_len != 0 && (cr.context < body || cr.context + cr.context_len > body + len))) {
+      die("a TLS 1.3 request's fields");
+    }
+    auto names = cr_names_checked(cr, lim, body, len);
+    if (cr.has_authorities && names.empty()) die("an empty certificate_authorities was accepted");
+    size_t off = 0, count = 0;
+    const unsigned char * oid;
+    const unsigned char * values;
+    size_t oid_len, values_len;
+    while (gtls_msg_cr_filter_next(&cr, &off, &oid, &oid_len, &values, &values_len)) {
+      if (oid_len == 0 || oid < body || oid + oid_len > body + len || values + values_len > body + len) {
+        die("a filter view");
+      }
+      count++;
+    }
+    if (count != cr.filter_count || count > lim.max_oid_filters || off != cr.filters_len) {
+      die("the filters walked are not the filters counted");
+    }
+    std::vector<const unsigned char *> dns;
+    std::vector<size_t> dn_lens;
+    for (auto & n : names) {
+      dns.push_back(n.first);
+      dn_lens.push_back(n.second);
+    }
+    std::vector<GCERT_SigScheme> sigs = as_schemes(cr.sig_algs, cr.sig_alg_count);
+    std::vector<GCERT_SigScheme> certs = as_schemes(cr.sig_algs_cert, cr.sig_alg_cert_count);
+    GTLS_CertRequestParams p;
+    std::memset(&p, 0, sizeof p);
+    p.context = cr.context;
+    p.context_len = cr.context_len;
+    p.sig_algs = sigs.data();
+    p.sig_alg_count = sigs.size();
+    p.sig_algs_cert = certs.empty() ? nullptr : certs.data();
+    p.sig_alg_cert_count = certs.size();
+    p.authorities = dns.empty() ? nullptr : dns.data();
+    p.authority_lens = dn_lens.empty() ? nullptr : dn_lens.data();
+    p.authority_count = dns.size();
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    if (gtls_msg_build_certificate_request(&p, &b) != GTLS_OK) die("a parsed request does not build");
+    GTLS_Limits wide = lim;
+    wide.max_extensions = GTLS_EXT_MAX;
+    GTLS_CertRequest a = cr;
+    a.has_filters = 0; /* never sent */
+    cr_same(gtls_msg_parse_certificate_request, b, a, wide, body, len);
+    gtls_buf_free(&b);
+  }
+  certificate13_round(body, len, lim);
+}
+
+/**
+ * Option 15 of msg_one: a TLS 1.2 CertificateRequest as option 14 reads a
+ * 1.3 one; the bytes as a client's TLS 1.2 Certificate, rebuilt; as a
+ * post_handshake_auth body; and appended to a raw transcript in pieces, which
+ * holds exactly the bytes it took and never more than its cap.
+ */
+inline void certrequest12_one(unsigned opt, const uint8_t * body, size_t len, GTLS_Limits lim) {
+  lim.max_ca_names = 1u + ((opt >> 4) & 7u);
+  lim.max_ca_name_bytes = 16u << ((opt >> 5) & 7u);
+  GTLS_CertRequest cr;
+  unsigned alert = 0;
+  GTLS_Result r = gtls_msg_parse_certificate_request12(body, len, &lim, &cr, &alert);
+  if (r != GTLS_OK) {
+    if (r == GTLS_ERR_PROTOCOL) die("a TLS 1.2 request has no illegal value to find");
+    cr_alert_fits(r, alert);
+  } else {
+    if (!cr.tls12 || cr.cert_type_count == 0 || cr.sig_alg_count == 0 || cr.context_len != 0 ||
+        cr.has_sig_algs_cert || cr.has_filters || !cr.has_authorities || cr.cert_types < body ||
+        cr.cert_types + cr.cert_type_count > body + len) {
+      die("a TLS 1.2 request's fields");
+    }
+    auto names = cr_names_checked(cr, lim, body, len);
+    std::vector<const unsigned char *> dns;
+    std::vector<size_t> dn_lens;
+    for (auto & n : names) {
+      dns.push_back(n.first);
+      dn_lens.push_back(n.second);
+    }
+    std::vector<GCERT_SigScheme> sigs = as_schemes(cr.sig_algs, cr.sig_alg_count);
+    GTLS_CertRequestParams p;
+    std::memset(&p, 0, sizeof p);
+    p.cert_types = cr.cert_types;
+    p.cert_type_count = cr.cert_type_count;
+    p.sig_algs = sigs.data();
+    p.sig_alg_count = sigs.size();
+    p.authorities = dns.empty() ? nullptr : dns.data();
+    p.authority_lens = dn_lens.empty() ? nullptr : dn_lens.data();
+    p.authority_count = dns.size();
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    if (gtls_msg_build_certificate_request12(&p, &b) != GTLS_OK) die("a parsed 1.2 request does not build");
+    /* A 1.2 request is written exactly as it is read: the same bytes. */
+    if (b.len != len + 4 || std::memcmp(b.data + 4, body, len) != 0) die("a 1.2 request does not build back to itself");
+    cr_same(gtls_msg_parse_certificate_request12, b, cr, lim, body, len);
+    gtls_buf_free(&b);
+  }
+
+  GTLS_CertificateMsg c;
+  const bool client_ok = gtls_msg_parse_client_certificate12(body, len, &lim, &c) == GTLS_OK;
+  const size_t count = client_ok ? c.count : 0;
+  if (client_ok) {
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    if (gtls_msg_build_client_certificate12(c.der, c.der_len, c.count, &b) != GTLS_OK || b.len != len + 4 ||
+        std::memcmp(b.data + 4, body, len) != 0) {
+      die("a client's 1.2 Certificate does not build back to itself");
+    }
+    gtls_buf_free(&b);
+  }
+  /* Both ways: the two parses differ in the empty list and nothing else. */
+  if ((gtls_msg_parse_certificate12(body, len, &lim, &c) == GTLS_OK) != (client_ok && count != 0)) {
+    die("the server's 1.2 Certificate parse and the client's disagree beyond the empty list");
+  }
+
+  GTLS_Ext e = {GTLS_EXT_POST_HANDSHAKE_AUTH, body, len};
+  if ((gtls_msg_parse_ch_post_handshake_auth(&e) == GTLS_OK) != (len == 0)) {
+    die("post_handshake_auth accepted a body, or refused an empty one");
+  }
+
+  /* The raw transcript: a cap and a piece size from the options. */
+  const size_t cap = len / (1u + ((opt >> 4) & 3u));
+  const size_t piece = 1u + ((opt >> 6) & 3u) * 7u;
+  GTLS_RawTranscript t;
+  gtls_raw_transcript_init(&t);
+  if (gtls_raw_transcript_start(&t, nullptr, cap) != GTLS_OK) die("a raw transcript did not start");
+  size_t took = 0;
+  bool refused = false;
+  for (size_t at = 0; at < len; at += piece) {
+    size_t n = len - at < piece ? len - at : piece;
+    GTLS_Result a = gtls_raw_transcript_append(&t, body + at, n);
+    if (a == GTLS_OK) {
+      if (refused) die("a raw transcript took bytes after a refusal");
+      took += n;
+    } else if (a == GTLS_ERR_LIMIT) {
+      if (!refused && took + n <= cap) die("a raw transcript refused bytes within its cap");
+      refused = true;
+    } else {
+      die("a raw transcript failed for a reason other than its cap");
+    }
+  }
+  if (t.buf.len != took || took > cap || (took != 0 && std::memcmp(t.buf.data, body, took) != 0)) {
+    die("a raw transcript does not hold exactly what it took");
+  }
+  gtls_raw_transcript_end(&t);
+}
+
 /**
  * Every parser and builder, with limits taken from the input. Input: an
  * options byte (bits 0-3 pick the parser, bits 4-7 the limits), then the
@@ -570,6 +815,12 @@ inline int msg_one(const uint8_t * data, size_t size) {
       }
       break;
     }
+    case 14:
+      certrequest13_one(opt, body, len, lim);
+      break;
+    case 15:
+      certrequest12_one(opt, body, len, lim);
+      break;
     default: {
       /* Build from the input's bytes, then parse back what was built. */
       GTLS_Buf b;

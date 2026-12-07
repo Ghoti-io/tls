@@ -286,7 +286,7 @@ session-name-fold-b-high	src/session/session.c	if (y >= 'A' \&\& y <= 'Z') {	if 
 early-label	src/schedule/schedule.c	"c e traffic"	"c e traffiq"	testEarly	EarlyKat.*
 early-traffic-stage	src/schedule/schedule.c	if (s == NULL \|\| s->stage != 1 \|\| th_client_hello == NULL) {	if (s == NULL \|\| th_client_hello == NULL) {	testEarly	EarlyKat.*
 early-msg-builder-psk	src/msg/msg.c	(p->early_data \&\& p->psk == NULL) \|\|	0 \|\|	testEarly	EarlyKat.*
-early-msg-hello-ext	src/msg/msg.c	  if (p->early_data) {\n    ext_begin(out, GTLS_EXT_EARLY_DATA, \&at);\n    gtls_buf_end(out, at, 2);\n  }\n  finish_hello(out, ext_at, p->psk);	  finish_hello(out, ext_at, p->psk);	testEarly	EarlyKat.*
+early-msg-hello-ext	src/msg/msg.c	  if (p->early_data) {\n    ext_begin(out, GTLS_EXT_EARLY_DATA, \&at);\n    gtls_buf_end(out, at, 2);\n  }\n  if (p->post_handshake_auth) {	  if (p->post_handshake_auth) {	testEarly	EarlyKat.*
 early-msg-retry-drop	src/msg/msg.c	    if (e->type == GTLS_EXT_EARLY_DATA) {\n      continue; /* the second hello offers none (section 4.2.10) */\n    }\n		testEarly	EarlyKat.*
 early-msg-ee-empty	src/msg/msg.c	    if (e->len != 0) {\n      return GTLS_ERR_CORRUPT;\n    }\n    ee.has_early_data = 1;	    ee.has_early_data = 1;	testEarly	EarlyKat.*
 early-msg-ee-build	src/msg/msg.c	  if (p->early_data) {\n    ext_begin(out, GTLS_EXT_EARLY_DATA, \&at);\n    gtls_buf_end(out, at, 2);\n  }\n  gtls_buf_end(out, ext_at, 2);\n  return finish_message(out, start);\n}\n\nGTLS_Result gtls_msg_build_certificate(	  gtls_buf_end(out, ext_at, 2);\n  return finish_message(out, start);\n}\n\nGTLS_Result gtls_msg_build_certificate(	testEarly	EarlyKat.*
@@ -842,6 +842,71 @@ random12-server-draw-ignored	src/server/server.c	    result = gtls_conn_draw(c, 
 random13-server-draw-ignored	src/server/server.c	  result = gtls_conn_draw(c, sp.random, 32);	  (void)gtls_conn_draw(c, sp.random, 32);	testAlloc12	Random13Sweep.*
 sid-session-oom-silent	src/client/client.c	    result = s == NULL ? gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR)	    result = s == NULL ? GTLS_OK	testAlloc12	Alloc12SessionId.*
 wire-growth-plain-oom-result	src/msg/msg.c	      b->err = GTLS_ERR_OOM;\n      return b->err;\n    }\n    if (b->data != NULL) {	      b->err = GTLS_ERR_INTERNAL;\n      return b->err;\n    }\n    if (b->data != NULL) {	testWire	WireGrowth.*
+cr13-missing-sig-algs	src/msg/msg.c	  if (!has_sig_algs) {	  if (0 \&\& !has_sig_algs) {	testCertrequest	CertRequest13.WithoutSignatureAlgorithmsItIsMissingExtension
+cr13-missing-alert	src/msg/msg.c	cr_fail(GTLS_ERR_PROTOCOL, GTLS_ALERT_MISSING_EXTENSION, alert);	cr_fail(GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, alert);	testCertrequest	CertRequest13.WithoutSignatureAlgorithmsItIsMissingExtension
+cr13-forbidden	src/msg/msg.c	    if (cr_forbidden(e->type)) {	    if (0) {	testCertrequest	CertRequest13.AnExtensionThisLibraryNamesThatIsNotForARequestIsIllegalParameter
+cr13-forbidden-one	src/msg/msg.c	    case GTLS_EXT_POST_HANDSHAKE_AUTH:\n    case GTLS_EXT_KEY_SHARE:	    case GTLS_EXT_KEY_SHARE:	testCertrequest	CertRequest13.AnExtensionThisLibraryNamesThatIsNotForARequestIsIllegalParameter
+cr13-duplicate-alert	src/msg/msg.c	  if (result == GTLS_ERR_PROTOCOL) {\n    return cr_fail(result, GTLS_ALERT_ILLEGAL_PARAMETER, alert);	  if (0) {\n    return cr_fail(result, GTLS_ALERT_ILLEGAL_PARAMETER, alert);	testCertrequest	CertRequest13.TwoExtensionsOfOneTypeAreIllegalParameter
+cr13-empty-block	src/msg/msg.c	  if (result == GTLS_OK \&\& ext_count == 0) {	  if (0) {	testCertrequest	CertRequest13.AnEmptyExtensionBlockIsADecodeError
+cr-schemes-empty	src/msg/msg.c	gtls_reader_vector(r, 2, 2, 0xfffeu, \&list);	gtls_reader_vector(r, 2, 0, 0xfffeu, \&list);	testCertrequest	CertRequest*
+cr-schemes-odd	src/msg/msg.c	  if (result == GTLS_OK \&\& whole) {\n    result = gtls_reader_end(r);\n  }\n  if (result == GTLS_OK \&\& (list.len \& 1u) != 0) {	  if (result == GTLS_OK \&\& whole) {\n    result = gtls_reader_end(r);\n  }\n  if (0) {	testCertrequest	CertRequest*
+cr-schemes-whole	src/msg/msg.c	  if (result == GTLS_OK \&\& whole) {	  if (result == GTLS_OK \&\& whole \&\& 0) {	testCertrequest	CertRequest13.SignatureListsMustBeNonEmptyEvenAndWhole
+cr-schemes-cap	src/msg/msg.c	  if (list.len > 2u * GTLS_CH_LIST_MAX) {	  if (list.len > 2u * GTLS_CH_LIST_MAX + 2u) {	testCertrequest	CertRequest*
+cr-schemes-cap-edge	src/msg/msg.c	  if (list.len > 2u * GTLS_CH_LIST_MAX) {	  if (list.len >= 2u * GTLS_CH_LIST_MAX) {	testCertrequest	CertRequest*
+cr-names-shape	src/msg/msg.c	    if (gcert_x509_name_equal(dn.p, dn.len, dn.p, dn.len) == GCERT_ERR_CORRUPT) {	    if (0) {	testCertrequest	CertRequest*
+cr-names-count	src/msg/msg.c	    if (++n > limits->max_ca_names \|\| dn.len > limits->max_ca_name_bytes) {	    if ((++n > limits->max_ca_names \&\& 0) \|\| dn.len > limits->max_ca_name_bytes) {	testCertrequest	CertRequestLimits.MaxCaNamesBoundsTheListInEitherVersion
+cr-names-count-edge	src/msg/msg.c	    if (++n > limits->max_ca_names \|\| dn.len > limits->max_ca_name_bytes) {	    if (++n >= limits->max_ca_names \|\| dn.len > limits->max_ca_name_bytes) {	testCertrequest	CertRequestLimits.MaxCaNamesBoundsTheListInEitherVersion
+cr-names-bytes	src/msg/msg.c	    if (++n > limits->max_ca_names \|\| dn.len > limits->max_ca_name_bytes) {	    if (++n > limits->max_ca_names) {	testCertrequest	CertRequestLimits.MaxCaNameBytesBoundsEachNameInEitherVersion
+cr-names-bytes-edge	src/msg/msg.c	    if (++n > limits->max_ca_names \|\| dn.len > limits->max_ca_name_bytes) {	    if (++n > limits->max_ca_names \|\| dn.len >= limits->max_ca_name_bytes) {	testCertrequest	CertRequestLimits.MaxCaNameBytesBoundsEachNameInEitherVersion
+cr-names-walk	src/msg/msg.c	  *off += 2u + n;	  *off += 2u + n / 2u;	testCertrequest	CertRequest*
+cr13-authorities-empty	src/msg/msg.c	  result = gtls_reader_vector(\&r, 2, 3, 0, \&list);	  result = gtls_reader_vector(\&r, 2, 0, 0, \&list);	testCertrequest	CertRequest13.TheAuthoritiesListIsNeverEmptyAndHoldsOnlyNames
+cr13-authorities-trailing	src/msg/msg.c	  result = gtls_reader_vector(\&r, 2, 3, 0, \&list);\n  if (result == GTLS_OK) {\n    result = gtls_reader_end(\&r);\n  }	  result = gtls_reader_vector(\&r, 2, 3, 0, \&list);	testCertrequest	CertRequest13.TheAuthoritiesListIsNeverEmptyAndHoldsOnlyNames
+cr13-filters-cap	src/msg/msg.c	    if (++n > limits->max_oid_filters) {	    if (++n > limits->max_oid_filters \&\& 0) {	testCertrequest	CertRequestLimits.MaxOidFiltersBoundsTheFilters
+cr13-filters-cap-edge	src/msg/msg.c	    if (++n > limits->max_oid_filters) {	    if (++n >= limits->max_oid_filters) {	testCertrequest	CertRequestLimits.MaxOidFiltersBoundsTheFilters
+cr13-filter-oid-empty	src/msg/msg.c	    result = gtls_reader_vector(\&list, 1, 1, 0, \&oid);	    result = gtls_reader_vector(\&list, 1, 0, 0, \&oid);	testCertrequest	CertRequest13.OidFiltersMayBeEmptyAndEachOidIsNot
+cr13-filters-trailing	src/msg/msg.c	  result = gtls_reader_vector(\&r, 2, 0, 0, \&list);\n  if (result == GTLS_OK) {\n    result = gtls_reader_end(\&r);\n  }\n  if (result != GTLS_OK) {\n    return result;\n  }\n  while (gtls_reader_left(\&list) != 0) {\n    GTLS_Reader oid;	  result = gtls_reader_vector(\&r, 2, 0, 0, \&list);\n  if (result != GTLS_OK) {\n    return result;\n  }\n  while (gtls_reader_left(\&list) != 0) {\n    GTLS_Reader oid;	testCertrequest	CertRequest13.OidFiltersMayBeEmptyAndEachOidIsNot
+cr13-filter-walk	src/msg/msg.c	  *off = at + 3u + o + v;	  *off = at + 3u + o;	testCertrequest	CertRequest13.EveryExtensionItCarriesIsRead
+cr12-types-empty	src/msg/msg.c	  result = gtls_reader_vector(\&r, 1, 1, 0, \&types);	  result = gtls_reader_vector(\&r, 1, 0, 0, \&types);	testCertrequest	CertRequest12.EachShapeRuleIsADecodeError
+cr12-trailing	src/msg/msg.c	  if (result == GTLS_OK \&\& gtls_reader_left(\&r) != 0) {	  if (0) {	testCertrequest	CertRequest12.EachShapeRuleIsADecodeError
+cr13-builder-context	src/msg/msg.c	(p->context == NULL \&\& p->context_len != 0) \|\| p->context_len > 255u \|\|	(p->context == NULL \&\& p->context_len != 0) \|\| p->context_len > 256u \|\|	testCertrequest	CertRequestBuilder.*
+cr-builder-sig-algs	src/msg/msg.c	  if (p->sig_algs == NULL \|\| p->sig_alg_count == 0 \|\|	  if (p->sig_algs == NULL \|\|	testCertrequest	CertRequestBuilder.*
+cr-builder-dn-shape	src/msg/msg.c	    if (p->authorities[i] == NULL \|\| p->authority_lens[i] > 0xffffu \|\|\n        gcert_x509_name_equal(p->authorities[i], p->authority_lens[i],\n            p->authorities[i], p->authority_lens[i]) != GCERT_OK) {	    if (p->authorities[i] == NULL \|\| p->authority_lens[i] > 0xffffu) {	testCertrequest	CertRequestBuilder.*
+cr-builder-sig-cap	src/msg/msg.c	  if (p->sig_alg_count > GTLS_CH_LIST_MAX \|\| p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	  if (p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	testCertrequest	CertRequestBuilder.*
+cr-builder-sig-cert-cap	src/msg/msg.c	  if (p->sig_alg_count > GTLS_CH_LIST_MAX \|\| p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	  if (p->sig_alg_count > GTLS_CH_LIST_MAX) {	testCertrequest	CertRequestBuilder.*
+cr13-builder-foreign	src/msg/msg.c	p->context_len > 255u \|\|\n      p->cert_type_count != 0) {	p->context_len > 255u) {	testCertrequest	CertRequestBuilder.*
+cr12-builder-foreign-context	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0) {	      p->sig_alg_cert_count != 0) {	testCertrequest	CertRequestBuilder.*
+cr12-builder-foreign-sig-cert	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0) {	      p->context_len != 0) {	testCertrequest	CertRequestBuilder.*
+cert12-server-never-empty	src/msg/msg.c	  if (count == 0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_client_certificate12	  if (0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_client_certificate12	testCertrequest	Certificate12Client.*
+cr-walk-dn-fit	src/msg/msg.c	  if (n > cr->authorities_len - *off - 2u) {	  if (0 \&\& n > cr->authorities_len - *off - 2u) {	testCertrequest	CertRequestBuilder.TheWalkersStopAtAnEntryThatDoesNotFit
+cr-walk-filter-oid	src/msg/msg.c	  if (end - at - 1u < o + 2u) {	  if (0 \&\& end - at - 1u < o + 2u) {	testCertrequest	CertRequestBuilder.TheWalkersStopAtAnEntryThatDoesNotFit
+cr-walk-filter-values	src/msg/msg.c	  if (end - at - 3u - o < v) {	  if (0 \&\& end - at - 3u - o < v) {	testCertrequest	CertRequestBuilder.TheWalkersStopAtAnEntryThatDoesNotFit
+cr12-builder-types	src/msg/msg.c	      p->cert_type_count == 0 \|\| p->cert_type_count > 255u \|\|	      p->cert_type_count > 255u \|\|	testCertrequest	CertRequestBuilder.*
+cr13-builder-sig-cert	src/msg/msg.c	  if (p->sig_alg_cert_count != 0) {\n    write_schemes(out, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, p->sig_algs_cert,\n        p->sig_alg_cert_count);\n  }\n  if (p->authority_count != 0) {	  if (p->authority_count != 0) {	testCertrequest	CertRequestBuilder.*
+cr-builder-names-limit	src/msg/msg.c	    (void)gtls_buf_append(b, p->authorities[i], p->authority_lens[i]);\n  }\n  gtls_buf_end(b, list, 2);	    (void)gtls_buf_append(b, p->authorities[i], p->authority_lens[i]);\n  }\n  if (b->err == GTLS_OK) { b->data[list] = (unsigned char)((b->len - list - 2u) >> 8); b->data[list + 1u] = (unsigned char)(b->len - list - 2u); }	testCertrequest	CertRequestBuilder.AnArgumentTheMessageNeedsIsRefusedAndAListTooLongIsALimit
+cert13-context-echo	src/msg/msg.c	  gtls_buf_u8(out, (unsigned)context_len); /* certificate_request_context: the request's, or empty */\n  (void)gtls_buf_append(out, context, context_len);	  gtls_buf_u8(out, 0);	testCertrequest	CertificateWithContext.*
+cert13-server-never-empty	src/msg/msg.c	  if (count == 0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_certificate_ctx	  if (0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_certificate_ctx	testCertrequest	CertificateWithContext.*
+cert-count-cap	src/msg/msg.c	  if (count > GTLS_CERT_MAX \|\| (count != 0 \&\& (der == NULL \|\| der_len == NULL))) {	  if (count > GTLS_CERT_MAX + 1u \|\| (count != 0 \&\& (der == NULL \|\| der_len == NULL))) {	testCertrequest	Certificate*
+cert12-client-empty	src/msg/msg.c	  return parse_certificate12(body, len, limits, 1, out);	  return parse_certificate12(body, len, limits, 0, out);	testCertrequest	Certificate12Client.*
+cert12-server-empty	src/msg/msg.c	  return parse_certificate12(body, len, limits, 0, out);	  return parse_certificate12(body, len, limits, 1, out);	testCertrequest	Certificate12Client.*
+pha-parse-empty	src/msg/msg.c	  if (e->len != 0) {\n    return GTLS_ERR_CORRUPT; /* struct {} PostHandshakeAuth: nothing in it */	  if (e->len != 0 \&\& 0) {\n    return GTLS_ERR_CORRUPT; /* struct {} PostHandshakeAuth: nothing in it */	testCertrequest	PostHandshakeAuth.*
+pha-hello-needs-13	src/msg/msg.c	(p->post_handshake_auth \&\& !v13) \|\|	0 \|\|	testCertrequest	PostHandshakeAuth.*
+pha-hello-written	src/msg/msg.c	  if (p->post_handshake_auth) {\n    ext_begin(out, GTLS_EXT_POST_HANDSHAKE_AUTH, \&at);	  if (0) {\n    ext_begin(out, GTLS_EXT_POST_HANDSHAKE_AUTH, \&at);	testCertrequest	PostHandshakeAuth.*
+raw-not-held	src/msg/raw_transcript.c	  if (!t->held) {\n    return GTLS_OK;\n  }	  if (0) {\n    return GTLS_OK;\n  }	testCertrequest	RawTranscript.*
+raw-append-null	src/msg/raw_transcript.c	  if (t == NULL) {\n    return GTLS_ERR_INVALID;\n  }\n  if (!t->held) {	  if (t == NULL) {\n    return GTLS_OK;\n  }\n  if (!t->held) {	testCertrequest	RawTranscript.*
+raw-start-held	src/msg/raw_transcript.c	  if (t == NULL \|\| t->held) {	  if (t == NULL) {	testCertrequest	RawTranscript.*
+raw-cap	src/msg/raw_transcript.c	  gtls_buf_init(\&t->buf, allocator, max);	  gtls_buf_init(\&t->buf, allocator, max + max / 2u + 64u);	testCertrequest	RawTranscript.*
+raw-cap-edge	src/msg/raw_transcript.c	  gtls_buf_init(\&t->buf, allocator, max);	  gtls_buf_init(\&t->buf, allocator, max != 0 ? max - 1u : 0);	testCertrequest	RawTranscript.*
+raw-end-free	src/msg/raw_transcript.c	  gtls_buf_free(\&t->buf); /* wipes the whole block before freeing it */	  (void)0;	testCertrequest	RawTranscript.*
+raw-end-wipe	src/msg/msg.c	    (void)gsec_wipe(b->data, b->cap);\n    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	    gcu_allocator_free(b->allocator, b->data);\n  }\n  if (b != NULL) {	testCertrequest	RawTranscript.*
+raw-grow-wipe	src/msg/msg.c	memcpy(grown, b->data, b->len);\n      (void)gsec_wipe(b->data, b->cap);	memcpy(grown, b->data, b->len);	testCertrequest	RawTranscript.EveryBlockItLetsGoOfIsWipedByAGrowthAndAtTheEnd
+raw-oom-keeps	src/msg/msg.c	    grown = gcu_allocator_malloc(b->allocator, want);\n    if (grown == NULL) {\n      b->err = GTLS_ERR_OOM;	    grown = gcu_allocator_malloc(b->allocator, want);\n    if (grown == NULL) {\n      gtls_buf_free(b);\n      b->err = GTLS_ERR_OOM;	testCertrequest	RawTranscript.AFailedAllocationKeepsWhatIsHeldAndEveryAllocationCanFail
+raw-sticky	src/msg/msg.c	GTLS_Result gtls_buf_append(GTLS_Buf * b, const void * data, size_t n) {\n  if (b->err != GTLS_OK) {\n    return b->err;\n  }	GTLS_Result gtls_buf_append(GTLS_Buf * b, const void * data, size_t n) {	testCertrequest	RawTranscript.*
+limit-ca-names-resolve	src/core/core.c	  GTLS_RESOLVE(max_ca_names)	  (void)0;	testCore	Limits.*
+limit-ca-name-bytes-resolve	src/core/core.c	  GTLS_RESOLVE(max_ca_name_bytes)	  (void)0;	testCore	Limits.*
+limit-oid-filters-resolve	src/core/core.c	  GTLS_RESOLVE(max_oid_filters)	  (void)0;	testCore	Limits.*
+limit-ca-names-default	src/core/core.c	  limits->max_ca_names = 1024u;	  limits->max_ca_names = 2048u;	testCertrequest	CertRequestLimits.*
+limit-ca-name-bytes-default	src/core/core.c	  limits->max_ca_name_bytes = 4096u;	  limits->max_ca_name_bytes = 8192u;	testCertrequest	CertRequestLimits.*
+limit-oid-filters-default	src/core/core.c	  limits->max_oid_filters = 32u;	  limits->max_oid_filters = 64u;	testCertrequest	CertRequestLimits.*
 PLANTS
 }
 

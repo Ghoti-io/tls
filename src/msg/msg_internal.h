@@ -72,6 +72,7 @@
 #define GTLS_EXT_USE_SRTP 14u
 #define GTLS_EXT_HEARTBEAT 15u
 #define GTLS_EXT_ALPN 16u
+#define GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP 18u
 #define GTLS_EXT_CLIENT_CERT_TYPE 19u
 #define GTLS_EXT_SERVER_CERT_TYPE 20u
 #define GTLS_EXT_PADDING 21u
@@ -83,6 +84,9 @@
 #define GTLS_EXT_SUPPORTED_VERSIONS 43u
 #define GTLS_EXT_COOKIE 44u
 #define GTLS_EXT_PSK_KEY_EXCHANGE_MODES 45u
+#define GTLS_EXT_CERTIFICATE_AUTHORITIES 47u
+#define GTLS_EXT_OID_FILTERS 48u
+#define GTLS_EXT_POST_HANDSHAKE_AUTH 49u
 #define GTLS_EXT_SIGNATURE_ALGORITHMS_CERT 50u
 #define GTLS_EXT_KEY_SHARE 51u
 #define GTLS_EXT_RENEGOTIATION_INFO 0xff01u
@@ -245,8 +249,10 @@ typedef struct GTLS_PskParams {
  * offered beside a PSK (::GTLS_ERR_INVALID).
  *
  * signature_algorithms_cert follows signature_algorithms when
- * @p sig_alg_cert_count is not 0. Padding and then pre_shared_key end every
- * shape.
+ * @p sig_alg_cert_count is not 0. An empty post_handshake_auth comes after
+ * early_data when @p post_handshake_auth is set, which needs 1.3 among the
+ * versions (::GTLS_ERR_INVALID otherwise). Padding and then pre_shared_key
+ * end every shape.
  */
 typedef struct GTLS_HelloParams {
   unsigned versions;                /* GTLS_VERSION_* mask, not 0 */
@@ -273,6 +279,7 @@ typedef struct GTLS_HelloParams {
   int session_ticket;               /* TLS 1.2: write session_ticket */
   const unsigned char * ticket;     /* ... holding the ticket of a session to resume (RFC 5077); NULL with 0 for an empty one */
   size_t ticket_len;                /* at most 65535 */
+  int post_handshake_auth;          /* offer post_handshake_auth (RFC 8446 section 4.2.6); needs TLS 1.3 */
 } GTLS_HelloParams;
 
 /** Build a whole ClientHello message, header included, into @p out. */
@@ -426,8 +433,29 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
 GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_CertificateMsg * out);
 
-/** A whole TLS 1.2 Certificate message, @p count of 1 to ::GTLS_CERT_MAX DER certificates. */
+/**
+ * A TLS 1.2 Certificate as a server reads a client's (RFC 5246 section
+ * 7.4.6): as ::gtls_msg_parse_certificate12, except that an empty list is
+ * the client's answer that it has no certificate, and parses with
+ * @p out->count 0.
+ */
+GTLS_Result gtls_msg_parse_client_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertificateMsg * out);
+
+/**
+ * A whole TLS 1.2 Certificate message, a server's: @p count DER certificates,
+ * 1 to ::GTLS_CERT_MAX (a server's is never empty).
+ */
 GTLS_Result gtls_msg_build_certificate12(const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out);
+
+/**
+ * A whole TLS 1.2 Certificate message, a client's: as
+ * ::gtls_msg_build_certificate12, except that a count of 0 is the empty
+ * Certificate a client without a fitting certificate answers a request with
+ * (RFC 5246 section 7.4.6); @p der and @p der_len may then be NULL.
+ */
+GTLS_Result gtls_msg_build_client_certificate12(const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out);
 
 /**
@@ -665,6 +693,9 @@ int gtls_msg_psk_identity_next(const GTLS_Ext * e, size_t * off,
 /** early_data in a ClientHello (section 4.2.10): an empty body, else ::GTLS_ERR_CORRUPT. */
 GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e);
 
+/** post_handshake_auth in a ClientHello (section 4.2.6): an empty body, else ::GTLS_ERR_CORRUPT. */
+GTLS_Result gtls_msg_parse_ch_post_handshake_auth(const GTLS_Ext * e);
+
 /** TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 section 3.3), a suite value that is a signal. */
 #define GTLS_SCSV_RENEGOTIATION 0x00ffu
 
@@ -699,6 +730,198 @@ typedef struct GTLS_ClientHello12 {
  * that does not parse, is ::GTLS_ERR_CORRUPT. @p out is written only on success.
  */
 GTLS_Result gtls_msg_parse_ch_tls12(const GTLS_ClientHello * ch, GTLS_ClientHello12 * out);
+
+/* ------------------------------------------------------ CertificateRequest */
+
+/**
+ * A CertificateRequest of either version, as views into the message, so that
+ * a client chooses its answer while the message is at hand.
+ *
+ * - TLS 1.3 (RFC 8446 section 4.3.2): @p context, the two signature lists
+ *   (@p has_sig_algs_cert says whether signature_algorithms_cert was there),
+ *   @p authorities when certificate_authorities was there
+ *   (@p has_authorities), and @p filters when oid_filters was there
+ *   (@p has_filters). @p cert_types is empty.
+ * - TLS 1.2 (RFC 5246 section 7.4.4): @p cert_types, @p sig_algs
+ *   (supported_signature_algorithms) and @p authorities (possibly empty;
+ *   @p has_authorities is set). No context, filters or
+ *   signature_algorithms_cert.
+ *
+ * @p authorities and @p filters are the lists' contents, read with
+ * ::gtls_msg_cr_authority_next and ::gtls_msg_cr_filter_next. Unknown
+ * signature schemes and certificate types are kept: which one fits is the
+ * client's to say.
+ */
+typedef struct GTLS_CertRequest {
+  int tls12;
+  const unsigned char * context;    /* certificate_request_context, 0 to 255 bytes */
+  size_t context_len;
+  const unsigned char * cert_types; /* ClientCertificateType, one byte each */
+  size_t cert_type_count;
+  uint16_t sig_algs[GTLS_CH_LIST_MAX];
+  size_t sig_alg_count;             /* at least 1 */
+  int has_sig_algs_cert;
+  uint16_t sig_algs_cert[GTLS_CH_LIST_MAX];
+  size_t sig_alg_cert_count;
+  int has_authorities;
+  const unsigned char * authorities; /* DistinguishedName entries, each a u16 length and a DER Name */
+  size_t authorities_len;
+  size_t authority_count;
+  int has_filters;
+  const unsigned char * filters;    /* OIDFilter entries */
+  size_t filters_len;
+  size_t filter_count;
+} GTLS_CertRequest;
+
+/** ClientCertificateType values (RFC 5246 section 7.4.4, RFC 8422 section 5.5). */
+#define GTLS_CERT_TYPE_RSA_SIGN 1u
+#define GTLS_CERT_TYPE_ECDSA_SIGN 64u
+
+/**
+ * Parse a TLS 1.3 CertificateRequest body.
+ *
+ * Refused, with the alert RFC 8446 names written to @p alert (when not NULL)
+ * and nothing written to @p out:
+ *
+ * - ::GTLS_ERR_CORRUPT, `decode_error`: a length that does not add up,
+ *   trailing bytes, an empty extension block, a signature list that is empty
+ *   or odd, an empty certificate_authorities list, an empty or malformed
+ *   distinguished name (not a DER Name), an empty filter OID, or an
+ *   extension's body with bytes after its contents;
+ * - ::GTLS_ERR_LIMIT, `decode_error`: more extensions than
+ *   ::GTLS_Limits::max_extensions, more than ::GTLS_CH_LIST_MAX schemes in a
+ *   list, more names than ::GTLS_Limits::max_ca_names or one longer than
+ *   ::GTLS_Limits::max_ca_name_bytes, more filters than
+ *   ::GTLS_Limits::max_oid_filters;
+ * - ::GTLS_ERR_PROTOCOL, `illegal_parameter`: two extensions of one type, or
+ *   an extension this library names that RFC 8446 section 4.2 does not allow
+ *   in a CertificateRequest (only signature_algorithms,
+ *   signature_algorithms_cert, certificate_authorities, oid_filters,
+ *   status_request and signed_certificate_timestamp are);
+ * - passed over, not read: status_request and signed_certificate_timestamp,
+ *   which ask for a client's OCSP response and SCTs, neither of which this
+ *   library's client sends, so neither body decides anything; and every type
+ *   this library does not name, which section 4.3.2 says to ignore.
+ *
+ * The context is not judged here: whether it must be empty (during the
+ * handshake) or new (after it) is the connection's to check (section 4.3.2).
+ * - ::GTLS_ERR_PROTOCOL, `missing_extension`: no signature_algorithms
+ *   (section 4.3.2: it MUST be specified).
+ */
+GTLS_Result gtls_msg_parse_certificate_request(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertRequest * out, unsigned * alert);
+
+/**
+ * Parse a TLS 1.2 CertificateRequest body: certificate_types<1..2^8-1>,
+ * supported_signature_algorithms<2..2^16-2> and
+ * certificate_authorities<0..2^16-1>. An empty type list or an empty
+ * signature list (which nothing could answer), an odd signature list, an
+ * empty or malformed name, a length that does not add up or trailing bytes is
+ * ::GTLS_ERR_CORRUPT; more schemes than ::GTLS_CH_LIST_MAX, or names past
+ * ::GTLS_Limits::max_ca_names or ::GTLS_Limits::max_ca_name_bytes, is
+ * ::GTLS_ERR_LIMIT. Both are `decode_error` in @p alert.
+ */
+GTLS_Result gtls_msg_parse_certificate_request12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertRequest * out, unsigned * alert);
+
+/**
+ * Walk the distinguished names of a request the parser accepted. Start with
+ * @p *off at 0; each call that returns 1 sets @p dn and @p dn_len to the
+ * next DER Name and moves @p *off past it. 0 when none is left, and 0, never
+ * a view past the list, for an entry that does not fit in what is left.
+ */
+int gtls_msg_cr_authority_next(const GTLS_CertRequest * cr, size_t * off,
+    const unsigned char ** dn, size_t * dn_len);
+
+/**
+ * Walk the oid_filters of a request the parser accepted, as
+ * ::gtls_msg_cr_authority_next does: @p oid (1 to 255 bytes, as sent) and
+ * @p values (certificate_extension_values, possibly empty).
+ */
+int gtls_msg_cr_filter_next(const GTLS_CertRequest * cr, size_t * off,
+    const unsigned char ** oid, size_t * oid_len,
+    const unsigned char ** values, size_t * values_len);
+
+/**
+ * Everything a CertificateRequest is built from. TLS 1.3 uses @p context,
+ * the two signature lists (signature_algorithms_cert written when
+ * @p sig_alg_cert_count is not 0) and the names (certificate_authorities
+ * written when @p authority_count is not 0); oid_filters is never sent. TLS
+ * 1.2 uses @p cert_types, @p sig_algs and the names (the list written even
+ * when empty).
+ */
+typedef struct GTLS_CertRequestParams {
+  const unsigned char * context;    /* 1.3: NULL with 0 for an empty one */
+  size_t context_len;               /* at most 255 */
+  const unsigned char * cert_types; /* 1.2: 1 to 255 */
+  size_t cert_type_count;
+  const GCERT_SigScheme * sig_algs; /* 1 to GTLS_CH_LIST_MAX */
+  size_t sig_alg_count;
+  const GCERT_SigScheme * sig_algs_cert; /* 1.3, at most GTLS_CH_LIST_MAX; NULL with 0: not sent */
+  size_t sig_alg_cert_count;
+  const unsigned char * const * authorities; /* DER Names, each well formed; NULL with 0: none */
+  const size_t * authority_lens;
+  size_t authority_count;
+} GTLS_CertRequestParams;
+
+/**
+ * Build a whole TLS 1.3 CertificateRequest. ::GTLS_ERR_INVALID: a missing or
+ * empty argument the message needs, a name that is not a well-formed DER
+ * Name, or a field of the other version (@p cert_types here, @p context or
+ * @p sig_algs_cert for TLS 1.2). ::GTLS_ERR_LIMIT, never a list cut short: a
+ * signature list of more than ::GTLS_CH_LIST_MAX schemes (more than either
+ * parser here reads), or names past what their length field can say.
+ *
+ * The caller decides the context: RFC 8446 section 4.3.2 makes it empty
+ * during the handshake and unique within the connection after it. And a
+ * client's own caps are its own: a peer on this library's defaults refuses
+ * more than 1024 names or a name over 4096 bytes
+ * (::GTLS_Limits::max_ca_names, ::GTLS_Limits::max_ca_name_bytes).
+ */
+GTLS_Result gtls_msg_build_certificate_request(const GTLS_CertRequestParams * p,
+    GTLS_Buf * out);
+
+/** Build a whole TLS 1.2 CertificateRequest, with the same refusals and caveats. */
+GTLS_Result gtls_msg_build_certificate_request12(const GTLS_CertRequestParams * p,
+    GTLS_Buf * out);
+
+/* ---------------------------------------------------- the raw transcript */
+
+/**
+ * The handshake messages themselves, kept for a TLS 1.2 CertificateVerify,
+ * which signs them under its own scheme's hash, or none for Ed25519 (RFC 5246
+ * section 7.4.8, RFC 8422): a running hash of the PRF's cannot serve.
+ *
+ * Held only from ::gtls_raw_transcript_start to ::gtls_raw_transcript_end;
+ * ::gtls_raw_transcript_append is a no-op while it is not held, so it can be
+ * called beside every transcript update. The bytes never pass @p max (past it
+ * is ::GTLS_ERR_LIMIT). The first failure, a limit or an allocation, is kept
+ * and every later append returns it, with what was held still held and still
+ * wiped by ::gtls_raw_transcript_end. Every block let go of, by a growth or
+ * at the end, is wiped first.
+ */
+typedef struct GTLS_RawTranscript {
+  int held;
+  GTLS_Buf buf;
+} GTLS_RawTranscript;
+
+/** Zero @p t: not held, nothing allocated. */
+void gtls_raw_transcript_init(GTLS_RawTranscript * t);
+
+/** Hold @p t, empty, with a ceiling of @p max bytes. An already held one is ::GTLS_ERR_INVALID. */
+GTLS_Result gtls_raw_transcript_start(GTLS_RawTranscript * t,
+    const GTLS_Allocator * allocator, size_t max);
+
+/**
+ * Append @p len bytes of the transcript (the caller passes each handshake
+ * message whole, header included, in order). One not held takes nothing and
+ * is ::GTLS_OK; a NULL @p t is ::GTLS_ERR_INVALID.
+ */
+GTLS_Result gtls_raw_transcript_append(GTLS_RawTranscript * t,
+    const void * data, size_t len);
+
+/** Wipe, free and let go. Safe on one never held, or ended already. */
+void gtls_raw_transcript_end(GTLS_RawTranscript * t);
 
 /* ----------------------------------------------- what a server sends */
 
@@ -761,8 +984,20 @@ typedef struct GTLS_EeParams {
 GTLS_Result gtls_msg_build_encrypted_extensions(const GTLS_EeParams * params,
     GTLS_Buf * out);
 
-/** A Certificate with an empty request context and no entry extensions. */
+/** A Certificate with an empty request context and no entry extensions, 1 to ::GTLS_CERT_MAX certificates. */
 GTLS_Result gtls_msg_build_certificate(const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out);
+
+/**
+ * A TLS 1.3 Certificate (RFC 8446 section 4.4.2) that echoes
+ * @p context (0 to 255 bytes; NULL with 0 for an empty one) and carries
+ * @p count certificates, 0 to ::GTLS_CERT_MAX, with no entry extensions. A
+ * count of 0 is the empty Certificate a client without a fitting
+ * certificate answers a request with (section 4.4.2.4); @p der and
+ * @p der_len may then be NULL.
+ */
+GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
+    size_t context_len, const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out);
 
 GTLS_Result gtls_msg_build_certificate_verify(unsigned scheme,

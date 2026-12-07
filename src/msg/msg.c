@@ -29,6 +29,7 @@
 
 #include "msg_internal.h"
 
+#include <ghoti.io/certificate/x509.h>
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/security/secret.h>
 
@@ -495,7 +496,7 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
       (p->session_ticket && !v12) || (p->ticket_len != 0 && (!p->session_ticket || p->psk != NULL)) ||
       (p->sig_algs_cert == NULL && p->sig_alg_cert_count != 0) ||
       (p->host == NULL && p->host_len != 0) ||
-      (p->early_data && p->psk == NULL) ||
+      (p->early_data && p->psk == NULL) || (p->post_handshake_auth && !v13) ||
       (p->psk != NULL && (p->psk->identity == NULL || p->psk->identity_len == 0 ||
           p->psk->identity_len > 0xffffu || p->psk->binder_len < 32u ||
           p->psk->binder_len > GTLS_HASH_MAX))) {
@@ -573,6 +574,10 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
   }
   if (p->early_data) {
     ext_begin(out, GTLS_EXT_EARLY_DATA, &at);
+    gtls_buf_end(out, at, 2);
+  }
+  if (p->post_handshake_auth) {
+    ext_begin(out, GTLS_EXT_POST_HANDSHAKE_AUTH, &at);
     gtls_buf_end(out, at, 2);
   }
   finish_hello(out, ext_at, p->psk);
@@ -1018,8 +1023,15 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
   return GTLS_OK;
 }
 
-GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
-    const GTLS_Limits * limits, GTLS_CertificateMsg * out) {
+/**
+ * certificate_list<0..2^24-1> (RFC 5246 section 7.4.2). An empty one is
+ * refused unless @p allow_empty: from a server it is a decode_error here,
+ * because a 1.2 server that sends a Certificate has to send its own and
+ * nothing it could mean is useful; from a client it is the answer that it
+ * has no certificate (section 7.4.6).
+ */
+static GTLS_Result parse_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, int allow_empty, GTLS_CertificateMsg * out) {
   GTLS_Reader r;
   GTLS_Reader list;
   GTLS_CertificateMsg c;
@@ -1031,10 +1043,7 @@ GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
     max = GTLS_CERT_MAX;
   }
   gtls_reader_init(&r, body, len);
-  /* certificate_list<0..2^24-1>, but an empty one from a server is a
-   * decode_error here: a 1.2 server that sends a Certificate has to send its
-   * own (RFC 5246 section 7.4.2), and nothing it could mean is useful. */
-  result = gtls_reader_vector(&r, 3, 1, 0, &list);
+  result = gtls_reader_vector(&r, 3, allow_empty ? 0u : 1u, 0, &list);
   if (result == GTLS_OK) {
     result = gtls_reader_end(&r);
   }
@@ -1065,6 +1074,16 @@ GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
   }
   *out = c;
   return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertificateMsg * out) {
+  return parse_certificate12(body, len, limits, 0, out);
+}
+
+GTLS_Result gtls_msg_parse_client_certificate12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertificateMsg * out) {
+  return parse_certificate12(body, len, limits, 1, out);
 }
 
 GTLS_Result gtls_msg_parse_server_key_exchange(const void * body, size_t len,
@@ -1598,6 +1617,13 @@ GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e) {
   return e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;
 }
 
+GTLS_Result gtls_msg_parse_ch_post_handshake_auth(const GTLS_Ext * e) {
+  if (e->len != 0) {
+    return GTLS_ERR_CORRUPT; /* struct {} PostHandshakeAuth: nothing in it */
+  }
+  return GTLS_OK;
+}
+
 GTLS_Result gtls_msg_parse_renegotiation_info(const unsigned char * data, size_t len,
     size_t * connection_len) {
   GTLS_Reader whole;
@@ -1834,21 +1860,45 @@ GTLS_Result gtls_msg_build_encrypted_extensions(const GTLS_EeParams * p,
 
 GTLS_Result gtls_msg_build_certificate(const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out) {
+  if (count == 0) {
+    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */
+  }
+  return gtls_msg_build_certificate_ctx(NULL, 0, der, der_len, count, out);
+}
+
+/** The certificates of a Certificate's list: present, not empty, each fitting a u24 length. */
+static int certs_ok(const unsigned char * const * der, const size_t * der_len,
+    size_t count) {
+  size_t i;
+
+  if (count > GTLS_CERT_MAX || (count != 0 && (der == NULL || der_len == NULL))) {
+    return 0;
+  }
+  for (i = 0; i < count; i++) {
+    if (der[i] == NULL || der_len[i] == 0 || der_len[i] > 0xffffffu) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
+    size_t context_len, const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out) {
   size_t start;
   size_t list;
   size_t i;
 
-  if (der == NULL || der_len == NULL || out == NULL || count == 0) {
+  if (out == NULL || !certs_ok(der, der_len, count) ||
+      (context == NULL && context_len != 0) || context_len > 255u) {
     return GTLS_ERR_INVALID;
   }
   start = out->len;
   begin_message(out, GTLS_HS_CERTIFICATE);
-  gtls_buf_u8(out, 0); /* certificate_request_context: empty for a server */
+  gtls_buf_u8(out, (unsigned)context_len); /* certificate_request_context: the request's, or empty */
+  (void)gtls_buf_append(out, context, context_len);
   list = gtls_buf_begin(out, 3);
   for (i = 0; i < count; i++) {
-    if (der[i] == NULL || der_len[i] == 0 || der_len[i] > 0xffffffu) {
-      return GTLS_ERR_INVALID;
-    }
     gtls_buf_u24(out, (unsigned)der_len[i]);
     (void)gtls_buf_append(out, der[i], der_len[i]);
     gtls_buf_u16(out, 0); /* no entry extensions */
@@ -1859,18 +1909,20 @@ GTLS_Result gtls_msg_build_certificate(const unsigned char * const * der,
 
 GTLS_Result gtls_msg_build_certificate12(const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out) {
+  if (count == 0) {
+    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */
+  }
+  return gtls_msg_build_client_certificate12(der, der_len, count, out);
+}
+
+GTLS_Result gtls_msg_build_client_certificate12(const unsigned char * const * der,
+    const size_t * der_len, size_t count, GTLS_Buf * out) {
   size_t start;
   size_t list;
   size_t i;
 
-  if (der == NULL || der_len == NULL || out == NULL || count == 0 ||
-      count > GTLS_CERT_MAX) {
+  if (out == NULL || !certs_ok(der, der_len, count)) {
     return GTLS_ERR_INVALID;
-  }
-  for (i = 0; i < count; i++) {
-    if (der[i] == NULL || der_len[i] == 0 || der_len[i] > 0xffffffu) {
-      return GTLS_ERR_INVALID;
-    }
   }
   start = out->len;
   begin_message(out, GTLS_HS_CERTIFICATE);
@@ -2084,4 +2136,434 @@ GTLS_Result gtls_msg_parse_finished(const void * body, size_t len,
   }
   *verify_data = body;
   return GTLS_OK;
+}
+
+/* ------------------------------------------------------ CertificateRequest */
+
+/** Fail a CertificateRequest parse with @p result and the alert RFC 8446 or 5246 names for it. */
+static GTLS_Result cr_fail(GTLS_Result result, unsigned alert, unsigned * out) {
+  if (out != NULL) {
+    *out = alert;
+  }
+  return result;
+}
+
+/** The alert for a shape or a cap: both are decode_error. */
+static GTLS_Result cr_decode(GTLS_Result result, unsigned * alert) {
+  return cr_fail(result, GTLS_ALERT_DECODE_ERROR, alert);
+}
+
+/**
+ * A signature list (signature_algorithms, signature_algorithms_cert, or 1.2's
+ * supported_signature_algorithms): a u16 length of 2 to 65534, even, and
+ * nothing after it in @p r when @p whole is set. More than
+ * ::GTLS_CH_LIST_MAX schemes is ::GTLS_ERR_LIMIT.
+ */
+static GTLS_Result cr_schemes(GTLS_Reader * r, int whole, uint16_t * out,
+    size_t * count) {
+  GTLS_Reader list;
+  GTLS_Result result = gtls_reader_vector(r, 2, 2, 0xfffeu, &list);
+  size_t n;
+
+  if (result == GTLS_OK && whole) {
+    result = gtls_reader_end(r);
+  }
+  if (result == GTLS_OK && (list.len & 1u) != 0) {
+    result = GTLS_ERR_CORRUPT;
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if (list.len > 2u * GTLS_CH_LIST_MAX) {
+    return GTLS_ERR_LIMIT;
+  }
+  for (n = 0; n < list.len / 2u; n++) {
+    out[n] = (uint16_t)(((unsigned)list.p[2u * n] << 8) | list.p[2u * n + 1u]);
+  }
+  *count = n;
+  return GTLS_OK;
+}
+
+/**
+ * The contents of a DistinguishedName list: each a u16 length of 1 to 65535
+ * and a well-formed DER Name. gcert_x509_name_equal settles a pair of
+ * byte-identical names by checking their shape alone, so a name compared
+ * with itself is CORRUPT exactly when it is not a Name; that is also what
+ * refuses an empty one (DistinguishedName<1..2^16-1>), which no Name is.
+ */
+static GTLS_Result cr_names(const unsigned char * p, size_t len,
+    const GTLS_Limits * limits, size_t * count) {
+  GTLS_Reader list;
+  size_t n = 0;
+
+  gtls_reader_init(&list, p, len);
+  while (gtls_reader_left(&list) != 0) {
+    GTLS_Reader dn;
+    GTLS_Result result = gtls_reader_vector(&list, 2, 0, 0, &dn);
+
+    if (result != GTLS_OK) {
+      return result;
+    }
+    if (++n > limits->max_ca_names || dn.len > limits->max_ca_name_bytes) {
+      return GTLS_ERR_LIMIT;
+    }
+    if (gcert_x509_name_equal(dn.p, dn.len, dn.p, dn.len) == GCERT_ERR_CORRUPT) {
+      return GTLS_ERR_CORRUPT;
+    }
+  }
+  *count = n;
+  return GTLS_OK;
+}
+
+/** oid_filters (RFC 8446 section 4.2.5): a u16 list, possibly empty, of OIDFilter. */
+static GTLS_Result cr_filters(const GTLS_Ext * e, const GTLS_Limits * limits,
+    GTLS_CertRequest * cr) {
+  GTLS_Reader r;
+  GTLS_Reader list;
+  size_t n = 0;
+  GTLS_Result result;
+
+  gtls_reader_init(&r, e->data, e->len);
+  result = gtls_reader_vector(&r, 2, 0, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  while (gtls_reader_left(&list) != 0) {
+    GTLS_Reader oid;
+    GTLS_Reader values;
+
+    result = gtls_reader_vector(&list, 1, 1, 0, &oid);
+    if (result == GTLS_OK) {
+      result = gtls_reader_vector(&list, 2, 0, 0, &values);
+    }
+    if (result != GTLS_OK) {
+      return result;
+    }
+    if (++n > limits->max_oid_filters) {
+      return GTLS_ERR_LIMIT;
+    }
+  }
+  cr->has_filters = 1;
+  cr->filters = list.p;
+  cr->filters_len = list.len;
+  cr->filter_count = n;
+  return GTLS_OK;
+}
+
+/** certificate_authorities (RFC 8446 section 4.2.4): a u16 list of 3 to 65535 bytes. */
+static GTLS_Result cr_authorities13(const GTLS_Ext * e, const GTLS_Limits * limits,
+    GTLS_CertRequest * cr) {
+  GTLS_Reader r;
+  GTLS_Reader list;
+  GTLS_Result result;
+
+  gtls_reader_init(&r, e->data, e->len);
+  result = gtls_reader_vector(&r, 2, 3, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result == GTLS_OK) {
+    result = cr_names(list.p, list.len, limits, &cr->authority_count);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  cr->has_authorities = 1;
+  cr->authorities = list.p;
+  cr->authorities_len = list.len;
+  return GTLS_OK;
+}
+
+/**
+ * Whether @p type is one this library names and RFC 8446 section 4.2 does not
+ * allow in a CertificateRequest: illegal_parameter there. A type it does not
+ * name is passed over (section 4.3.2: clients MUST ignore unrecognized
+ * extensions).
+ */
+static int cr_forbidden(unsigned type) {
+  switch (type) {
+    case GTLS_EXT_SERVER_NAME:
+    case GTLS_EXT_MAX_FRAGMENT_LENGTH:
+    case GTLS_EXT_SUPPORTED_GROUPS:
+    case GTLS_EXT_EC_POINT_FORMATS:
+    case GTLS_EXT_USE_SRTP:
+    case GTLS_EXT_HEARTBEAT:
+    case GTLS_EXT_ALPN:
+    case GTLS_EXT_CLIENT_CERT_TYPE:
+    case GTLS_EXT_SERVER_CERT_TYPE:
+    case GTLS_EXT_PADDING:
+    case GTLS_EXT_EXTENDED_MASTER_SECRET:
+    case GTLS_EXT_RECORD_SIZE_LIMIT:
+    case GTLS_EXT_SESSION_TICKET:
+    case GTLS_EXT_PRE_SHARED_KEY:
+    case GTLS_EXT_EARLY_DATA:
+    case GTLS_EXT_SUPPORTED_VERSIONS:
+    case GTLS_EXT_COOKIE:
+    case GTLS_EXT_PSK_KEY_EXCHANGE_MODES:
+    case GTLS_EXT_POST_HANDSHAKE_AUTH:
+    case GTLS_EXT_KEY_SHARE:
+    case GTLS_EXT_RENEGOTIATION_INFO:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+GTLS_Result gtls_msg_parse_certificate_request(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertRequest * out, unsigned * alert) {
+  GTLS_Reader r;
+  GTLS_Reader v;
+  GTLS_Ext exts[GTLS_EXT_MAX];
+  size_t ext_count = 0;
+  GTLS_CertRequest cr;
+  const GTLS_Ext * e;
+  int has_sig_algs = 0;
+  size_t i;
+  GTLS_Result result;
+
+  memset(&cr, 0, sizeof cr);
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_vector(&r, 1, 0, 0, &v);
+  if (result != GTLS_OK) {
+    return cr_decode(result, alert);
+  }
+  cr.context = v.p;
+  cr.context_len = v.len;
+  result = gtls_msg_extensions(&r, limits->max_extensions, exts, &ext_count);
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result == GTLS_OK && ext_count == 0) {
+    result = GTLS_ERR_CORRUPT; /* Extension extensions<2..2^16-1>: never empty */
+  }
+  if (result == GTLS_ERR_PROTOCOL) {
+    return cr_fail(result, GTLS_ALERT_ILLEGAL_PARAMETER, alert);
+  }
+  if (result != GTLS_OK) {
+    return cr_decode(result, alert);
+  }
+  for (i = 0; i < ext_count; i++) {
+    e = &exts[i];
+    if (cr_forbidden(e->type)) {
+      return cr_fail(GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, alert);
+    }
+    switch (e->type) {
+      case GTLS_EXT_SIGNATURE_ALGORITHMS:
+        gtls_reader_init(&v, e->data, e->len);
+        result = cr_schemes(&v, 1, cr.sig_algs, &cr.sig_alg_count);
+        has_sig_algs = 1;
+        break;
+      case GTLS_EXT_SIGNATURE_ALGORITHMS_CERT:
+        gtls_reader_init(&v, e->data, e->len);
+        result = cr_schemes(&v, 1, cr.sig_algs_cert, &cr.sig_alg_cert_count);
+        cr.has_sig_algs_cert = 1;
+        break;
+      case GTLS_EXT_CERTIFICATE_AUTHORITIES:
+        result = cr_authorities13(e, limits, &cr);
+        break;
+      case GTLS_EXT_OID_FILTERS:
+        result = cr_filters(e, limits, &cr);
+        break;
+      default:
+        /* status_request and signed_certificate_timestamp, which a server
+         * may send here and this client does not answer, and every type
+         * not named. */
+        break;
+    }
+    if (result != GTLS_OK) {
+      return cr_decode(result, alert);
+    }
+  }
+  if (!has_sig_algs) {
+    return cr_fail(GTLS_ERR_PROTOCOL, GTLS_ALERT_MISSING_EXTENSION, alert);
+  }
+  *out = cr;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_certificate_request12(const void * body, size_t len,
+    const GTLS_Limits * limits, GTLS_CertRequest * out, unsigned * alert) {
+  GTLS_Reader r;
+  GTLS_Reader types;
+  GTLS_Reader names;
+  GTLS_CertRequest cr;
+  GTLS_Result result;
+
+  memset(&cr, 0, sizeof cr);
+  cr.tls12 = 1;
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_vector(&r, 1, 1, 0, &types);
+  if (result == GTLS_OK) {
+    cr.cert_types = types.p;
+    cr.cert_type_count = types.len;
+    result = cr_schemes(&r, 0, cr.sig_algs, &cr.sig_alg_count);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&r, 2, 0, 0, &names); /* may be empty in 1.2 */
+  }
+  if (result == GTLS_OK && gtls_reader_left(&r) != 0) {
+    result = GTLS_ERR_CORRUPT;
+  }
+  if (result == GTLS_OK) {
+    result = cr_names(names.p, names.len, limits, &cr.authority_count);
+  }
+  if (result != GTLS_OK) {
+    return cr_decode(result, alert);
+  }
+  cr.has_authorities = 1;
+  cr.authorities = names.p;
+  cr.authorities_len = names.len;
+  *out = cr;
+  return GTLS_OK;
+}
+
+int gtls_msg_cr_authority_next(const GTLS_CertRequest * cr, size_t * off,
+    const unsigned char ** dn, size_t * dn_len) {
+  size_t n;
+
+  if (*off > cr->authorities_len || cr->authorities_len - *off < 2u) {
+    return 0;
+  }
+  n = ((size_t)cr->authorities[*off] << 8) | cr->authorities[*off + 1u];
+  if (n > cr->authorities_len - *off - 2u) {
+    return 0; /* a list the parser did not accept: never a view past it */
+  }
+  *dn = cr->authorities + *off + 2u;
+  *dn_len = n;
+  *off += 2u + n;
+  return 1;
+}
+
+int gtls_msg_cr_filter_next(const GTLS_CertRequest * cr, size_t * off,
+    const unsigned char ** oid, size_t * oid_len,
+    const unsigned char ** values, size_t * values_len) {
+  const unsigned char * p = cr->filters;
+  const size_t end = cr->filters_len;
+  size_t at = *off;
+  size_t o;
+  size_t v;
+
+  if (at >= end) {
+    return 0;
+  }
+  o = p[at];
+  if (end - at - 1u < o + 2u) {
+    return 0; /* a list the parser did not accept: never a view past it */
+  }
+  v = ((size_t)p[at + 1u + o] << 8) | p[at + 2u + o];
+  if (end - at - 3u - o < v) {
+    return 0;
+  }
+  *oid_len = o;
+  *oid = p + at + 1u;
+  *values_len = v;
+  *values = p + at + 3u + o;
+  *off = at + 3u + o + v;
+  return 1;
+}
+
+/** Write a DistinguishedName list's length and contents; past 65535 bytes is a limit. */
+static void cr_write_names(GTLS_Buf * b, const GTLS_CertRequestParams * p) {
+  size_t list = gtls_buf_begin(b, 2);
+  size_t i;
+
+  for (i = 0; i < p->authority_count; i++) {
+    gtls_buf_u16(b, (unsigned)p->authority_lens[i]);
+    (void)gtls_buf_append(b, p->authorities[i], p->authority_lens[i]);
+  }
+  gtls_buf_end(b, list, 2);
+}
+
+/**
+ * The arguments both versions check: a signature list, and every name present,
+ * not too long for its field and a well-formed DER Name. A list longer than
+ * a parser here would read (::GTLS_CH_LIST_MAX schemes) is a limit.
+ */
+static GTLS_Result cr_params_check(const GTLS_CertRequestParams * p) {
+  size_t i;
+
+  if (p->sig_algs == NULL || p->sig_alg_count == 0 ||
+      (p->sig_algs_cert == NULL && p->sig_alg_cert_count != 0) ||
+      (p->authorities == NULL && p->authority_count != 0) ||
+      (p->authority_count != 0 && p->authority_lens == NULL)) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < p->authority_count; i++) {
+    if (p->authorities[i] == NULL || p->authority_lens[i] > 0xffffu ||
+        gcert_x509_name_equal(p->authorities[i], p->authority_lens[i],
+            p->authorities[i], p->authority_lens[i]) != GCERT_OK) {
+      return GTLS_ERR_INVALID;
+    }
+  }
+  if (p->sig_alg_count > GTLS_CH_LIST_MAX || p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {
+    return GTLS_ERR_LIMIT;
+  }
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_build_certificate_request(const GTLS_CertRequestParams * p,
+    GTLS_Buf * out) {
+  size_t start;
+  size_t ext_at;
+  size_t at;
+  GTLS_Result result;
+
+  if (p == NULL || out == NULL ||
+      (p->context == NULL && p->context_len != 0) || p->context_len > 255u ||
+      p->cert_type_count != 0) {
+    return GTLS_ERR_INVALID;
+  }
+  result = cr_params_check(p);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_CERTIFICATE_REQUEST);
+  gtls_buf_u8(out, (unsigned)p->context_len);
+  (void)gtls_buf_append(out, p->context, p->context_len);
+  ext_at = gtls_buf_begin(out, 2);
+  write_schemes(out, GTLS_EXT_SIGNATURE_ALGORITHMS, p->sig_algs, p->sig_alg_count);
+  if (p->sig_alg_cert_count != 0) {
+    write_schemes(out, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, p->sig_algs_cert,
+        p->sig_alg_cert_count);
+  }
+  if (p->authority_count != 0) {
+    ext_begin(out, GTLS_EXT_CERTIFICATE_AUTHORITIES, &at);
+    cr_write_names(out, p);
+    gtls_buf_end(out, at, 2);
+  }
+  gtls_buf_end(out, ext_at, 2);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_certificate_request12(const GTLS_CertRequestParams * p,
+    GTLS_Buf * out) {
+  size_t start;
+  size_t list;
+  size_t i;
+  GTLS_Result result;
+
+  if (p == NULL || out == NULL || p->cert_types == NULL ||
+      p->cert_type_count == 0 || p->cert_type_count > 255u ||
+      p->context_len != 0 || p->sig_alg_cert_count != 0) {
+    return GTLS_ERR_INVALID;
+  }
+  result = cr_params_check(p);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_CERTIFICATE_REQUEST);
+  gtls_buf_u8(out, (unsigned)p->cert_type_count);
+  (void)gtls_buf_append(out, p->cert_types, p->cert_type_count);
+  list = gtls_buf_begin(out, 2);
+  for (i = 0; i < p->sig_alg_count; i++) {
+    gtls_buf_u16(out, (unsigned)p->sig_algs[i]);
+  }
+  gtls_buf_end(out, list, 2);
+  cr_write_names(out, p);
+  return finish_message(out, start);
 }

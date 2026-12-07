@@ -325,6 +325,58 @@ def main():
     for opt, name, body in named:
         seeds["msg"][name] = bytes([opt]) + body
 
+    # Client authentication's messages (options 14 and 15 of msg_one). The
+    # high nibble 0xf0 leaves room for every extension and for eight names of
+    # up to 2048 bytes; 0x0f gives a 1.2 seed's raw transcript its whole body
+    # as a cap, taken a byte at a time (and allows one name of 16 bytes).
+    def v8(b):
+        return bytes([len(b)]) + b
+
+    def v16(b):
+        return struct.pack(">H", len(b)) + b
+
+    def ext(t, b):
+        return struct.pack(">H", t) + v16(b)
+
+    def dn(cn):
+        atv = bytes.fromhex("0603550403") + b"\x0c" + v8(cn)
+        seq = b"\x30" + v8(atv)
+        rdn = b"\x31" + v8(seq)
+        return b"\x30" + v8(rdn)
+
+    def names(*cns):
+        return b"".join(v16(dn(c)) for c in cns)
+
+    sigs = v16(bytes.fromhex("040308040807"))
+    filters = v16(v8(bytes.fromhex("551d0f")) + v16(bytes.fromhex("030205a0")) +
+                  v8(bytes.fromhex("551d25")) + v16(b""))
+    cr13 = v8(b"\xaa\xbb\xcc") + v16(
+        ext(13, sigs) + ext(50, v16(bytes.fromhex("0401"))) +
+        ext(47, v16(names(b"Root A", b"Root B"))) + ext(48, filters) +
+        ext(5, bytes.fromhex("0100000000")) + ext(0x1a1a, b"\x00"))
+    cert_der = msgs[1][4:][1 + 3 + 3:]  # the RFC's server certificate, from its Certificate's first entry
+    cert_der = cert_der[:int.from_bytes(msgs[1][4 + 1 + 3:4 + 1 + 3 + 3], "big")]
+    cert13_ctx = v8(b"\xaa\xbb\xcc") + struct.pack(">I", len(cert_der) + 5)[1:] + \
+        struct.pack(">I", len(cert_der))[1:] + cert_der + b"\x00\x00"
+    cr12 = v8(b"\x01\x40") + sigs + v16(names(b"Issuing CA"))
+    for opt, name, body in [
+        (0xfe, "certificate-request", cr13),
+        (0xfe, "certificate-request-minimal", v8(b"") + v16(ext(13, sigs))),
+        (0xfe, "certificate-request-no-signature-algorithms", v8(b"") + v16(ext(47, v16(names(b"A"))))),
+        (0xfe, "certificate-request-forbidden-extension", v8(b"") + v16(ext(13, sigs) + ext(51, b""))),
+        (0x0e, "certificate-request-small-caps", cr13),
+        (0xfe, "certificate-with-context", cert13_ctx),
+        (0xfe, "certificate-empty-with-context", v8(b"\xaa\xbb\xcc") + b"\x00\x00\x00"),
+        (0xff, "certificate-request12", cr12),
+        (0x0f, "certificate-request12-bytewise", v8(b"\x01\x40") + sigs + v16(names(b"C"))),
+        (0xff, "certificate-request12-no-names", v8(b"\x01") + sigs + v16(b"")),
+        (0xff, "certificate12-client-empty", b"\x00\x00\x00"),
+        (0xff, "certificate12-client", struct.pack(">I", len(cert_der) + 3)[1:] +
+         struct.pack(">I", len(cert_der))[1:] + cert_der),
+        (0x0f, "post-handshake-auth", b""),
+    ]:
+        seeds["msg"][name] = bytes([opt]) + body
+
     # Resumption: the RFC's resumed ClientHello (a PSK of one identity and one
     # binder, beside early_data) and ServerHello (the PSK selected). The high
     # nibble of the option byte is the cap on extensions, which has to be big

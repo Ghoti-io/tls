@@ -119,6 +119,9 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_empty_records = 32u;
   limits->max_warning_alerts = 4u;
   limits->max_renegotiations = 4u;
+  limits->max_ca_names = 1024u;
+  limits->max_ca_name_bytes = 4096u;
+  limits->max_oid_filters = 32u;
 }
 
 void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
@@ -161,6 +164,9 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_RESOLVE_ZERO(max_empty_records)
   GTLS_RESOLVE_ZERO(max_warning_alerts)
   GTLS_RESOLVE_ZERO(max_renegotiations)
+  GTLS_RESOLVE(max_ca_names)
+  GTLS_RESOLVE(max_ca_name_bytes)
+  GTLS_RESOLVE(max_oid_filters)
 #undef GTLS_RESOLVE
 #undef GTLS_RESOLVE_ZERO
 }

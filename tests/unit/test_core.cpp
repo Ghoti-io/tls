@@ -63,6 +63,9 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_empty_records, 32u);
   EXPECT_EQ(limits.max_warning_alerts, 4u);
   EXPECT_EQ(limits.max_renegotiations, 4u);
+  EXPECT_EQ(limits.max_ca_names, 1024u);
+  EXPECT_EQ(limits.max_ca_name_bytes, 4096u);
+  EXPECT_EQ(limits.max_oid_filters, 32u);
 }
 
 TEST(Limits, NullDefaultIsIgnored) {
@@ -113,6 +116,9 @@ const LimitField kLimitFields[] = {
     {"max_empty_records", &GTLS_Limits::max_empty_records, true},
     {"max_warning_alerts", &GTLS_Limits::max_warning_alerts, true},
     {"max_renegotiations", &GTLS_Limits::max_renegotiations, true},
+    {"max_ca_names", &GTLS_Limits::max_ca_names, false},
+    {"max_ca_name_bytes", &GTLS_Limits::max_ca_name_bytes, false},
+    {"max_oid_filters", &GTLS_Limits::max_oid_filters, false},
 };
 
 }  // namespace
