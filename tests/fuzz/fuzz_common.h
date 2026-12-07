@@ -627,9 +627,10 @@ inline int msg_one(const uint8_t * data, size_t size) {
     }
     case 3: {
       GTLS_CertificateVerifyMsg cv;
+      /* An empty signature parses (opaque signature<0..2^16-1>, RFC 8446
+       * section 4.4.3): verification refuses it, not the parser. */
       if (gtls_msg_parse_certificate_verify(body, len, &lim, &cv) == GTLS_OK) {
-        if (!inside(cv.signature, cv.signature_len) || cv.signature_len > lim.max_signature_bytes ||
-            cv.signature_len == 0) {
+        if (!inside(cv.signature, cv.signature_len) || cv.signature_len > lim.max_signature_bytes) {
           die("a signature view");
         }
       }

@@ -302,6 +302,8 @@ def main():
         (1, "encrypted-extensions", msgs[0][4:]),
         (2, "certificate", msgs[1][4:]),
         (3, "certificate-verify", msgs[2][4:]),
+        # An empty signature parses (RFC 8446 4.4.3); verification refuses it.
+        (3, "certificate-verify-empty-signature", bytes.fromhex("08070000")),
         (4, "new-session-ticket", nst[4:]),
         (5, "client-hello", ch[4:]),
         (6, "retry-client-hello", ch[4:]),
