@@ -855,6 +855,23 @@ def main():
     pm["mtls-messages-declined"] = bytes([0x0f, 0, 6])
     pm["mtls-messages-flip-client-certificate-verify"] = bytes([0x0f]) + flip(0, 700, 1) + bytes([0, 5])
     pm["messages"] = bytes([0x0f, 0, 4])
+    # A CertificateRequest after a HelloRetryRequest (the server wants P-256 only), declined, and
+    # through the message interface.
+    pm["mtls-declined-retry"] = bytes([0x1f, 0, 2])
+    pm["mtls-messages-retry"] = bytes([0x1f, 0, 5])
+    pm["mtls-flip-server-request-after-retry"] = bytes([0x1f]) + flip(1, 260, 1) + bytes([0, 1])
+    # Without bits 0-2, bit 3 asks for the certificate after the handshake under require (the
+    # client presents one) and bit 4 under request (the client has none); the request goes out
+    # once connected, ahead of the data.
+    pm["pha-required"] = bytes([0x0f, 0, 8])
+    pm["pha-required-bytewise"] = bytes([0x2f, 0, 8])
+    pm["pha-required-threes"] = bytes([0x4f, 0, 8])
+    pm["pha-required-retry"] = bytes([0x1f, 0, 8])
+    pm["pha-declined"] = bytes([0x0f, 0, 0x10])
+    pm["pha-declined-bytewise"] = bytes([0x2f, 0, 0x10])
+    pm["pha-flip-request"] = bytes([0x0f]) + flip(1, 1000, 1) + bytes([0, 8])
+    pm["pha-flip-answer"] = bytes([0x0f]) + flip(0, 400, 1) + bytes([0, 8])
+    pm["pha-flip-answer-late"] = bytes([0x0f]) + flip(0, 700, 1) + bytes([0, 8])
 
     # The resuming pump: a first handshake, then the mutated second one.
     # Same option bits as the pump. The second ClientHello is about 330 bytes
@@ -933,6 +950,16 @@ def main():
     # PSK, or the retry) made the one whose hash is not the PSK's: 0x1301 to 0x1302.
     rs["flip-server-hello-suite-hash"] = bytes([0x0f]) + flip(1, 45, 0x03)
     rs["retry-names-another-hash"] = bytes([0x1f]) + flip(1, 45, 0x03)
+    # Bit 7 of the mode: the first handshake authenticates the client, so the ticket carries
+    # its identity and the resumed (PSK) handshake has no CertificateRequest.
+    rs["mtls-resumed"] = bytes([0x0f, 0, 0x80])
+    rs["mtls-resumed-early-accepted"] = bytes([0x0f, 0, 0xa0])
+    rs["mtls-resumed-none-written"] = bytes([0x0f, 0, 0x88])
+    rs["mtls-resumed-bytewise"] = bytes([0x2f, 0, 0x80])
+    rs["mtls-resumed-retry"] = bytes([0x1f, 0, 0x80])
+    rs["mtls-resumed-psk-refused"] = bytes([0x0f, 0, 0x81])
+    rs["mtls-resumed-flip-hello-binder"] = bytes([0x0f]) + flip(0, 470, 1) + bytes([0, 0x80])
+    rs["mtls-resumed-flip-server-flight"] = bytes([0x0f]) + flip(1, 120, 1) + bytes([0, 0x80])
 
     # The session blob and the ticket. The blob is the format in session.h:
     # version 2, the fields (the protocol version among them), the secret, a
@@ -1111,6 +1138,13 @@ def main():
     # CertificateVerify whose length says 4096 bytes more, fed a byte at a
     # time, leaves it waiting for the rest in S_WAIT_CV12.
     pm["mtls12-client-certificate-verify-longer-bytewise"] = tls12(0x2f, 0x44, flip(0, 543, 0x10))
+    # In a TLS 1.2 resume run bit 2 has the first handshake authenticate the client; the
+    # abbreviated handshake that resumes it has no CertificateRequest.
+    rs = seeds["resume"]
+    rs["mtls12-resumed"] = tls12(0x0f, 0x44)
+    rs["mtls12-resumed-rsa"] = tls12(0x0f, 0x47)
+    rs["mtls12-resumed-bytewise"] = tls12(0x2f, 0x44)
+    rs["mtls12-resumed-flip-client-hello"] = tls12(0x0f, 0x44, flip(0, 100, 1))
 
     bad = 0
     for kind, files in seeds.items():

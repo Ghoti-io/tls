@@ -2324,6 +2324,19 @@ struct PumpRandom {
  * its CertificateVerify, which a record carries together. An unmutated run
  * ends authenticated, or declined, on both ends.
  *
+ * Without bits 0-2, bits 3-4 ask for the certificate after the handshake
+ * (RFC 8446 section 4.6.2): both ends set post_handshake_auth, and once
+ * connected the server sends a CertificateRequest ahead of the data. Bit 3
+ * a request under GTLS_CLIENT_AUTH_REQUIRE answered with the Ed25519 leaf,
+ * bit 4 one under GTLS_CLIENT_AUTH_REQUEST from a client with none. An
+ * unmutated run ends authenticated, or declined, on both ends, as above.
+ *
+ * In a resume run under TLS 1.3, bit 7 of that last byte has the first
+ * handshake authenticate the client (a server that requires a certificate,
+ * a client that presents the Ed25519 leaf), so the ticket carries the
+ * identity: the resumed handshake sends no CertificateRequest (RFC 8446
+ * section 4.3.2) and an unmutated one ends authenticated on both ends.
+ *
  * Bit 6 of that last byte, in the pump as in a resume run, makes both
  * endpoints TLS 1.2 ones. The hostile modes and bits 3-5 are TLS 1.3's (early
  * data) and are not read then; instead bits 0-1 pick the server's key kind
@@ -2338,7 +2351,9 @@ struct PumpRandom {
  * pump, bits 2 and 3 ask for the client's certificate as bits 0 and 1 do
  * under TLS 1.3 (the Ed25519 leaf, its CertificateVerify over the bytes kept
  * since the ClientHello; a client offering PKCS#1 alone offers Ed25519 behind
- * it, to sign with).
+ * it, to sign with). In a TLS 1.2 resume run bit 2 does the same for the
+ * first handshake, and the resumed one (an abbreviated handshake, which has
+ * no CertificateRequest) ends authenticated on both ends.
  */
 inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (size < 1) {
@@ -2354,6 +2369,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool mtls = false;           /* the server requires a certificate and the client has one */
   bool mtls_declined = false;  /* the server requests one and the client has none */
   bool messages = false;       /* both ends driven through the message interface */
+  bool pha = false;            /* after the handshake, the server requires a certificate; the client has one */
+  bool pha_declined = false;   /* after the handshake, the server requests one; the client has none */
   unsigned kind = 0;
   if (size >= 3 && (size - 1) % 3 == 2) {
     const unsigned last = data[size - 1];
@@ -2361,19 +2378,22 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (tls12) {
       kind = last & 3u;
       server13 = (last & 0x80u) != 0;
-      if (!resume) {
-        mtls = (last & 4u) != 0;
-        mtls_declined = !mtls && (last & 8u) != 0;
-      }
+      mtls = (last & 4u) != 0;
+      mtls_declined = !resume && !mtls && (last & 8u) != 0;
     } else if (!resume) {
       mtls = (last & 1u) != 0;
       mtls_declined = !mtls && (last & 2u) != 0;
       messages = (last & 4u) != 0;
+      if (!mtls && !mtls_declined && !messages) {
+        pha = (last & 8u) != 0;
+        pha_declined = !pha && (last & 0x10u) != 0;
+      }
     } else {
       mode = last & 7u;
       no_early = (last & 8u) != 0;   /* the client offers early data and writes none */
       compat = (last & 0x10u) != 0;  /* the client is in compatibility mode */
       accept = (last & 0x20u) != 0;  /* the server's decision is yes */
+      mtls = (last & 0x80u) != 0;    /* the first handshake authenticates the client */
     }
   }
   static const GTLS_Suite suites[3] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
@@ -2468,15 +2488,20 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   GCERT_Key * ckey = nullptr;
   const void * cchain[1] = {pki12().leaf[0].data()};
   size_t clens[1] = {pki12().leaf[0].size()};
-  if (mtls || mtls_declined) {
+  if (mtls || mtls_declined || pha || pha_declined) {
     if (gcert_trust_new(nullptr, nullptr, &cstore) != GCERT_OK ||
         gcert_trust_add_der(cstore, pki12().ca[0].data(), pki12().ca[0].size()) != GCERT_OK) {
       die("the client CA's trust store");
     }
-    scfg.client_auth = mtls ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST;
+    if (mtls || mtls_declined) {
+      scfg.client_auth = mtls ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST;
+    } else {
+      scfg.post_handshake_auth = 1;
+      ccfg.post_handshake_auth = 1;
+    }
     scfg.trust = cstore;
   }
-  if (mtls) {
+  if (mtls || pha) {
     if (gcert_key_from_pkcs8(nullptr, pki12().pkcs8[0].data(), pki12().pkcs8[0].size(), &ckey) != GCERT_OK) {
       die("the client's key");
     }
@@ -2767,6 +2792,11 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (!wrote && gtls_conn_is_connected(c) && gtls_conn_is_connected(s)) {
       wrote = true;
       size_t w = 0;
+      if ((pha || pha_declined) &&
+          gtls_conn_request_client_auth(s, pha ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST) != GTLS_OK &&
+          flips.empty()) {
+        die("a connected server could not ask for a certificate after the handshake");
+      }
       for (int i = 0; i < 12; i++) {
         w = 0;
         const GTLS_Result wr = gtls_conn_write(c, expect_up.data(), expect_up.size(), &w);
@@ -2848,9 +2878,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       size_t idx = 99;
       (void)gtls_conn_client_auth(c, &cs, &idx);
       (void)gtls_conn_client_auth(s, &ss, nullptr);
-      if (mtls ? (cs != GTLS_CLIENT_AUTH_AUTHENTICATED || idx != 0 || ss != GTLS_CLIENT_AUTH_AUTHENTICATED)
-               : mtls_declined ? (cs != GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED || ss != GTLS_CLIENT_AUTH_DECLINED)
-                               : (cs != GTLS_CLIENT_AUTH_NOT_REQUESTED || ss != GTLS_CLIENT_AUTH_NOT_REQUESTED)) {
+      if (mtls || pha ? (cs != GTLS_CLIENT_AUTH_AUTHENTICATED || idx != 0 || ss != GTLS_CLIENT_AUTH_AUTHENTICATED)
+          : mtls_declined || pha_declined
+              ? (cs != GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED || ss != GTLS_CLIENT_AUTH_DECLINED)
+              : (cs != GTLS_CLIENT_AUTH_NOT_REQUESTED || ss != GTLS_CLIENT_AUTH_NOT_REQUESTED)) {
         die("an unmutated pump's client authentication did not come out as asked");
       }
     }
