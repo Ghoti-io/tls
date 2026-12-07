@@ -2884,6 +2884,15 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
               : (cs != GTLS_CLIENT_AUTH_NOT_REQUESTED || ss != GTLS_CLIENT_AUTH_NOT_REQUESTED)) {
         die("an unmutated pump's client authentication did not come out as asked");
       }
+      /* The server's identity came from where it was asked for: a ticket the first handshake
+       * sealed it in, or an answer to the request made once connected. */
+      if (mtls || pha) {
+        static GTLS_PeerChain chain;
+        if (gtls_conn_peer_chain(s, &chain) != GTLS_OK || (resume && mtls && chain.resumed != 1) ||
+            (pha && chain.post_handshake != 1)) {
+          die("an unmutated pump's client identity did not come from where it was asked for");
+        }
+      }
     }
     if (early_sent) {
       /* Accepted and delivered once, or (after a HelloRetryRequest) refused and handed back. */
