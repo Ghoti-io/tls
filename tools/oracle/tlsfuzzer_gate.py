@@ -10,7 +10,7 @@
 # published by the Free Software Foundation.
 """tlsfuzzer's scripts against this library's server, each result pinned.
 
-    tlsfuzzer_gate.py [--echo PATH] [--only SUBSTRING] [-j N] [--discover] [--plant NAME] [--anchors]
+    tlsfuzzer_gate.py [--echo PATH] [--only SUBSTRING] [-j N] [--discover] [--plant NAME] [--batching] [--anchors]
 
 tlsfuzzer is not linked or vendored: its scripts run, as published, in a
 container (podman, or $GHOTI_CONTAINER_ENGINE) from the image
@@ -54,6 +54,12 @@ certificate and one that only requests it.
   --plant NAME   build a scratch copy with a defect planted (see PLANTS) and
                  require each script it names to differ from its pinned result,
                  while the unplanted build matches it.
+  --batching     run the block BATCHING names through a relay that hands the
+                 server everything the client sent together in one write, as
+                 a loaded host can, BATCHING_PROBE alone: as listed
+                 (--feed-records) it must pass, and without --feed-records it
+                 must fail. On an ordinary run, whether records arrive
+                 together is the host's timing; this makes it the only case.
   --anchors      check the list's form, that every failure word and every
                  script not run has a reason, that the list covers what it
                  must, that the floors are what the list pins, that every
@@ -65,10 +71,12 @@ certificate and one that only requests it.
 import argparse
 import atexit
 import collections
+import copy
 import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -90,6 +98,12 @@ SCRIPT_TIMEOUT = 1200
 SCRIPT_FLOOR = 174       # runs that must match their pins, every listed one
 PROBE_PASS_FLOOR = 62727 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
+
+# The block whose result depends on how the client's records are batched into the server's reads
+# unless the server is fed a record at a time (--batching), and the probe that shows it.
+BATCHING = "test-tls13-keyupdate.py -n 0"
+BATCHING_PROBE = "multiple KeyUpdate messages"
+RELAY_QUIET = 0.3   # seconds the client must be quiet before the relay writes what it holds
 
 # What the list must cover (each a `covers` word some block carries).
 COVERAGE = ("sanity12", "sanity13", "ems", "renegotiation", "clienthello", "ccs", "finished", "record-size",
@@ -365,8 +379,76 @@ def pems_dir():
     return _pems[0]
 
 
-def run_entry(e, echo):
-    """(rc, tlsfuzzer's output, our server's output, our server's exit status if it died, else None)."""
+class Relay:
+    """Carries connections from a port of its own to the server's, one at a time: the server's bytes
+    back at once, and the client's held until the client has been quiet for RELAY_QUIET seconds,
+    then written in one send, so that the server's next read takes all the records the client sent
+    together."""
+
+    def __init__(self, server_port):
+        self.server_port = server_port
+        self.listener = socket.socket()
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(8)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                c, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                self.carry(c)
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+    def carry(self, c):
+        s = socket.create_connection(("127.0.0.1", self.server_port))
+
+        def back():
+            try:
+                while True:
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    c.sendall(d)
+                c.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        t = threading.Thread(target=back, daemon=True)
+        t.start()
+        held = b""
+        c.settimeout(RELAY_QUIET)
+        try:
+            while True:
+                try:
+                    d = c.recv(65536)
+                except socket.timeout:
+                    if held:
+                        s.sendall(held)
+                        held = b""
+                    continue
+                if not d:
+                    s.sendall(held)
+                    s.shutdown(socket.SHUT_WR)
+                    break
+                held += d
+            t.join(SCRIPT_TIMEOUT)
+        finally:
+            s.close()
+
+    def close(self):
+        self.listener.close()
+
+
+def run_entry(e, echo, relay=False, drop=()):
+    """(rc, tlsfuzzer's output, our server's output, our server's exit status if it died, else None).
+    With `relay`, the script reaches the server through a Relay; `drop` names server options left out."""
     port = base.free_port()
     # `no-http` on a block's server line asks for the plain echo (a script that sends records of each
     # length and expects each back); every other block's server answers as a web server.
@@ -374,17 +456,20 @@ def run_entry(e, echo):
     ours = [echo, "server", "--keep-serving"] + http + ["--versions", "13,12",
             "--chain", os.path.join(PKI, e.kind + "-leaf.der"), "--key", os.path.join(PKI, e.kind + "-leaf.pkcs8"),
             "--name", KINDS[e.kind]] + \
-        [o.replace("@PKI@", PKI) for o in e.server if o != "no-http"] + [str(port)]
+        [o.replace("@PKI@", PKI) for o in e.server if o != "no-http" and o not in drop] + [str(port)]
     srv_out = tempfile.TemporaryFile()
     srv = subprocess.Popen(ours, stdout=srv_out, stderr=subprocess.STDOUT)
     name = container_name()
+    via = None
     try:
         if not base.wait_listening(port, srv):
             srv_out.seek(0)
             return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace"), srv.poll()
+        if relay:
+            via = Relay(port)
         cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", "%s:/pki:ro,z" % pems_dir(),
                IMAGE, "python3",
-               "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(port)] + e.args
+               "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(via.port if via else port)] + e.args
         for probe in sorted(e.excludes):
             cmd += ["-e", probe]
         try:
@@ -393,6 +478,8 @@ def run_entry(e, echo):
         except subprocess.TimeoutExpired as t:
             rc, out = 124, (t.stdout or b"").decode("utf-8", "replace") + "\n(timed out)"
     finally:
+        if via is not None:
+            via.close()
         subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
         # --keep-serving never exits by itself, so a server that is gone by now died under the script.
         died = srv.poll()
@@ -602,6 +689,45 @@ def plant_run(name, entries, args):
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def batching_problems(entries):
+    """The BATCHING block is listed, and its server is fed a record at a time."""
+    e = [x for x in entries if x.key == BATCHING]
+    if len(e) != 1:
+        return ["BATCHING names %r, which the list has %d times" % (BATCHING, len(e))]
+    if "--feed-records" not in e[0].server:
+        return ["%s: its server is not given --feed-records, so its result depends on how the script's "
+                "records are batched into the server's reads" % BATCHING]
+    return []
+
+
+def batching_run(entries, echo):
+    """Through a relay that hands the server what the client sent together in one write: the block as
+    listed must match its pin, and without --feed-records it must differ, BATCHING_PROBE failing."""
+    problems = batching_problems(entries)
+    if problems:
+        print("batching: " + problems[0])
+        return 1
+    # The probe alone (the relay holds every flight of every conversation, which is slow), its
+    # result pinned as a pass.
+    e = copy.copy([x for x in entries if x.key == BATCHING][0])
+    e.args = e.args + [BATCHING_PROBE]
+    e.totals, e.fails, e.because = (1, 1, 0), [], {}
+    rc, out, _, died = run_entry(e, echo, relay=True)
+    good = compare(e, rc, out, died)
+    rc, out, _, died = run_entry(e, echo, relay=True, drop=("--feed-records",))
+    bad = compare(e, rc, out, died)
+    if good:
+        print("batching: %s differs from its pin with its records read together (%s)" % (e.key, good[0]))
+        return 1
+    if not any(BATCHING_PROBE in d for d in bad):
+        print("batching: %s without --feed-records, its records read together, did not fail %r (%s): the relay "
+              "did not batch them, and nothing was measured" % (e.key, BATCHING_PROBE, bad[0] if bad else "matched"))
+        return 1
+    print("batching: %s matches its pin with its records read together, and without --feed-records differs (%s)"
+          % (e.key, [d for d in bad if BATCHING_PROBE in d][0][:120]))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--echo", default=os.path.join(ROOT, "build/linux/release/apps/examples/echo"))
@@ -609,12 +735,14 @@ def main():
     ap.add_argument("-j", type=int, default=4)
     ap.add_argument("--discover", action="store_true")
     ap.add_argument("--plant")
+    ap.add_argument("--batching", action="store_true")
     ap.add_argument("--anchors", action="store_true")
     args = ap.parse_args()
     entries, notrun, problems = read_list()
     if args.anchors:
         problems += floor_problems(entries)
         problems += plant_problems(entries)
+        problems += batching_problems(entries)
         problems += images_problems("tlsfuzzer")
         for p in problems:
             print("tlsfuzzer: %s" % p, file=sys.stderr)
@@ -642,6 +770,8 @@ def main():
         return 1
     if args.plant:
         return plant_run(args.plant, entries, args)
+    if args.batching:
+        return batching_run(entries, args.echo)
     chosen = [e for e in entries if not args.only or args.only in e.key]
     if not chosen:
         print("tlsfuzzer: --only %r matches no script" % args.only, file=sys.stderr)

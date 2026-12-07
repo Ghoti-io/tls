@@ -53,6 +53,12 @@
  *   --pha MODE       ask for a client certificate once the handshake is done,
  *                    request or require, if the client offered post-handshake
  *                    authentication (server, with --post-handshake-auth)
+ *   --feed-records   hand the library one record at a time, and send what it
+ *                    queued after each, rather than all one read returned:
+ *                    what the peer gets back then depends on its records
+ *                    alone, not on how they were batched into reads (a run
+ *                    of KeyUpdate requests read together is answered once,
+ *                    as RFC 8446 section 4.6.3 allows; fed apart, each is)
  *   --pha-path TEXT  with --pha and --http: ask when a request containing TEXT
  *                    arrives, rather than at once, and answer it once the
  *                    client's answer is in (server)
@@ -257,6 +263,7 @@ typedef struct Options {
   int no_echo;
   int keep_serving;
   int http;
+  int feed_records;
   GTLS_ClientAuthMode client_auth;
   int post_handshake_auth;
   GTLS_ClientAuthMode pha;
@@ -432,6 +439,10 @@ static int parse_options(int argc, char ** argv, Options * o) {
     }
     if (word_is(a, "--http")) {
       o->http = 1;
+      continue;
+    }
+    if (word_is(a, "--feed-records")) {
+      o->feed_records = 1;
       continue;
     }
     if (word_is(a, "--rekey")) {
@@ -741,6 +752,56 @@ static void linger_close(int fd) {
     }
     if (recv(fd, sink, sizeof sink, 0) <= 0) {
       return;
+    }
+  }
+}
+
+/** Where the bytes handed to the library stand against the peer's records (--feed-records). */
+typedef struct {
+  unsigned char head[5];
+  size_t have; /* header bytes of the record in progress handed over so far */
+  size_t left; /* its body bytes still to come, once the header is whole */
+} RecordCut;
+
+/** How many of the @p len bytes at @p p belong to the record in progress, its header included. */
+static size_t record_span(const RecordCut * rc, const unsigned char * p, size_t len) {
+  unsigned char head[5];
+  size_t have = rc->have;
+  size_t i = 0;
+  size_t body;
+
+  if (have == sizeof head) {
+    return len < rc->left ? len : rc->left;
+  }
+  memcpy(head, rc->head, have);
+  while (have < sizeof head && i < len) {
+    head[have++] = p[i++];
+  }
+  if (have < sizeof head) {
+    return len;
+  }
+  body = ((size_t)head[3] << 8) | head[4];
+  return len - i < body ? len : i + body;
+}
+
+/** Count the @p n bytes at @p p as handed to the library. */
+static void record_advance(RecordCut * rc, const unsigned char * p, size_t n) {
+  size_t i = 0;
+
+  while (i < n) {
+    if (rc->have < sizeof rc->head) {
+      rc->head[rc->have++] = p[i++];
+      if (rc->have == sizeof rc->head) {
+        rc->left = ((size_t)rc->head[3] << 8) | rc->head[4];
+      }
+    } else {
+      size_t k = n - i < rc->left ? n - i : rc->left;
+
+      rc->left -= k;
+      i += k;
+    }
+    if (rc->have == sizeof rc->head && rc->left == 0) {
+      rc->have = 0;
     }
   }
 }
@@ -1065,6 +1126,7 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
   int status = 1;
   int closed = 0;
   int pha_asked = 0;
+  RecordCut cut = {{0}, 0, 0};
 
   if (o->server ? gtls_conn_new_server(context, &conn) != GTLS_OK
                 : gtls_conn_new(context, o->server_name, strlen(o->server_name), &conn) != GTLS_OK) {
@@ -1247,8 +1309,12 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
     off = 0;
     while (off < (size_t)n) {
       size_t used = 0;
-      GTLS_Result r = gtls_conn_stream_feed(conn, buf + off, (size_t)n - off, now, &used);
+      size_t take = o->feed_records ? record_span(&cut, buf + off, (size_t)n - off) : (size_t)n - off;
+      GTLS_Result r = gtls_conn_stream_feed(conn, buf + off, take, now, &used);
 
+      if (o->feed_records) {
+        record_advance(&cut, buf + off, used);
+      }
       off += used;
       if (o->server) {
         for (;;) {
@@ -1280,6 +1346,11 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       }
       if (used == 0) {
         break;
+      }
+      /* A whole record is in: what it made the library queue goes before the next is fed. */
+      if (o->feed_records && cut.have == 0 && flush_out(conn, fd) != 0 && !gtls_conn_is_failed(conn)) {
+        say_err("failed\nwrite error\n");
+        goto done;
       }
     }
     if (gtls_conn_is_failed(conn)) {

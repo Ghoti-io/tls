@@ -4194,9 +4194,13 @@ totals 11 10 1
 fail handshake with invalid 0-RTT and unknown version (downgrade to TLS 1.2)	handshake_failure
 because handshake_failure	the probe's ClientHello has no suite this server builds (RSA key transport, CBC and finite-field DHE are not built; RFC 9325 section 4.2) or no extended_master_secret (required, as RFC 9325 section 3 asks; RFC 7627 section 5.3 lets a server abort), and either ends the handshake with handshake_failure
 
+# --feed-records: "multiple KeyUpdate messages" sends 32 requests and expects 32 answers (no
+# --coalescing). RFC 8446 section 4.6.3 lets a server answer requests read together with one
+# update, and this one does; how many of the 32 a read takes depends on the host's timing, so the
+# server is handed one record at a time and answers each. tlsfuzzer_gate.py --batching shows it.
 script test-tls13-keyupdate.py
 args -n 0
-server rsa
+server rsa --feed-records
 covers keyupdate
 totals 270 270 0
 

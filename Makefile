@@ -634,7 +634,9 @@ tlsfuzzer-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, on
 	@status=0; for p in tls12-server-ems-required tls12-early-ccs tls13-ccs-anywhere tls12-server-finished tls13-server-finished \
 		cv-empty-signature client-cv-label pha-server-transcript require-alert; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/tlsfuzzer_gate.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
-	done; exit $$status
+	done; \
+	LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/tlsfuzzer_gate.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --batching || status=1; \
+	exit $$status
 
 ####################################################################
 # BoringSSL's test runner
