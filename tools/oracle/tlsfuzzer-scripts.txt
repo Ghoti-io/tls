@@ -3292,14 +3292,18 @@ fail maximum size without fragmentation: max fragment - 16331B extension	decode_
 fail maximum size: max fragment - 65381B extension	decode_error
 because decode_error	a ClientHello past GTLS_Limits::max_client_hello (16384 bytes of body by default), a cap on what a peer can make the server hold before it has authenticated anything; RFC 8446 section 4.1.2 and RFC 5246 section 7.4.1.2 bound a hello only by its length fields, and a cap reached is decode_error here
 
+# -t 30: each of the two length scripts makes 16386 connections and gives each reply 5 seconds by
+# default. A host loaded by other work has run one probe past that, once in 16386, in each
+# script, while the server answered every connection measured under load within 0.1 seconds. A
+# server that does not answer still fails, after 30 seconds instead of 5.
 script test-lengths.py
-args -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 --extra-exts -M -n 0
+args -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 --extra-exts -M -n 0 -t 30
 server rsa no-http
 covers record-size
 totals 16386 16386 0
 
 script test-tls13-lengths.py
-args -n 0
+args -n 0 -t 30
 server rsa no-http
 covers record-size
 totals 16386 16386 0
