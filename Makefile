@@ -390,7 +390,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 .PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
 .PHONY: check-bogo bogo-plants ct-plants
-.PHONY: all install test test-quiet test-asan test-valgrind test-valgrind-quiet test-watch uninstall watch
+.PHONY: all install test test-quiet test-asan test-tsan test-tsan-threads check-tsan-plants test-valgrind test-valgrind-quiet test-watch uninstall watch
 .PHONY: all-debug install-debug test-debug test-valgrind-debug test-watch-debug uninstall-debug watch-debug
 .PHONY: fuzz fuzz-clean
 
@@ -935,6 +935,96 @@ test-asan: $(ASAN_TEST_EXECUTABLES) ## Build with ASan+UBSan and run the tests
 	@printf '\nASan+UBSan suite clean.\n'
 
 ####################################################################
+# ThreadSanitizer, in its own tree
+####################################################################
+
+# The library starts no thread. What it promises (documentation/design.md,
+# "Threads") is that a context and a session are read-only once made, so
+# connections from one context run on as many threads as the caller likes.
+# testThreads holds handshakes on several threads from shared contexts; the
+# other tests run one thread and can report nothing, and are run anyway: the
+# test that matters is the one that grows a thread later, and a list of "the
+# threaded tests" is a list someone has to remember to extend.
+#
+# Each thread also runs inside cutil (the allocator), security (the
+# primitives) and certificate (the trust store, the keys), and the code
+# ThreadSanitizer did not instrument is invisible to it. So every Ghoti.io
+# library a test program loads has to be built with ThreadSanitizer too:
+# tools/tsan/require-tsan-deps.sh refuses the run, naming the library and
+# the invocation that builds it, rather than report a clean result it could
+# not see. tools/tsan/check-tsan-plants.sh (make check-tsan-plants) plants a
+# write to a shared context and to a shared session and shows the gate
+# reports each.
+#
+# No LD_PRELOAD of the runtime: -fsanitize=thread puts libtsan first in each
+# program's NEEDED list. LD_PRELOAD is cleared, because a desktop-wide
+# preload inherited from the session gets ahead of the runtime.
+TSAN_FLAGS := -fsanitize=thread -fno-omit-frame-pointer -g -O1
+TSAN_BUILD_DIR := ./build/$(BUILD)-tsan
+TSAN_OBJ_DIR := $(TSAN_BUILD_DIR)/objects
+TSAN_FLAGS_STAMP := $(TSAN_OBJ_DIR)/.flags
+TSAN_APP_DIR := $(TSAN_BUILD_DIR)/apps
+TSAN_LIBOBJECTS := $(patsubst src/%.c,$(TSAN_OBJ_DIR)/%.o,$(SOURCES))
+TSAN_DEPFILES := $(TSAN_LIBOBJECTS:.o=.d) \
+    $(foreach pair,$(TEST_PAIRS),$(TSAN_OBJ_DIR)/tests/$(basename $(notdir $(word 1,$(subst |, ,$(pair))))).d)
+-include $(TSAN_DEPFILES)
+TSAN_ARCHIVE := $(TSAN_APP_DIR)/$(STATIC_TARGET)
+TSAN_TLSLIBRARY := -Wl,--whole-archive $(TSAN_ARCHIVE) -Wl,--no-whole-archive $(DEP_LIBS)
+TSAN_CFLAGS := $(CFLAGS) $(TSAN_FLAGS) -DGTLS_BUILD -fPIC
+TSAN_CXXFLAGS := $(CXXFLAGS) $(TSAN_FLAGS)
+TSAN_LDFLAGS := $(LDFLAGS) $(TSAN_FLAGS)
+
+$(TSAN_OBJ_DIR)/%.o: src/%.c $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CC) $(TSAN_CFLAGS) $(INCLUDE) -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+$(TSAN_ARCHIVE): $(TSAN_LIBOBJECTS)
+	@mkdir -p $(@D)
+	@rm -f $@
+	ar rcs $@ $^
+
+$(TSAN_OBJ_DIR)/tests/%.o: tests/%.cpp $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(TSAN_CXXFLAGS) $(INCLUDE) -Itests -DGTLS_TEST_DATA=\"$(TEST_DATA)\" -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+$(TSAN_OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(TSAN_FLAGS_STAMP) | $(LIBVER_GEN)
+	@mkdir -p $(@D)
+	$(CXX) $(TSAN_CXXFLAGS) $(INCLUDE) -Itests -DGTLS_TEST_DATA=\"$(TEST_DATA)\" -c $< -MMD -MP -MF $(@:.o=.d) -o $@
+
+define tsan-test-executable-rule
+TSAN_TEST_OBJ_$1 := $(TSAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
+
+$(TSAN_APP_DIR)/$2$(EXE_EXTENSION): $$(TSAN_TEST_OBJ_$1) $(TSAN_ARCHIVE)
+	@mkdir -p $$(@D)
+	$(CXX) $(TSAN_CXXFLAGS) -o $$@ $$(TSAN_TEST_OBJ_$1) $(TSAN_LDFLAGS) $(TSAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+endef
+
+$(foreach pair,$(TEST_PAIRS),\
+	$(eval $(call tsan-test-executable-rule,$(word 1,$(subst |, ,$(pair))),$(word 2,$(subst |, ,$(pair))))))
+
+TSAN_TEST_EXECUTABLES := $(addprefix $(TSAN_APP_DIR)/,$(addsuffix $(EXE_EXTENSION),$(TEST_NAMES)))
+# halt_on_error: the first report ends the program with exitcode, so a race
+# is a failed test binary rather than a warning in a passing log.
+TSAN_RUN_OPTIONS := halt_on_error=1 exitcode=66 second_deadlock_stack=1
+
+test-tsan: $(TSAN_TEST_EXECUTABLES) ## Build with ThreadSanitizer and run the tests (every Ghoti.io dependency in PREFIX built with it too)
+	@sh tools/tsan/require-tsan-deps.sh $(TSAN_APP_DIR)/testThreads$(EXE_EXTENSION) "$(LIB_INSTALL_PATH)/$(SUITE)"
+	@for test_exe in $(TSAN_TEST_EXECUTABLES); do \
+		printf '\n### ThreadSanitizer %s ###\n\n' "$$(basename $$test_exe)"; \
+		LD_PRELOAD= TSAN_OPTIONS="$(TSAN_RUN_OPTIONS)" \
+		LD_LIBRARY_PATH="$(LIB_INSTALL_PATH)/$(SUITE)" \
+			$$test_exe --gtest_brief=1 || exit 1; \
+	done
+	@printf '\nThreadSanitizer suite clean.\n'
+
+test-tsan-threads: $(TSAN_APP_DIR)/testThreads$(EXE_EXTENSION) ## test-tsan for testThreads alone, the one test that runs threads today
+	@sh tools/tsan/require-tsan-deps.sh $< "$(LIB_INSTALL_PATH)/$(SUITE)"
+	@LD_PRELOAD= TSAN_OPTIONS="$(TSAN_RUN_OPTIONS)" LD_LIBRARY_PATH="$(LIB_INSTALL_PATH)/$(SUITE)" $< --gtest_brief=1
+
+check-tsan-plants: ## Plant a write to a shared context and to a shared session; the ThreadSanitizer gate has to report each (dependencies as test-tsan needs them)
+	@sh tools/tsan/check-tsan-plants.sh "$(PREFIX)"
+
+####################################################################
 # Fuzzing
 ####################################################################
 
@@ -1136,6 +1226,11 @@ $(FLAGS_STAMP): force-flags
 $(ASAN_FLAGS_STAMP): force-flags
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(CC) $(CXX) $(ASAN_CFLAGS) $(ASAN_CXXFLAGS) $(ASAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(ASAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)' > $@.new
+	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
+
+$(TSAN_FLAGS_STAMP): force-flags
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(CC) $(CXX) $(TSAN_CFLAGS) $(TSAN_CXXFLAGS) $(TSAN_LDFLAGS) $(INCLUDE) $(TEST_DATA) $(TSAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)' > $@.new
 	@cmp -s $@.new $@ 2>/dev/null && rm -f $@.new || mv -f $@.new $@
 
 $(CT_FLAGS_STAMP): force-flags

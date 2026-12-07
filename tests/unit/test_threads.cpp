@@ -1,0 +1,223 @@
+/**
+ * @file
+ *
+ * The thread contract (documentation/design.md, "Threads"): a context is
+ * read-only once it is made, so connections from one context may run on as
+ * many threads as the caller likes, each connection on one thread at a time;
+ * a session is read-only once made, so one session may be offered by
+ * connections on several threads at once; and a callback is called on the
+ * thread of the connection it is about, so callbacks of different
+ * connections run at once.
+ *
+ * Here several threads each run handshakes, full and resumed, between
+ * connections made from one client context and one server context, in both
+ * versions, with the server requiring a client certificate, tickets from one
+ * keyring, and a peer policy and identity selection the threads share. Run
+ * plain, it shows the outcome of each handshake is what one thread alone
+ * would see. Run under ThreadSanitizer (make test-tsan), it is the test that
+ * finds a write to shared state; tools/tsan/check-tsan-plants.sh plants such
+ * a write and shows the gate reports it.
+ *
+ * Copyright 2026 by Corey Pennycuff
+ */
+
+#include "clientauth.h"
+
+#include <atomic>
+#include <memory>
+#include <sstream>
+#include <thread>
+
+using namespace gtlstest;
+
+namespace {
+
+const unsigned kThreads = 4;
+const unsigned kRounds = 6;   /* per thread: full handshakes and resumptions in turn */
+
+/** A peer policy and an identity selection that count their calls, safe to call from any thread. */
+std::atomic<unsigned> policy_calls{0};
+std::atomic<unsigned> select_calls{0};
+
+int count_policy(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
+  (void)user;
+  (void)conn;
+  policy_calls.fetch_add(1, std::memory_order_relaxed);
+  return peer->count != 0 ? 1 : 0;
+}
+
+int count_select(void * user, const GTLS_Conn * conn, const GTLS_CertRequestInfo * info, size_t * choice) {
+  (void)user;
+  (void)conn;
+  (void)info;
+  select_calls.fetch_add(1, std::memory_order_relaxed);
+  *choice = 0;
+  return 1;
+}
+
+/** Carry what @p from has to send into @p to; the bytes carried, or SIZE_MAX on an error. */
+size_t carry(GTLS_Conn * from, GTLS_Conn * to, int64_t now) {
+  const unsigned char * p = nullptr;
+  size_t n = 0;
+  if (gtls_conn_stream_output(from, &p, &n) != GTLS_OK) {
+    return SIZE_MAX;
+  }
+  size_t at = 0;
+  while (at < n) {
+    size_t used = 0;
+    if (gtls_conn_stream_feed(to, p + at, n - at, now, &used) != GTLS_OK || used == 0) {
+      break;
+    }
+    at += used;
+  }
+  if (gtls_conn_stream_consume(from, n) != GTLS_OK) {
+    return SIZE_MAX;
+  }
+  return n;
+}
+
+/** Read what @p c has for the application into @p got. */
+void drain(GTLS_Conn * c, Bytes & got) {
+  unsigned char buf[1024];
+  for (;;) {
+    size_t n = 0;
+    if (gtls_conn_read(c, buf, sizeof buf, &n) != GTLS_OK || n == 0) {
+      return;
+    }
+    got.insert(got.end(), buf, buf + n);
+  }
+}
+
+/**
+ * One handshake between new connections from the shared contexts, the
+ * client offering @p offer (or nothing), then a message each way. Returns
+ * what went wrong, or an empty string.
+ */
+std::string one(const GTLS_Context * cctx, const GTLS_Context * sctx, const std::string & host,
+    const GTLS_Session * offer, int64_t now, unsigned tag) {
+  GTLS_Conn * c = nullptr;
+  GTLS_Conn * s = nullptr;
+  std::ostringstream why;
+  if (gtls_conn_new(cctx, host.data(), host.size(), &c) != GTLS_OK ||
+      gtls_conn_new_server(sctx, &s) != GTLS_OK) {
+    why << "new connections";
+  } else if (offer != nullptr && gtls_conn_set_session(c, offer, now) != GTLS_OK) {
+    why << "offering the session";
+  } else if (gtls_conn_start(c) != GTLS_OK || gtls_conn_start(s) != GTLS_OK) {
+    why << "starting";
+  } else {
+    Bytes cgot, sgot;
+    for (int i = 0; i < 64; i++) {
+      size_t a = carry(c, s, now);
+      size_t b = carry(s, c, now);
+      if (a == SIZE_MAX || b == SIZE_MAX) {
+        why << "carrying";
+        break;
+      }
+      drain(s, sgot);
+      drain(c, cgot);
+      if (a == 0 && b == 0) {
+        break;
+      }
+    }
+    GTLS_ClientAuthStatus st = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+    const Bytes ping = pattern(300, tag);
+    const Bytes pong = pattern(200, tag + 1000u);
+    size_t w = 0;
+    if (!why.str().empty()) {
+    } else if (!gtls_conn_is_connected(c) || !gtls_conn_is_connected(s)) {
+      why << "not connected: client " << result_name(gtls_conn_failure(c)) << ", server "
+          << result_name(gtls_conn_failure(s));
+    } else if (gtls_conn_client_auth(s, &st, nullptr) != GTLS_OK || st != GTLS_CLIENT_AUTH_AUTHENTICATED) {
+      why << "the server's client-auth status is " << static_cast<int>(st);
+    } else if ((gtls_conn_resumed(c) != 0) != (offer != nullptr) || (gtls_conn_resumed(s) != 0) != (offer != nullptr)) {
+      why << "resumed " << gtls_conn_resumed(c) << "/" << gtls_conn_resumed(s) << " with "
+          << (offer != nullptr ? "an offer" : "no offer");
+    } else if (gtls_conn_write(c, ping.data(), ping.size(), &w) != GTLS_OK || w != ping.size() ||
+        gtls_conn_write(s, pong.data(), pong.size(), &w) != GTLS_OK || w != pong.size()) {
+      why << "writing";
+    } else {
+      carry(c, s, now);
+      carry(s, c, now);
+      drain(s, sgot);
+      drain(c, cgot);
+      if (sgot != ping || cgot != pong) {
+        why << "the messages arrived as " << sgot.size() << " and " << cgot.size() << " bytes";
+      }
+    }
+  }
+  gtls_conn_free(c);
+  gtls_conn_free(s);
+  return why.str();
+}
+
+struct Shared {
+  ClientCa ca{"client", 11};
+  std::unique_ptr<Cred> leaf = ca.leaf();
+  Mtls<Pair> m{GTLS_CLIENT_AUTH_REQUIRE, {ca.root}};
+  GTLS_Session * session = nullptr;   /* from the first handshake: offered by every thread */
+
+  explicit Shared(bool v12) {
+    if (v12) {
+      m.p.ccfg.versions = GTLS_VERSION_TLS12;
+      m.p.scfg.versions = GTLS_VERSION_TLS12;
+    }
+    m.identities({leaf.get()});
+    m.p.keys = {tkey(1)};
+    m.p.scfg.peer_policy = &count_policy;
+    m.p.ccfg.select_identity = &count_select;
+  }
+  ~Shared() { gtls_session_free(session); }
+  Shared(const Shared &) = delete;
+  Shared & operator=(const Shared &) = delete;
+};
+
+class Threads : public ::testing::TestWithParam<bool> {};
+
+TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsAtOnce) {
+  Shared sh(GetParam());
+  ASSERT_EQ(sh.m.go(), GTLS_OK);
+  ASSERT_TRUE(sh.m.p.connected()) << sh.m.why();
+  ASSERT_GT(gtls_conn_session_count(sh.m.p.c.conn), 0u);
+  ASSERT_EQ(gtls_conn_session(sh.m.p.c.conn, 0, &sh.session), GTLS_OK);
+  const unsigned policy_before = policy_calls.load();
+  const unsigned select_before = select_calls.load();
+
+  std::vector<std::string> errors(kThreads);
+  std::vector<std::thread> threads;
+  const GTLS_Context * cctx = sh.m.p.c.ctx;
+  const GTLS_Context * sctx = sh.m.p.s.ctx;
+  const std::string host = sh.m.p.host;
+  const int64_t now = sh.m.p.now;
+  const GTLS_Session * offer = sh.session;
+  for (unsigned t = 0; t < kThreads; t++) {
+    threads.emplace_back([&, t] {
+      for (unsigned r = 0; r < kRounds && errors[t].empty(); r++) {
+        std::string e = one(cctx, sctx, host, (r & 1u) != 0 ? offer : nullptr, now, t * 100u + r);
+        if (!e.empty()) {
+          errors[t] = "round " + std::to_string(r) + ": " + e;
+        }
+      }
+    });
+  }
+  for (std::thread & th : threads) {
+    th.join();
+  }
+  for (unsigned t = 0; t < kThreads; t++) {
+    EXPECT_EQ(errors[t], "") << "thread " << t;
+  }
+  /* Every handshake, full or resumed, ran the server's policy once; every
+   * full one asked the client which identity to send. */
+  EXPECT_EQ(policy_calls.load() - policy_before, kThreads * kRounds);
+  EXPECT_EQ(select_calls.load() - select_before, kThreads * ((kRounds + 1u) / 2u));
+}
+
+INSTANTIATE_TEST_SUITE_P(BothVersions, Threads, ::testing::Values(false, true),
+    [](const ::testing::TestParamInfo<bool> & i) { return std::string(i.param ? "Tls12" : "Tls13"); });
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

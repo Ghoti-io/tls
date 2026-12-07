@@ -1,0 +1,4 @@
+# name	file	text removed	text put in its place (see check-tsan-plants.sh)
+# SPDX-License-Identifier: LGPL-3.0-only
+tsan-context-written	src/server/server.c	  c->state = GTLS_STATE_S_WAIT_CH;\n  return GTLS_OK;	  c->state = GTLS_STATE_S_WAIT_CH;\n  *(volatile uint32_t *)&((GTLS_Context *)c->context)->ticket_lifetime = c->context->ticket_lifetime;\n  return GTLS_OK;
+tsan-session-written	src/session/session.c	  if (session->version == 0x0304u) {\n    if ((c->context->versions	  *(volatile uint16_t *)&((GTLS_Session *)session)->version = session->version;\n  if (session->version == 0x0304u) {\n    if ((c->context->versions
