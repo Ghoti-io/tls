@@ -1025,6 +1025,77 @@ TEST(EarlyClient, NoEarlyDataOnceTheServerHasBegunToAnswer) {
   EXPECT_EQ(read_early(a.p.s.conn).size(), 10u);
 }
 
+namespace {
+
+/**
+ * @p wire, whose first record is a plaintext ServerHello (or
+ * HelloRetryRequest), with @p ext appended to that message's extensions and
+ * the three lengths around it grown to match.
+ */
+Bytes with_hello_ext(const Bytes & wire, const Bytes & ext) {
+  Bytes out = wire;
+  if (out.size() < 9 || out[0] != 22 || out[5] != GTLS_HS_SERVER_HELLO) {
+    ADD_FAILURE() << "no ServerHello record first";
+    return out;
+  }
+  const size_t msg_len = (static_cast<size_t>(out[6]) << 16) | (static_cast<size_t>(out[7]) << 8) | out[8];
+  const size_t sid = out[9 + 2 + 32];
+  const size_t ext_len_at = 9 + 2 + 32 + 1 + sid + 2 + 1;
+  const size_t end = 9 + msg_len;
+  out.insert(out.begin() + static_cast<long>(end), ext.begin(), ext.end());
+  const size_t n = ext.size();
+  const size_t ext_len = ((static_cast<size_t>(out[ext_len_at]) << 8) | out[ext_len_at + 1]) + n;
+  out[ext_len_at] = static_cast<unsigned char>(ext_len >> 8);
+  out[ext_len_at + 1] = static_cast<unsigned char>(ext_len);
+  const size_t ml = msg_len + n;
+  out[6] = static_cast<unsigned char>(ml >> 16);
+  out[7] = static_cast<unsigned char>(ml >> 8);
+  out[8] = static_cast<unsigned char>(ml);
+  const size_t rl = ((static_cast<size_t>(out[3]) << 8) | out[4]) + n;
+  out[3] = static_cast<unsigned char>(rl >> 8);
+  out[4] = static_cast<unsigned char>(rl);
+  return out;
+}
+
+}  // namespace
+
+// RFC 8446 section 4.2: early_data, which the client offered, is not
+// specified for a ServerHello or a HelloRetryRequest (only for
+// EncryptedExtensions), so echoing it there is illegal_parameter;
+// post_handshake_auth, which this client does not offer, is
+// unsupported_extension. The parser names neither, so both reach the client
+// as extensions it does not know, and offered-or-not decides the alert.
+TEST(EarlyClient, AServerHelloOrRetryEchoingEarlyDataIsAnIllegalParameter) {
+  const GTLS_Group p256 = GTLS_GROUP_SECP256R1;
+  for (int hrr = 0; hrr < 2; hrr++) {
+    for (unsigned type : {GTLS_EXT_EARLY_DATA, GTLS_EXT_POST_HANDSHAKE_AUTH, 0u}) {
+      SCOPED_TRACE(std::to_string(hrr) + "/" + std::to_string(type));
+      EEnv e;
+      if (hrr != 0) {
+        e.p.scfg.groups = &p256;   /* the client's first share is X25519: a retry */
+        e.p.scfg.group_count = 1;
+      }
+      Held h;
+      ASSERT_NO_FATAL_FAILURE(prime(e, h));
+      ASSERT_NO_FATAL_FAILURE(again_early(e.p, h.s, pattern(10, 1)));
+      e.p.carry(e.p.c, e.p.s, 0);
+      Bytes wire = stream_out(e.p.s.conn);
+      /* Type 0 is the control: the same bytes, untouched, are taken. */
+      Bytes fed = type == 0 ? wire : with_hello_ext(wire, SimServer::ext(type, Bytes()));
+      size_t used = 0;
+      GTLS_Result r = gtls_conn_stream_feed(e.p.c.conn, fed.data(), fed.size(), e.p.now, &used);
+      if (type == 0) {
+        EXPECT_EQ(r, GTLS_OK);
+        EXPECT_EQ(gtls_conn_retried(e.p.c.conn), hrr) << "the record was the message meant";
+        continue;
+      }
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+      EXPECT_EQ(gtls_conn_alert(e.p.c.conn), type == GTLS_EXT_EARLY_DATA
+          ? GTLS_ALERT_ILLEGAL_PARAMETER : GTLS_ALERT_UNSUPPORTED_EXTENSION);
+    }
+  }
+}
+
 TEST(EarlyClient, TheMessageInterfaceHasNoEarlyWrite) {
   std::unique_ptr<Cred> cred = ed_cred();
   Replay rp;
