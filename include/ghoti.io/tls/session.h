@@ -182,6 +182,7 @@ typedef struct GTLS_SessionInfo {
   uint32_t lifetime;              ///< Seconds it is good for: what the server said, at most seven days; for a TLS 1.2 session without a lifetime (a session id, or a ticket whose hint was 0), ::GTLS_SESSION12_ID_LIFETIME.
   int64_t expires;                ///< ::received plus ::lifetime, saturating at INT64_MAX (a parsed session never needs it to).
   uint32_t max_early_data;        ///< What the server would accept as early data, in bytes; 0 if the ticket permits none, and always 0 for TLS 1.2. A client sends it with ::gtls_conn_write_early.
+  int client_authenticated;       ///< 1 when the handshake the session came from authenticated this client (::GTLS_CLIENT_AUTH_AUTHENTICATED): resuming it presents the same identity again, so it is offered only from a context that holds an identity with the same certificate (::gtls_conn_set_session), and a resumed connection reports that identity.
 } GTLS_SessionInfo;
 
 /** @brief Wipe and free a session. NULL is allowed. */
@@ -200,9 +201,10 @@ GTLS_API GTLS_Result gtls_session_info(const GTLS_Session * session,
 /**
  * @brief Write the session as bytes a later process can hand to ::gtls_session_parse.
  *
- * Version 2: a version byte, the fields (the protocol version among them),
+ * Version 3: a version byte, the fields (the protocol version among them),
  * the secret (a TLS 1.3 session's PSK, a TLS 1.2 session's master secret), a
- * TLS 1.2 session's id, the ticket, and a SHA-256 digest of all of it that
+ * TLS 1.2 session's id, the ticket, whether the session authenticated the
+ * client and the SHA-256 of the certificate it sent, and a SHA-256 digest of all of it that
  * catches damage (it is not a MAC: whoever can write the blob can write the
  * digest, and whoever can read it has the secret). The caller protects the
  * blob.
@@ -231,9 +233,11 @@ GTLS_API GTLS_Result gtls_session_serialize(const GTLS_Session * session,
  *   does not fit, a digest that differs, a suite not of the protocol version,
  *   a secret of the wrong size for the suite, a TLS 1.2 session with both a
  *   ticket and a session id or neither, a received time so late that adding
- *   the lifetime would overflow); ::GTLS_ERR_UNSUPPORTED (a blob version
+ *   the lifetime would overflow, a client-authentication flag other than 0
+ *   or 1, or a certificate digest without it); ::GTLS_ERR_UNSUPPORTED (a blob version
  *   this library does not read, checked before the length: version 1, the
- *   layout before TLS 1.2 sessions, or one it never wrote); ::GTLS_ERR_LIMIT;
+ *   layout before TLS 1.2 sessions; version 2, the layout before a session
+ *   recorded its client's identity; or one it never wrote); ::GTLS_ERR_LIMIT;
  *   ::GTLS_ERR_INVALID (@p data or @p out NULL); ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,

@@ -720,7 +720,9 @@ TEST(Ticket, SealedStateComesBackExactlyAndOnlyUnderTheRightKey) {
     Bytes longer(ticket, ticket + n);
     longer.push_back(0);
     EXPECT_EQ(t_ticket_open(keys, 1, 500, longer.data(), longer.size(), &back), GTLS_ERR_MISMATCH);
-    EXPECT_EQ(t_ticket_open(keys, 1, 500, ticket, GTLS_TICKET_MAX + 1, &back), GTLS_ERR_MISMATCH);
+    Bytes padded(ticket, ticket + n);
+    padded.resize(GTLS_TICKET_MAX + 1, 0);
+    EXPECT_EQ(t_ticket_open(keys, 1, 500, padded.data(), padded.size(), &back), GTLS_ERR_MISMATCH);
   }
 }
 
@@ -914,7 +916,11 @@ GTLS_Result open_bytes(const GTLS_TicketKey & key, const Bytes & ticket, int64_t
   if (!ticket.empty()) {
     std::memcpy(copy.get(), ticket.data(), ticket.size());
   }
-  return t_ticket_open(&key, 1, now, copy.get(), ticket.size(), &back);
+  GTLS_Result r = t_ticket_open(&key, 1, now, copy.get(), ticket.size(), &back);
+  if (r == GTLS_OK) {
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
+  }
+  return r;
 }
 
 }  // namespace
@@ -1073,13 +1079,36 @@ TEST(Ticket, TheLengthBoundsAreExactAndALongTicketIsRefusedBeforeItIsRead) {
     ASSERT_EQ(open_bytes(key, Bytes(ticket.begin(), ticket.begin() + static_cast<long>(n))), GTLS_ERR_MISMATCH)
         << "a ticket of " << n << " bytes";
   }
-  /* A ticket far past the maximum, led by a real key name, would be decrypted into a buffer
-   * the size of the largest state if the length were not looked at first. */
+  /* A ticket past the largest state without an identity, led by a real key name, is opened
+   * in a block of its own (only a state with an identity is that long), and one past what a
+   * NewSessionTicket can carry is refused by its length before anything is read. */
   for (size_t extra : {static_cast<size_t>(1), static_cast<size_t>(100), static_cast<size_t>(5000),
-           static_cast<size_t>(65000)}) {
-    Bytes big = forge(key, Bytes(extra + GTLS_TICKET_MAX, 0x41));
+           static_cast<size_t>(GTLS_TICKET_WIRE_MAX - GTLS_TICKET_MAX),
+           static_cast<size_t>(GTLS_TICKET_WIRE_MAX - GTLS_TICKET_MAX + 1), static_cast<size_t>(65000)}) {
+    Bytes big = forge(key, Bytes(extra + GTLS_TICKET_MAX - 44, 0x41));
     EXPECT_EQ(open_bytes(key, big), GTLS_ERR_MISMATCH) << extra;
   }
+  TestAlloc none;
+  none.fail_at = 0;
+  GTLS_TicketScratch w;
+  std::memset(&w, 0, sizeof w);
+  GTLS_TicketPlain back;
+  const Bytes wire = forge(key, Bytes(GTLS_TICKET_WIRE_MAX - 44, 0x41));
+  ASSERT_EQ(wire.size(), GTLS_TICKET_WIRE_MAX);
+  EXPECT_EQ(gtls_ticket_open(&key, 1, 500, 0x0304, wire.data(), wire.size(), &back, &w, &none.a), GTLS_ERR_OOM)
+      << "the longest a wire carries is decrypted, so it needs its block";
+  Bytes over = forge(key, Bytes(GTLS_TICKET_WIRE_MAX - 43, 0x41));
+  TestAlloc counted;
+  EXPECT_EQ(gtls_ticket_open(&key, 1, 500, 0x0304, over.data(), over.size(), &back, &w, &counted.a),
+      GTLS_ERR_MISMATCH) << "one byte more is refused...";
+  EXPECT_EQ(counted.count, 0) << "...before a block is asked for";
+  TestAlloc control;
+  EXPECT_EQ(gtls_ticket_open(&key, 1, 500, 0x0304, wire.data(), wire.size(), &back, &w, &control.a),
+      GTLS_ERR_MISMATCH) << "the control: the longest is decrypted and its state refused";
+  EXPECT_EQ(control.count, 1);
+  EXPECT_EQ(none.live, 0);
+  EXPECT_EQ(counted.live, 0);
+  EXPECT_EQ(control.live, 0);
 }
 
 TEST(Ticket, AnAuthenticStateThatEndsTooSoonOrClaimsTooMuchIsRefusedAtEveryLength) {
@@ -1335,9 +1364,12 @@ TEST(SessionBlob, AnyByteChangedAnyTruncationAndAnyExtensionIsRefused) {
   doubled.insert(doubled.end(), b.begin(), b.end());
   EXPECT_NE(gtls_session_parse(nullptr, nullptr, doubled.data(), doubled.size(), &out), GTLS_OK);
   Bytes version = b;
-  version[0] = 3;
+  version[0] = 4;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
       << "a blob version this library never wrote";
+  version[0] = 2;
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
+      << "the layout before a session recorded the client's identity is a version this library no longer reads";
   version[0] = 1;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
       << "the layout before TLS 1.2 sessions is a version this library no longer reads";
@@ -1589,7 +1621,7 @@ TEST(SessionBlob, TheLimitOnATicketIsHonouredBeforeAnythingIsAllocated) {
   EXPECT_EQ(gtls_session_parse(nullptr, &l, b.data(), b.size(), &out), GTLS_ERR_LIMIT);
   /* A blob far larger than any limit allows is refused by its length alone. */
   Bytes huge(200000, 7);
-  huge[0] = 2;  /* the current version, so that the length is what refuses it */
+  huge[0] = 3;  /* the current version, so that the length is what refuses it */
   l.max_ticket_bytes = 16384;
   EXPECT_EQ(gtls_session_parse(nullptr, &l, huge.data(), huge.size(), &out), GTLS_ERR_LIMIT);
   gtls_session_free(s);
@@ -1666,7 +1698,11 @@ GTLS_Result open12_bytes(const GTLS_TicketKey & key, const Bytes & ticket, uint1
   if (!ticket.empty()) {
     std::memcpy(copy.get(), ticket.data(), ticket.size());
   }
-  return t_ticket_open(&key, 1, 500, copy.get(), ticket.size(), &back, version);
+  GTLS_Result r = t_ticket_open(&key, 1, 500, copy.get(), ticket.size(), &back, version);
+  if (r == GTLS_OK) {
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
+  }
+  return r;
 }
 
 }  // namespace
@@ -2092,6 +2128,369 @@ TEST(TicketConfig, TheKeyringIsCheckedWhenTheContextIsMade) {
   client.trust = trust.store;
   EXPECT_EQ(gtls_context_new(nullptr, &client, &ctx), GTLS_OK) << "the default count of 1 is harmless there";
   gtls_context_free(ctx);
+}
+
+/* ---------------------------------------- tickets that carry a client identity */
+
+namespace {
+
+const Bytes kPolA = {0x2a, 0x03, 0x04, 0x05};
+const Bytes kPolB = {0x55, 0x1d, 0x20, 0x00, 0x01};
+
+/** An identity for @p p: a leaf of @p leaf_len bytes, two policies, a fingerprint and a date. */
+struct Ident {
+  Bytes leaf;
+  std::vector<Bytes> oids;
+  explicit Ident(size_t leaf_len = 300, std::vector<Bytes> o = {kPolA, kPolB}) : oids(std::move(o)) {
+    leaf = pattern(leaf_len, 5);
+  }
+  void into(GTLS_TicketPlain & p, int explicit_policy = 1, int any = 0) const {
+    p.identity = 1;
+    p.not_after = 1700003600;
+    for (size_t i = 0; i < GTLS_TICKET_FP_LEN; i++) {
+      p.fingerprint[i] = static_cast<unsigned char>(0xa0 + i);
+    }
+    std::memset(&p.policies, 0, sizeof p.policies);
+    p.policies.any_policy = any;
+    p.policies.explicit_policy = explicit_policy;
+    p.policies.count = oids.size();
+    for (size_t i = 0; i < oids.size(); i++) {
+      p.policies.oid[i] = oids[i].data();
+      p.policies.oid_len[i] = oids[i].size();
+    }
+    p.leaf = leaf.data();
+    p.leaf_len = leaf.size();
+  }
+};
+
+/** Seal @p p into a vector of exactly the length gtls_ticket_sealed_len gives. */
+Bytes seal_identity(const GTLS_TicketKey & key, const GTLS_TicketPlain & p) {
+  Bytes out(gtls_ticket_sealed_len(&p));
+  size_t n = 0;
+  EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(4).data(), &p, out.data(), out.size(), &n), GTLS_OK);
+  EXPECT_EQ(n, out.size());
+  return out;
+}
+
+/** The identity of an opened state, as it would be sealed again. */
+void expect_identity(const GTLS_TicketPlain & back, const Ident & id, int explicit_policy, int any) {
+  EXPECT_EQ(back.identity, 1);
+  EXPECT_EQ(back.not_after, 1700003600);
+  for (size_t i = 0; i < GTLS_TICKET_FP_LEN; i++) {
+    ASSERT_EQ(back.fingerprint[i], static_cast<unsigned char>(0xa0 + i)) << i;
+  }
+  EXPECT_EQ(back.policies.any_policy, any);
+  EXPECT_EQ(back.policies.explicit_policy, explicit_policy);
+  ASSERT_EQ(back.policies.count, id.oids.size());
+  for (size_t i = 0; i < id.oids.size(); i++) {
+    EXPECT_EQ(Bytes(back.policies.oid[i], back.policies.oid[i] + back.policies.oid_len[i]), id.oids[i]) << i;
+  }
+  ASSERT_NE(back.id_block, nullptr);
+  EXPECT_EQ(back.leaf, back.id_block) << "the leaf leads the block it owns";
+  EXPECT_EQ(Bytes(back.leaf, back.leaf + back.leaf_len), id.leaf);
+}
+
+/** The identity part of a state as the sealer writes it. */
+Bytes identity_tail(const Bytes & leaf, const std::vector<Bytes> & oids, unsigned flags = 2,
+    long count = -1) {
+  Bytes b;
+  for (int i = 0; i < 8; i++) b.push_back(i < 4 ? 0 : static_cast<unsigned char>(0x30 + i));  /* not_after */
+  for (unsigned i = 0; i < GTLS_TICKET_FP_LEN; i++) b.push_back(static_cast<unsigned char>(0xa0 + i));
+  b.push_back(static_cast<unsigned char>(flags));
+  b.push_back(static_cast<unsigned char>(count < 0 ? oids.size() : static_cast<size_t>(count)));
+  for (const Bytes & o : oids) {
+    b.push_back(static_cast<unsigned char>(o.size() >> 8));
+    b.push_back(static_cast<unsigned char>(o.size()));
+    b.insert(b.end(), o.begin(), o.end());
+  }
+  b.insert(b.end(), leaf.begin(), leaf.end());
+  return b;
+}
+
+/** A version 4 state: the 1.3 head with its allowance, then @p tail. */
+Bytes state4(const Bytes & tail, uint32_t early = 0) {
+  Bytes b = state_of(0x1301, "h2", "example.test", 3600, early);
+  b[0] = 4;
+  b.insert(b.end(), tail.begin(), tail.end());
+  return b;
+}
+
+/** A version 5 state: the 1.2 head, then @p tail. */
+Bytes state5(const Bytes & tail) {
+  Bytes b = state12_of(0xc02b, "h2", "example.test");
+  b[0] = 5;
+  b.insert(b.end(), tail.begin(), tail.end());
+  return b;
+}
+
+GTLS_Result open_any(const GTLS_TicketKey & key, const Bytes & ticket, uint16_t version, GTLS_TicketPlain * keep = nullptr) {
+  GTLS_TicketPlain back;
+  std::memset(&back, 0, sizeof back);
+  std::unique_ptr<unsigned char[]> copy(new unsigned char[ticket.size() == 0 ? 1 : ticket.size()]);
+  if (!ticket.empty()) {
+    std::memcpy(copy.get(), ticket.data(), ticket.size());
+  }
+  GTLS_Result r = t_ticket_open(&key, 1, 500, copy.get(), ticket.size(), &back, version);
+  if (r == GTLS_OK && keep != nullptr) {
+    *keep = back;
+  } else if (r == GTLS_OK) {
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
+  } else {
+    EXPECT_EQ(back.id_block, nullptr) << "a refused state hands back no block";
+  }
+  return r;
+}
+
+}  // namespace
+
+TEST(TicketIdentity, AnIdentityComesBackExactlyInEitherVersionAndOnlyInItsOwn) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  for (int v12 = 0; v12 < 2; v12++) {
+    for (uint32_t early : {0u, 77u}) {
+      if (v12 && early != 0) continue;
+      for (size_t leaf_len : {static_cast<size_t>(1), static_cast<size_t>(300), static_cast<size_t>(3000)}) {
+        for (int shape = 0; shape < 3; shape++) {
+          SCOPED_TRACE(::testing::Message() << "v12 " << v12 << " early " << early << " leaf " << leaf_len
+                                            << " shape " << shape);
+          /* Two explicit policies; any-policy and none listed; none at all and not explicit. */
+          Ident id(leaf_len, shape == 0 ? std::vector<Bytes>{kPolA, kPolB} : std::vector<Bytes>{});
+          GTLS_TicketPlain p = v12 ? plain12_for(0xc02b) : plain_for(0x1301);
+          p.max_early_data = early;
+          id.into(p, shape == 0 ? 1 : 0, shape == 1 ? 1 : 0);
+          const Bytes t = seal_identity(key, p);
+          GTLS_TicketPlain plain_only = p;
+          plain_only.identity = 0;
+          EXPECT_EQ(t.size(), gtls_ticket_sealed_len(&plain_only) + (early == 0 && !v12 ? 4u : 0u) + 8u + 32u + 2u +
+              (shape == 0 ? 2u + kPolA.size() + 2u + kPolB.size() : 0u) + leaf_len)
+              << "the allowance (1.3), the date, the fingerprint, the flags and count, the policies, the leaf";
+          GTLS_TicketPlain back;
+          ASSERT_EQ(open_any(key, t, v12 ? 0x0303 : 0x0304, &back), GTLS_OK);
+          expect_identity(back, id, shape == 0 ? 1 : 0, shape == 1 ? 1 : 0);
+          EXPECT_EQ(back.max_early_data, early);
+          EXPECT_EQ(Bytes(back.sni, back.sni + back.sni_len), Bytes(p.sni, p.sni + p.sni_len));
+          EXPECT_EQ(Bytes(back.alpn, back.alpn + back.alpn_len), Bytes(p.alpn, p.alpn + p.alpn_len));
+          gtls_ticket_plain_release(gtls_allocator_default(), &back);
+          EXPECT_EQ(back.id_block, nullptr);
+          EXPECT_EQ(back.leaf, nullptr);
+          EXPECT_EQ(back.policies.count, 0u);
+          EXPECT_EQ(open_any(key, t, v12 ? 0x0304 : 0x0303), GTLS_ERR_MISMATCH) << "not as the other version";
+          Bytes bad = t;
+          bad[bad.size() - 17] ^= 0x01;   /* the last byte of the leaf */
+          EXPECT_EQ(open_any(key, bad, v12 ? 0x0303 : 0x0304), GTLS_ERR_MISMATCH) << "the leaf is authenticated";
+        }
+      }
+    }
+  }
+}
+
+TEST(TicketIdentity, SealingRefusesAnIdentityItCannotEncodeAndOneTooLongForTheWire) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  Ident id;
+  std::vector<unsigned char> out(GTLS_TICKET_WIRE_MAX + 1);
+  size_t n = 0;
+  auto seal = [&](const GTLS_TicketPlain & p) {
+    return t_ticket_seal(&key, 1, 500, nonce12(4).data(), &p, out.data(), out.size(), &n);
+  };
+  GTLS_TicketPlain p = plain_for(0x1301);
+  id.into(p);
+  ASSERT_EQ(seal(p), GTLS_OK) << "the control";
+  GTLS_TicketPlain q = p;
+  q.leaf = nullptr;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "no certificate";
+  q = p;
+  q.leaf_len = 0;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "an empty certificate";
+  q = p;
+  q.policies.count = GCERT_X509_POLICY_SET_MAX + 1;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "more policies than a set holds";
+  q = p;
+  q.policies.any_policy = 1;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "any-policy with policies listed";
+  q = p;
+  q.policies.oid_len[1] = 0;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "an empty policy";
+  q = p;
+  q.policies.oid[0] = nullptr;
+  EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "a missing policy";
+  /* The most a set holds is sealed. */
+  std::vector<Bytes> many;
+  for (unsigned i = 0; i < GCERT_X509_POLICY_SET_MAX; i++) {
+    many.push_back(Bytes{0x2a, 0x03, static_cast<unsigned char>(i + 1)});
+  }
+  Ident full(300, many);
+  q = plain_for(0x1301);
+  full.into(q);
+  const Bytes t = seal_identity(key, q);
+  GTLS_TicketPlain back;
+  ASSERT_EQ(open_any(key, t, 0x0304, &back), GTLS_OK);
+  expect_identity(back, full, 1, 0);
+  gtls_ticket_plain_release(gtls_allocator_default(), &back);
+
+  /* The wire's bound is exact: a ticket of 65535 bytes is sealed, one byte more is a limit. */
+  for (int v12 = 0; v12 < 2; v12++) {
+    GTLS_TicketPlain r = v12 ? plain12_for(0xc02b) : plain_for(0x1301);
+    Ident one(1);
+    one.into(r);
+    const size_t base = gtls_ticket_sealed_len(&r);
+    Ident fits(1 + GTLS_TICKET_WIRE_MAX - base);
+    fits.into(r);
+    ASSERT_EQ(gtls_ticket_sealed_len(&r), GTLS_TICKET_WIRE_MAX);
+    EXPECT_EQ(seal(r), GTLS_OK) << v12;
+    EXPECT_EQ(n, GTLS_TICKET_WIRE_MAX);
+    GTLS_TicketPlain wide;
+    ASSERT_EQ(open_any(key, Bytes(out.begin(), out.begin() + static_cast<long>(n)), v12 ? 0x0303 : 0x0304, &wide),
+        GTLS_OK);
+    EXPECT_EQ(wide.leaf_len, fits.leaf.size());
+    gtls_ticket_plain_release(gtls_allocator_default(), &wide);
+    Ident over(2 + GTLS_TICKET_WIRE_MAX - base);
+    over.into(r);
+    EXPECT_EQ(seal(r), GTLS_ERR_LIMIT) << v12;
+    /* And the room the caller gives is exact too. */
+    Ident small(10);
+    small.into(r);
+    const size_t need = gtls_ticket_sealed_len(&r);
+    EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(4).data(), &r, out.data(), need - 1, &n), GTLS_ERR_LIMIT);
+    EXPECT_EQ(t_ticket_seal(&key, 1, 500, nonce12(4).data(), &r, out.data(), need, &n), GTLS_OK);
+  }
+}
+
+TEST(TicketIdentity, AnAuthenticIdentityStateThatDoesNotDecodeIsRefusedAndHandsBackNothing) {
+  /* Sealed with the real key, so only the decode stands between these and the caller. */
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  const Bytes leaf = pattern(40, 3);
+  const std::vector<Bytes> oids = {kPolA, kPolB};
+  for (int v12 = 0; v12 < 2; v12++) {
+    SCOPED_TRACE(v12);
+    const uint16_t want = v12 ? 0x0303 : 0x0304;
+    auto make = [&](const Bytes & tail) { return v12 ? state5(tail) : state4(tail); };
+    const Bytes good = make(identity_tail(leaf, oids));
+    GTLS_TicketPlain back;
+    ASSERT_EQ(open_any(key, forge(key, good), want, &back), GTLS_OK) << "the control";
+    EXPECT_EQ(Bytes(back.leaf, back.leaf + back.leaf_len), leaf);
+    EXPECT_EQ(back.policies.count, 2u);
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
+
+    /* Every prefix that ends before the first byte of the leaf. */
+    const size_t leaf_at = good.size() - leaf.size();
+    for (size_t cut = 0; cut <= leaf_at; cut++) {
+      ASSERT_EQ(open_any(key, forge(key, Bytes(good.begin(), good.begin() + static_cast<long>(cut))), want),
+          GTLS_ERR_MISMATCH) << "a prefix of " << cut;
+    }
+    EXPECT_EQ(open_any(key, forge(key, Bytes(good.begin(), good.begin() + static_cast<long>(leaf_at + 1))), want),
+        GTLS_OK) << "the leaf is the rest of the state, so one byte of it is a (short) leaf";
+
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(Bytes(), oids))), want), GTLS_ERR_MISMATCH)
+        << "no leaf";
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, oids, 4))), want), GTLS_ERR_MISMATCH)
+        << "an unknown flag";
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, oids, 1))), want), GTLS_ERR_MISMATCH)
+        << "any-policy with policies listed";
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, {}, 1))), want), GTLS_OK)
+        << "any-policy alone is the control";
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, {}, 3))), want), GTLS_OK)
+        << "any-policy, explicit, alone";
+    std::vector<Bytes> many(GCERT_X509_POLICY_SET_MAX + 1, kPolA);
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, many))), want), GTLS_ERR_MISMATCH)
+        << "more policies than a set holds";
+    many.pop_back();
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, many))), want), GTLS_OK) << "as many as it holds";
+    EXPECT_EQ(open_any(key, forge(key, make(identity_tail(leaf, {kPolA, Bytes()}))), want), GTLS_ERR_MISMATCH)
+        << "an empty policy";
+    /* A policy whose length runs to the end of the state, and one past it. */
+    Bytes tail = identity_tail(Bytes(), {}, 2, 1);
+    const size_t rest = 5;
+    tail.push_back(0);
+    tail.push_back(static_cast<unsigned char>(rest));
+    tail.insert(tail.end(), rest, 0x2a);
+    EXPECT_EQ(open_any(key, forge(key, make(tail)), want), GTLS_ERR_MISMATCH) << "a policy and no leaf";
+    tail[tail.size() - rest - 1] = static_cast<unsigned char>(rest + 1);
+    EXPECT_EQ(open_any(key, forge(key, make(tail)), want), GTLS_ERR_MISMATCH) << "a policy past the end";
+    tail[tail.size() - rest - 1] = static_cast<unsigned char>(rest - 1);
+    EXPECT_EQ(open_any(key, forge(key, make(tail)), want), GTLS_OK) << "and the control: one byte of leaf";
+    /* A name that claims more than is left. */
+    Bytes name_long = make(identity_tail(leaf, {}, 0, 0));
+    const size_t sni_at = name_long.size() - (8 + 32 + 2) - leaf.size() - 13;
+    ASSERT_EQ(name_long[sni_at], 12u);
+    EXPECT_EQ(open_any(key, forge(key, name_long), want), GTLS_OK) << "the control";
+    name_long[sni_at] = 255;
+    EXPECT_EQ(open_any(key, forge(key, name_long), want), GTLS_ERR_MISMATCH) << "a name past the end";
+    /* The other version's identity state. */
+    Bytes other = good;
+    other[0] = v12 ? 4 : 5;
+    EXPECT_EQ(open_any(key, forge(key, other), want), GTLS_ERR_MISMATCH) << "the other protocol's version";
+  }
+  /* A version 4 state is opened only as 1.3, and 5 only as 1.2, whatever follows. */
+  EXPECT_EQ(open_any(key, forge(key, state4(identity_tail(leaf, oids))), 0x0303), GTLS_ERR_MISMATCH);
+  EXPECT_EQ(open_any(key, forge(key, state5(identity_tail(leaf, oids))), 0x0304), GTLS_ERR_MISMATCH);
+}
+
+TEST(TicketIdentity, AStateLongerThanTheWorkAreaIsReadOnlyWithinItsOwnBlock) {
+  /* Policies long enough that a state cut short among them is still longer than the work area,
+   * so it is opened in a block of exactly its length: a read past the state is a read past the
+   * block, which tools/controls.sh plants under Valgrind. */
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  const Bytes leaf = pattern(40, 3);
+  const std::vector<Bytes> oids = {Bytes(700, 0x2a), Bytes(3, 0x2b)};
+  for (int v12 = 0; v12 < 2; v12++) {
+    SCOPED_TRACE(v12);
+    const uint16_t want = v12 ? 0x0303 : 0x0304;
+    const Bytes good = v12 ? state5(identity_tail(leaf, oids)) : state4(identity_tail(leaf, oids));
+    ASSERT_GT(good.size(), GTLS_TICKET_PLAIN_MAX + 256u);
+    EXPECT_EQ(open_any(key, forge(key, good), want), GTLS_OK) << "the control";
+    const size_t leaf_at = good.size() - leaf.size();
+    for (size_t cut = GTLS_TICKET_PLAIN_MAX + 1; cut <= leaf_at; cut++) {
+      ASSERT_EQ(open_any(key, forge(key, Bytes(good.begin(), good.begin() + static_cast<long>(cut))), want),
+          GTLS_ERR_MISMATCH) << "a prefix of " << cut;
+    }
+    /* The second policy's length claims one byte more than the state holds. */
+    Bytes past = good;
+    past.resize(leaf_at - 3);
+    past.back() = 4;
+    past.resize(past.size() + 3, 0x2b);
+    EXPECT_EQ(open_any(key, forge(key, past), want), GTLS_ERR_MISMATCH);
+  }
+}
+
+TEST(TicketIdentity, OpeningFailsCleanlyWhenItsBlocksCannotBeHad) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  /* Within the work area; past the largest state without an identity but within the work
+   * area's slack (still a block of its own); and far past it. */
+  for (size_t leaf_len : {static_cast<size_t>(100), static_cast<size_t>(GTLS_TICKET_PLAIN_MAX + 1),
+           static_cast<size_t>(3000)}) {
+    SCOPED_TRACE(leaf_len);
+    Ident id(leaf_len);
+    GTLS_TicketPlain p = plain_for(0x1301);
+    id.into(p);
+    const Bytes t = seal_identity(key, p);
+    /* One block for the leaf and policies; a second, first, for a state too long for the work area. */
+    const long blocks = leaf_len > GTLS_TICKET_PLAIN_MAX ? 2 : 1;
+    for (long at = 0; at <= blocks; at++) {
+      TestAlloc alloc;
+      alloc.fail_at = at;
+      int secrets_freed = 0;
+      alloc.on_free = [&](const unsigned char * b, size_t len) {
+        secrets_freed += std::search(b, b + len, p.psk, p.psk + 16) != b + len ? 1 : 0;
+      };
+      GTLS_TicketScratch w;
+      std::memset(&w, 0, sizeof w);
+      GTLS_TicketPlain back;
+      std::memset(&back, 0, sizeof back);
+      GTLS_Result r = gtls_ticket_open(&key, 1, 500, 0x0304, t.data(), t.size(), &back, &w, &alloc.a);
+      EXPECT_TRUE(all_zero(&w, sizeof w)) << "the work area is wiped on every path";
+      if (at < blocks) {
+        EXPECT_EQ(r, GTLS_ERR_OOM) << at;
+        EXPECT_EQ(back.id_block, nullptr);
+      } else {
+        ASSERT_EQ(r, GTLS_OK) << "the control: every block was had";
+        expect_identity(back, id, 1, 0);
+        EXPECT_EQ(alloc.live, 1) << "the opened state owns one block";
+        gtls_ticket_plain_release(&alloc.a, &back);
+      }
+      EXPECT_EQ(secrets_freed, 0) << "a block that held the state in the clear is wiped before it is freed";
+      EXPECT_EQ(alloc.live, 0) << at;
+      EXPECT_EQ(alloc.count, std::min(at + 1, blocks)) << "the allocations asked for";
+    }
+  }
 }
 
 int main(int argc, char ** argv) {

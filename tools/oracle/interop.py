@@ -1597,7 +1597,7 @@ PLANTS = {
                               "if ((sh.flags & GTLS_SH_FLAG_PSK) != 0) {", "if (c->offer != NULL) {",
                               ["client/resume-refused-new-server", "client/early-refused-new-server"]),
     "resume-alpn": ("src/server/server.c",
-                    "(t->alpn_len == 0 || offered_alpn(o, t->alpn, t->alpn_len));", "1;",
+                    "(t->alpn_len == 0 || offered_alpn(o, t->alpn, t->alpn_len)) &&", "1 &&",
                     ["server/resume-refused-alpn"]),
     "resume-selected": ("src/server/server.c", "sp.psk = resumed;", "sp.psk = 0;",
                         ["server/resume-suite-aes128", "server/resume-group-p256", "server/resume-retry-p256"]),
@@ -1726,8 +1726,8 @@ PLANTS = {
                                 ["server/tls12-resume-refused-clock"]),
     # The ticket's ALPN protocol against the one this hello selects.
     "tls12-server-ticket-alpn": ("src/server/server.c",
-                                 "ticket_names_match(t, o) && t->alpn_len == c->alpn_selected_len &&\n      (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK);",
-                                 "ticket_names_match(t, o);",
+                                 "ticket_names_match(t, o) && t->alpn_len == c->alpn_selected_len &&\n      (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK) &&",
+                                 "ticket_names_match(t, o) &&",
                                  ["server/tls12-resume-refused-alpn"]),
     # session_ticket acknowledged to a client that did not ask: OpenSSL refuses the extension.
     "tls12-server-ticket-unasked": ("src/server/server.c",

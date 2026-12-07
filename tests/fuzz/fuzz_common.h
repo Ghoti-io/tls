@@ -117,7 +117,8 @@ inline GTLS_Result f_ticket_open(const GTLS_TicketKey * keys, size_t count, int6
     const unsigned char * ticket, size_t len, GTLS_TicketPlain * out, uint16_t version = 0x0304) {
   GTLS_TicketScratch w;
   std::memset(&w, 0, sizeof w);
-  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w);
+  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w,
+      gtls_allocator_default());
   if (!zero_bytes(&w, sizeof w)) {
     die("gtls_ticket_open left its work area");
   }
@@ -2978,19 +2979,21 @@ inline int session_one(const uint8_t * data, size_t size) {
     }
     case 1: {
       GTLS_TicketPlain p;
+      std::memset(&p, 0, sizeof p);
       const uint16_t version = (opt & 0x40u) != 0 ? 0x0303 : 0x0304;
       if (f_ticket_open(&key, 1, 100, body, len, &p, version) == GTLS_OK) {
         /* Only a ticket the key sealed opens: what opened is a state of the
          * version asked for, and sealing it again under the same nonce gives
          * back the very bytes. Anything else opening is a forgery. */
-        unsigned char again[GTLS_TICKET_MAX];
+        std::vector<unsigned char> again(GTLS_TICKET_WIRE_MAX);
         size_t again_len = 0;
         if (p.version != version || len < GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN ||
-            f_ticket_seal(&key, 1, 100, body + GTLS_TICKET_KEY_NAME_LEN, &p, again, sizeof again,
+            f_ticket_seal(&key, 1, 100, body + GTLS_TICKET_KEY_NAME_LEN, &p, again.data(), again.size(),
                 &again_len) != GTLS_OK ||
-            again_len != len || std::memcmp(again, body, len) != 0) {
+            again_len != len || std::memcmp(again.data(), body, len) != 0) {
           die("arbitrary bytes opened as a ticket");
         }
+        gtls_ticket_plain_release(gtls_allocator_default(), &p);
       }
       /* The same bytes behind the key's own name, which is the one thing a forger has. */
       Bytes named(key.name, key.name + sizeof key.name);
@@ -3004,6 +3007,7 @@ inline int session_one(const uint8_t * data, size_t size) {
       if (f_ticket_open(&key, 1, 100, named.data(), named.size(), &p, version) == GTLS_OK) {
         die("bytes behind a key's name opened as a ticket");
       }
+      gtls_ticket_plain_release(gtls_allocator_default(), &p);
       break;
     }
     case 2: {
@@ -3032,13 +3036,33 @@ inline int session_one(const uint8_t * data, size_t size) {
       std::memcpy(p.alpn, body, p.alpn_len);
       p.sni_len = len < 200 ? len / 2 : 100;
       std::memcpy(p.sni, body, p.sni_len);
+      /* With bit 5, a client's identity (state 4 or 5): the input is the
+       * certificate, and its first bytes say how many policies there are and
+       * how long each is, cut from the input too. */
+      const bool with_id = (opt & 0x20u) != 0 && len != 0;
+      if (with_id) {
+        p.identity = 1;
+        p.not_after = static_cast<int64_t>(len) * 1000003;
+        for (size_t i = 0; i < sizeof p.fingerprint; i++) p.fingerprint[i] = body[i % len];
+        p.leaf = body;
+        p.leaf_len = len;
+        p.policies.any_policy = len % 5u == 0;
+        p.policies.explicit_policy = len % 3u == 0;
+        p.policies.count = p.policies.any_policy ? 0u : body[0] % (GCERT_X509_POLICY_SET_MAX + 1u);
+        for (size_t i = 0; i < p.policies.count; i++) {
+          p.policies.oid[i] = body + (i % len);
+          p.policies.oid_len[i] = 1u + (len - 1u - (i % len)) % 9u;
+        }
+      }
       unsigned char nonce[12];
       for (size_t i = 0; i < sizeof nonce; i++) nonce[i] = static_cast<unsigned char>(len + i);
-      unsigned char ticket[GTLS_TICKET_MAX];
+      std::vector<unsigned char> ticket_buf(GTLS_TICKET_WIRE_MAX);
+      unsigned char * ticket = ticket_buf.data();
       size_t n = 0;
       GTLS_TicketPlain back;
-      if (f_ticket_seal(&key, 1, 500, nonce, &p, ticket, sizeof ticket, &n) != GTLS_OK ||
-          n > GTLS_TICKET_MAX || n < GTLS_TICKET_MIN) {
+      std::memset(&back, 0, sizeof back);
+      if (f_ticket_seal(&key, 1, 500, nonce, &p, ticket, ticket_buf.size(), &n) != GTLS_OK ||
+          n != gtls_ticket_sealed_len(&p) || (!with_id && n > GTLS_TICKET_MAX) || n < GTLS_TICKET_MIN) {
         die("a state could not be sealed");
       }
       if (f_ticket_open(&key, 1, 500, ticket, n, &back, version) != GTLS_OK || back.suite != p.suite ||
@@ -3048,9 +3072,26 @@ inline int session_one(const uint8_t * data, size_t size) {
           back.age_add != p.age_add || back.issued != p.issued || back.lifetime != p.lifetime ||
           back.max_early_data != p.max_early_data ||
           back.alpn_len != p.alpn_len || std::memcmp(back.alpn, p.alpn, p.alpn_len) != 0 ||
-          back.sni_len != p.sni_len || std::memcmp(back.sni, p.sni, p.sni_len) != 0) {
+          back.sni_len != p.sni_len || std::memcmp(back.sni, p.sni, p.sni_len) != 0 ||
+          back.identity != p.identity) {
         die("a sealed state does not open to itself");
       }
+      if (with_id) {
+        bool same = back.not_after == p.not_after && back.leaf_len == p.leaf_len &&
+            std::memcmp(back.leaf, p.leaf, p.leaf_len) == 0 &&
+            std::memcmp(back.fingerprint, p.fingerprint, sizeof p.fingerprint) == 0 &&
+            back.policies.any_policy == p.policies.any_policy &&
+            back.policies.explicit_policy == p.policies.explicit_policy &&
+            back.policies.count == p.policies.count;
+        for (size_t i = 0; same && i < p.policies.count; i++) {
+          same = back.policies.oid_len[i] == p.policies.oid_len[i] &&
+              std::memcmp(back.policies.oid[i], p.policies.oid[i], p.policies.oid_len[i]) == 0;
+        }
+        if (!same) {
+          die("a sealed identity does not open to itself");
+        }
+      }
+      gtls_ticket_plain_release(gtls_allocator_default(), &back);
       if (f_ticket_open(&key, 1, 500, ticket, n, &back, tls12 ? 0x0304 : 0x0303) == GTLS_OK) {
         die("a ticket opened as the other protocol version's");
       }

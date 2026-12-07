@@ -40,9 +40,10 @@
 
 #include <string.h>
 
-/* The blob's layout version. 1 was the layout before TLS 1.2 sessions; it is
- * refused as GTLS_ERR_INVALID, never read as this one. */
-#define SESSION_VERSION 2u
+/* The blob's layout version. 1 was the layout before TLS 1.2 sessions and 2
+ * the layout before a session recorded its client's identity; each is
+ * refused as GTLS_ERR_UNSUPPORTED, never read as this one. */
+#define SESSION_VERSION 3u
 
 GTLS_Session * gtls_session_alloc(const GTLS_Allocator * allocator, size_t ticket_len) {
   GTLS_Session * s = gcu_allocator_calloc(allocator, 1, sizeof *s);
@@ -100,6 +101,8 @@ GTLS_Session * gtls_session_copy(const GTLS_Allocator * allocator, const GTLS_Se
   memcpy(s->sid, from->sid, from->sid_len);
   s->sid_len = from->sid_len;
   memcpy(s->ticket, from->ticket, from->ticket_len);
+  s->client_auth = from->client_auth;
+  memcpy(s->client_leaf, from->client_leaf, sizeof s->client_leaf);
   return s;
 }
 
@@ -119,16 +122,19 @@ GTLS_Result gtls_session_info(const GTLS_Session * s, GTLS_SessionInfo * info) {
   info->expires = s->received > INT64_MAX - (int64_t)s->lifetime
       ? INT64_MAX : s->received + (int64_t)s->lifetime;
   info->max_early_data = s->max_early_data;
+  info->client_authenticated = s->client_auth;
   return GTLS_OK;
 }
 
 /* ------------------------------------------------------------ serialising */
 
-/* version 2: u8 version, u16 protocol version, u16 suite, u32 lifetime,
+/* version 3: u8 version, u16 protocol version, u16 suite, u32 lifetime,
  * u32 age_add, u32 max_early_data, i64 received, u8 ems, u8 host_len, host,
  * u8 alpn_len, alpn, u8 secret_len, secret (the PSK of a 1.3 session, the
- * master secret of a 1.2 one), u8 sid_len, sid, u16 ticket_len, ticket, then
- * the SHA-256 of everything before it. */
+ * master secret of a 1.2 one), u8 sid_len, sid, u16 ticket_len, ticket, u8
+ * client_auth (0 or 1), the 32-byte SHA-256 of the client's certificate (zero
+ * without client_auth), then the SHA-256 of everything before it. */
+#define IDENTITY_LEN (1u + 32u)
 #define FIXED_PREFIX (1u + 2u + 2u + 4u + 4u + 4u + 8u + 1u)
 #define AT_LIFETIME 5u
 #define AT_AGE_ADD 9u
@@ -151,7 +157,7 @@ static size_t blob_len(const GTLS_Session * s) {
 
   (void)secret_of(s, &secret_len);
   return FIXED_PREFIX + 1u + s->host_len + 1u + s->alpn_len + 1u + secret_len +
-      1u + s->sid_len + 2u + s->ticket_len + GSEC_SHA256_DIGEST_LEN;
+      1u + s->sid_len + 2u + s->ticket_len + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN;
 }
 
 static unsigned char * w32(unsigned char * p, uint32_t v) {
@@ -211,6 +217,9 @@ GTLS_Result gtls_session_serialize(const GTLS_Session * s, void * out, size_t ca
   *q++ = (unsigned char)s->ticket_len;
   memcpy(q, s->ticket, s->ticket_len);
   q += s->ticket_len;
+  *q++ = (unsigned char)(s->client_auth != 0);
+  memcpy(q, s->client_leaf, sizeof s->client_leaf);
+  q += sizeof s->client_leaf;
   if (gsec_sha256(p, (size_t)(q - p), q) != GSEC_OK) {
     (void)gsec_wipe(p, total);
     return GTLS_ERR_INTERNAL;
@@ -250,6 +259,23 @@ static int blob_fields_ok(const unsigned char * p, size_t secret_len, size_t sid
   return 0;
 }
 
+/**
+ * 1 when a blob's identity is one a session could hold: no client
+ * authentication and a zero digest, or client authentication and any.
+ */
+static int identity_ok(const unsigned char * p) {
+  size_t i;
+  unsigned char any = 0;
+
+  if (p[0] > 1u) {
+    return 0;
+  }
+  for (i = 1; i < IDENTITY_LEN; i++) {
+    any |= p[i];
+  }
+  return p[0] == 1u || any == 0;
+}
+
 GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
     const GTLS_Limits * limits, const void * data, size_t len, GTLS_Session ** out) {
   const unsigned char * p = data;
@@ -283,10 +309,10 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
    * counts. */
   if (len > FIXED_PREFIX + 1u + 255u + 1u + 255u + 1u + GTLS_HASH_MAX + 1u + 2u +
           (l.max_ticket_bytes > 32u ? (size_t)l.max_ticket_bytes : 32u) +
-          GSEC_SHA256_DIGEST_LEN) {
+          IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_LIMIT;
   }
-  if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + GSEC_SHA256_DIGEST_LEN) {
+  if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_CORRUPT;
   }
   at = FIXED_PREFIX;
@@ -315,13 +341,16 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
   if (ticket_len > l.max_ticket_bytes) {
     return GTLS_ERR_LIMIT;
   }
-  if (len - at != ticket_len + GSEC_SHA256_DIGEST_LEN) {
+  if (len - at != ticket_len + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_CORRUPT;
   }
-  if (gsec_sha256(p, at + ticket_len, digest) != GSEC_OK) {
+  if (gsec_sha256(p, at + ticket_len + IDENTITY_LEN, digest) != GSEC_OK) {
     return GTLS_ERR_INTERNAL;
   }
-  if (gsec_equal(digest, p + at + ticket_len, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {
+  if (gsec_equal(digest, p + at + ticket_len + IDENTITY_LEN, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {
+    return GTLS_ERR_CORRUPT;
+  }
+  if (!identity_ok(p + at + ticket_len)) {
     return GTLS_ERR_CORRUPT;
   }
   for (i = 0; i < 8u; i++) {
@@ -362,6 +391,9 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
   s->sid_len = sid_len;
   at += sid_len + 2u;
   memcpy(s->ticket, p + at, ticket_len);
+  at += ticket_len;
+  s->client_auth = p[at];
+  memcpy(s->client_leaf, p + at + 1u, sizeof s->client_leaf);
   *out = s;
   return GTLS_OK;
 }
@@ -464,6 +496,30 @@ GTLS_Result gtls_conn_set_session(GTLS_Conn * c, const GTLS_Session * session,
   }
   if (!offered) {
     return GTLS_ERR_INVALID;
+  }
+  /* A session whose handshake authenticated this client resumes as that
+   * client: the server holds the certificate it sent. It is offered only
+   * from a context that still has an identity with that certificate, so a
+   * client never resumes as an identity it no longer holds (one taken out
+   * of its configuration, say, because it was replaced or revoked). */
+  if (session->client_auth) {
+    int found = 0;
+
+    for (i = 0; i < c->context->identity_count && !found; i++) {
+      const GTLS_ServerIdentity * id = &c->context->identities[i];
+      unsigned char digest[GSEC_SHA256_DIGEST_LEN];
+
+      if (gsec_sha256(id->chain, id->chain_len[0], digest) != GSEC_OK) {
+        return GTLS_ERR_INTERNAL;
+      }
+      if (gsec_equal(digest, session->client_leaf, sizeof digest) == GSEC_OK) {
+        c->offer_identity = i;
+        found = 1;
+      }
+    }
+    if (!found) {
+      return GTLS_ERR_INVALID;
+    }
   }
   /* Not yet received, or run out: no use to offer. The difference is unsigned,
    * so a time before the arrival comes out enormous and one comparison refuses

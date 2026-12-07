@@ -1380,7 +1380,7 @@ TEST(Resume, TheBinderOfTheSecondHelloAfterARetryIsRequired) {
   }
 }
 
-TEST(Resume, TheTicketThatIsIssuedMustFitTheCapAndTheCapIsExact) {
+TEST(Resume, ATicketOverTheCapIsWithheldAndTheCapIsExact) {
   /* The context refuses a cap below the largest ticket, so the cap on the connection is met through its copy. */
   Env probe;
   ASSERT_NO_FATAL_FAILURE(run_full(probe.p));
@@ -1393,16 +1393,19 @@ TEST(Resume, TheTicketThatIsIssuedMustFitTheCapAndTheCapIsExact) {
     ASSERT_EQ(e.p.build(), GTLS_OK);
     e.p.s.conn->limits.max_ticket_bytes = cap;
     e.p.run();
+    /* A ticket over the connection's cap is withheld, not sent and not fatal: the connection goes on
+     * without one and says so. */
+    EXPECT_TRUE(e.p.connected()) << cap;
+    EXPECT_FALSE(gtls_conn_is_failed(e.p.s.conn));
+    EXPECT_EQ(gtls_conn_alert(e.p.s.conn), 0u);
     if (cap == exact) {
-      EXPECT_TRUE(e.p.connected()) << "a ticket as long as the cap is allowed";
-      EXPECT_EQ(gtls_conn_session_count(e.p.c.conn), 1u);
+      EXPECT_EQ(gtls_conn_session_count(e.p.c.conn), 1u) << "a ticket as long as the cap is allowed";
+      EXPECT_EQ(gtls_conn_ticket_withheld(e.p.s.conn), 0);
     } else {
-      EXPECT_EQ(e.p.s.feed_result, GTLS_ERR_LIMIT);
-      EXPECT_TRUE(gtls_conn_is_failed(e.p.s.conn));
-      EXPECT_EQ(gtls_conn_alert(e.p.s.conn), GTLS_ALERT_INTERNAL_ERROR);
-      EXPECT_TRUE(gtls_conn_secrets_are_wiped(e.p.s.conn));
       EXPECT_EQ(gtls_conn_session_count(e.p.c.conn), 0u) << "nothing was sent";
+      EXPECT_EQ(gtls_conn_ticket_withheld(e.p.s.conn), 1);
     }
+    EXPECT_EQ(gtls_conn_ticket_withheld(e.p.c.conn), 0) << "a client issues nothing";
   }
 }
 

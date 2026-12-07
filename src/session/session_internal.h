@@ -39,6 +39,8 @@
 
 #include "../schedule/schedule_internal.h"
 
+#include <ghoti.io/certificate/x509.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -53,10 +55,37 @@
  * time it was issued, its lifetime, and the ALPN protocol and server name it
  * was issued under. A ticket of one protocol version is never opened as the
  * other's (gtls_ticket_open's @p version).
+ *
+ * 4 and 5 are the states of a session whose client was authenticated: 4 is
+ * state 2 (the allowance always there, 0 or not) and 5 is state 3, each
+ * followed by the client's identity: the earliest notAfter on the path that
+ * validated it (i64), the fingerprint of the server's client-authentication
+ * configuration (32 bytes), a flags byte (GTLS_TICKET_POLICY_ANY,
+ * GTLS_TICKET_POLICY_EXPLICIT), the number of policies in the valid policy
+ * set (at most GCERT_X509_POLICY_SET_MAX) and each policy's OID as a u16
+ * length and its content octets, and last the client's certificate, which is
+ * the rest of the state and never empty. States 1 to 3 carry no identity:
+ * they are what a session whose client was not authenticated seals.
  */
 #define GTLS_TICKET_STATE_VERSION 1u
 #define GTLS_TICKET_STATE_VERSION_EARLY 2u
 #define GTLS_TICKET_STATE_VERSION_TLS12 3u
+#define GTLS_TICKET_STATE_VERSION_ID13 4u
+#define GTLS_TICKET_STATE_VERSION_ID12 5u
+/** The identity's flags byte. */
+#define GTLS_TICKET_POLICY_ANY 0x01u
+#define GTLS_TICKET_POLICY_EXPLICIT 0x02u
+/** The identity's fixed part: notAfter, the fingerprint, the flags and the policy count. */
+#define GTLS_TICKET_ID_FIXED (8u + 32u + 1u + 1u)
+/** The configuration fingerprint's length (SHA-256). */
+#define GTLS_TICKET_FP_LEN 32u
+/**
+ * The longest ticket of any state: a NewSessionTicket's ticket is at most
+ * 2^16-1 bytes in either version (RFC 8446 section 4.6.1, RFC 5077 section
+ * 3.3), and a ticket with an identity is bounded only by that and by
+ * GTLS_Limits::max_ticket_bytes.
+ */
+#define GTLS_TICKET_WIRE_MAX 65535u
 /** Largest 1.3 state: version, suite, PSK, age_add, issued, lifetime, allowance, ALPN, SNI. */
 #define GTLS_TICKET_PLAIN13_MAX (1u + 2u + 1u + GTLS_HASH_MAX + 4u + 8u + 4u + 4u + 1u + 255u + 1u + 255u)
 /** Largest 1.2 state: version, protocol version, suite, master secret, EMS, issued, lifetime, ALPN, SNI. */
@@ -65,7 +94,7 @@
 #define GTLS_TICKET_PLAIN_MAX (GTLS_TICKET_PLAIN13_MAX > GTLS_TICKET_PLAIN12_MAX ? GTLS_TICKET_PLAIN13_MAX : GTLS_TICKET_PLAIN12_MAX)
 #define GTLS_TICKET_NONCE_LEN 12u
 #define GTLS_TICKET_TAG_LEN 16u
-/** Largest ticket this library seals. */
+/** Largest ticket this library seals for a session without a client identity. */
 #define GTLS_TICKET_MAX (GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN + GTLS_TICKET_PLAIN_MAX + GTLS_TICKET_TAG_LEN)
 /** Smallest 1.3 state: SHA-256, no ALPN, no name. */
 #define GTLS_TICKET_PLAIN13_MIN (1u + 2u + 1u + 32u + 4u + 8u + 4u + 1u + 1u)
@@ -95,6 +124,14 @@ typedef struct GTLS_TicketPlain {
   size_t alpn_len;
   unsigned char sni[255];
   size_t sni_len;
+  /* The client's identity (states 4 and 5); all zero when @p identity is 0. */
+  int identity;                     /* 1: the session's client was authenticated */
+  int64_t not_after;                /* the earliest notAfter on the path that validated it */
+  unsigned char fingerprint[GTLS_TICKET_FP_LEN]; /* the server's client-authentication configuration */
+  GCERT_PolicySet policies;         /* the valid policy set; its OIDs point into @p id_block once opened */
+  const unsigned char * leaf;       /* the client's certificate: borrowed to seal, into @p id_block once opened */
+  size_t leaf_len;
+  unsigned char * id_block;         /* opened: the leaf, then each policy OID, owned (gtls_ticket_plain_release) */
 } GTLS_TicketPlain;
 
 /**
@@ -118,14 +155,26 @@ const GTLS_TicketKey * gtls_ticket_sealing_key(const GTLS_TicketKey * keys,
     size_t count, int64_t now);
 
 /**
+ * The length of the ticket ::gtls_ticket_seal would make of @p p, which it
+ * must be able to encode. A state with an identity can be longer than
+ * ::GTLS_TICKET_MAX; the caller holds it to its limit before sealing.
+ */
+size_t gtls_ticket_sealed_len(const GTLS_TicketPlain * p);
+
+/**
  * Seal @p p under the sealing key at @p now. @p nonce is 12 bytes, fresh
  * (the caller draws them: this function is deterministic). @p out receives
- * the ticket, at most @p cap bytes. @p p->version says which state is
- * written: 0x0304 a 1.3 one (the PSK, age_add and allowance), 0x0303 a 1.2
- * one (the master secret and the EMS flag).
+ * the ticket, at most @p cap bytes: the state is written into it and
+ * encrypted where it lies, so nothing of it is left in the clear on any path.
+ * @p p->version says which state is written: 0x0304 a 1.3 one (the PSK,
+ * age_add and allowance), 0x0303 a 1.2 one (the master secret and the EMS
+ * flag); with @p p->identity, the client's identity follows (states 4 and 5).
  *
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID without a key or for a state that
- *   cannot be encoded; ::GTLS_ERR_LIMIT when @p cap is too small.
+ *   cannot be encoded (an identity with no certificate, more than
+ *   GCERT_X509_POLICY_SET_MAX policies, a policy with no OID or with one
+ *   beside any-policy); ::GTLS_ERR_LIMIT when @p cap is too small or the
+ *   ticket would be longer than ::GTLS_TICKET_WIRE_MAX.
  */
 GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
     int64_t now, const unsigned char * nonce, const GTLS_TicketPlain * p,
@@ -135,17 +184,26 @@ GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
  * Open a ticket: find the key by its name among those not expired at
  * @p now, verify and decrypt, and decode the state strictly. Only a state of
  * the protocol @p version (0x0304 or 0x0303) is returned: a 1.2 ticket where
- * a 1.3 PSK is expected, or the reverse, is not one.
+ * a 1.3 PSK is expected, or the reverse, is not one. A state too long for
+ * @p w's work area (one with an identity) is decrypted into a block from
+ * @p allocator, wiped and freed before this returns. A state with an identity
+ * gives @p out an owned block (the leaf and the policy OIDs, which
+ * @p out->leaf and @p out->policies point into) that the caller releases with
+ * ::gtls_ticket_plain_release before it wipes or drops @p out.
  *
- * @return ::GTLS_OK, or ::GTLS_ERR_MISMATCH for anything that is not a good
- *   ticket under a key this server holds: too short, an unknown or expired
- *   key, a tag that fails, a state that does not decode, a state of the other
- *   protocol version. The caller falls back to a full handshake; nothing here
- *   is an attack on the connection.
+ * @return ::GTLS_OK; ::GTLS_ERR_OOM (nothing is in @p out); or
+ *   ::GTLS_ERR_MISMATCH for anything that is not a good ticket under a key
+ *   this server holds: too short or too long, an unknown or expired key, a
+ *   tag that fails, a state that does not decode, a state of the other
+ *   protocol version. The caller falls back to a full handshake on a
+ *   mismatch; nothing there is an attack on the connection.
  */
 GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
     int64_t now, uint16_t version, const unsigned char * ticket, size_t len,
-    GTLS_TicketPlain * out, GTLS_TicketScratch * w);
+    GTLS_TicketPlain * out, GTLS_TicketScratch * w, const GTLS_Allocator * allocator);
+
+/** Free the identity block an opened state owns, if any, and clear its pointers. */
+void gtls_ticket_plain_release(const GTLS_Allocator * allocator, GTLS_TicketPlain * p);
 
 /**
  * 1 when a ticket issued at @p p->issued, presented at @p now with the
@@ -181,6 +239,8 @@ struct GTLS_Session {
   size_t sid_len;
   unsigned char * ticket;
   size_t ticket_len;
+  int client_auth;                  /* 1: the handshake it came from authenticated this client */
+  unsigned char client_leaf[32];    /* SHA-256 of the certificate it sent; zero without client_auth */
 };
 
 /** A zeroed session with room for a ticket of @p ticket_len bytes, or NULL. */

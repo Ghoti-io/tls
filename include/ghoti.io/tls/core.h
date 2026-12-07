@@ -184,10 +184,15 @@ typedef struct GTLS_Limits {
    * Neither is an error when exceeded: a client counts a larger ticket
    * and discards it, and a server passes over a larger identity as not its
    * own (the handshake is a full one). Default 16384. A server with ticket
-   * keys needs at least the largest ticket it seals (::GTLS_ERR_LIMIT at
-   * context creation otherwise). ::GTLS_LIMIT_ZERO: a client keeps no ticket
-   * and a server tries no identity, so nothing resumes; a server with ticket
-   * keys is refused as above.
+   * keys needs at least the largest ticket it seals for a session without a
+   * client identity (::GTLS_ERR_LIMIT at context creation otherwise). A
+   * ticket that carries a client's certificate is as long as the certificate
+   * makes it: one longer than this limit, or than the 65535 bytes a
+   * NewSessionTicket can carry, is withheld for that connection
+   * (::gtls_conn_ticket_withheld), never sent and never an error.
+   * ::GTLS_LIMIT_ZERO: a client keeps no ticket and a server tries no
+   * identity, so nothing resumes; a server with ticket keys is refused as
+   * above.
    */
   uint32_t max_ticket_bytes;
   /** Largest cookie a HelloRetryRequest may ask to be echoed. Default 1024. ::GTLS_LIMIT_ZERO: a HelloRetryRequest that carries a cookie is ::GTLS_ERR_LIMIT. */

@@ -1123,31 +1123,39 @@ TEST(ClientAuth12Buffer, TheSignedBytesAreWipedWhenDropped) {
 
 /* ----------------------------------------------------------------- tickets */
 
-TEST(ClientAuth12Tickets, AnAuthenticatedClientGetsAnEmptyTicketUnderRequest) {
+TEST(ClientAuth12Tickets, AnAuthenticatedClientGetsATicketThatCarriesItsIdentity) {
   ClientCa ca("client", 11);
   std::unique_ptr<Cred> cred = ca.leaf();
-  ServerRun12 r(GTLS_CLIENT_AUTH_REQUEST, {ca.root});
-  r.srv.keys = {tkey(1)};
-  r.hello.extra.push_back(ext_of(GTLS_EXT_SESSION_TICKET, Bytes()));
-  r.opts.chain = cred->chain;
-  r.opts.key = cred->key;
-  ASSERT_TRUE(r.go()) << result_name(r.result);
-  EXPECT_EQ(status_of(r.srv.conn), GTLS_CLIENT_AUTH_AUTHENTICATED);
-  ASSERT_FALSE(r.cl->ticket_msg.empty()) << "promised by the acknowledgement";
-  /* lifetime hint (4), then the ticket's length (2): zero (RFC 5077 section 3.3) */
-  ASSERT_EQ(r.cl->ticket_msg.size(), 10u);
-  EXPECT_EQ(r.cl->ticket_msg[8], 0);
-  EXPECT_EQ(r.cl->ticket_msg[9], 0);
-  /* And a real client keeps no session from it. */
-  Mtls12 m(GTLS_CLIENT_AUTH_REQUEST, {ca.root});
-  m.p.keys = {tkey(1)};
-  m.identities({cred.get()});
-  ASSERT_EQ(m.go(), GTLS_OK);
-  ASSERT_TRUE(m.p.connected()) << m.why();
-  EXPECT_EQ(gtls_conn_session_count(m.p.c.conn), 0u);
+  for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUEST, GTLS_CLIENT_AUTH_REQUIRE}) {
+    SCOPED_TRACE(mode);
+    ServerRun12 r(mode, {ca.root});
+    r.srv.keys = {tkey(1)};
+    r.hello.extra.push_back(ext_of(GTLS_EXT_SESSION_TICKET, Bytes()));
+    r.opts.chain = cred->chain;
+    r.opts.key = cred->key;
+    ASSERT_TRUE(r.go()) << result_name(r.result);
+    EXPECT_EQ(status_of(r.srv.conn), GTLS_CLIENT_AUTH_AUTHENTICATED);
+    EXPECT_EQ(r.srv.conn->ticket12_acked, 1) << "require acknowledges a ticket too";
+    ASSERT_GT(r.cl->ticket_msg.size(), 10u + cred->chain[0].size())
+        << "lifetime hint, length, and a ticket that holds the leaf";
+    EXPECT_EQ(gtls_conn_ticket_withheld(r.srv.conn), 0);
+    /* And a real client keeps a session that records it authenticated. */
+    Mtls12 m(mode, {ca.root});
+    m.p.keys = {tkey(1)};
+    m.identities({cred.get()});
+    ASSERT_EQ(m.go(), GTLS_OK);
+    ASSERT_TRUE(m.p.connected()) << m.why();
+    ASSERT_EQ(gtls_conn_session_count(m.p.c.conn), 1u);
+    GTLS_Session * session = nullptr;
+    ASSERT_EQ(gtls_conn_session(m.p.c.conn, 0, &session), GTLS_OK);
+    GTLS_SessionInfo info;
+    ASSERT_EQ(gtls_session_info(session, &info), GTLS_OK);
+    EXPECT_EQ(info.client_authenticated, 1);
+    gtls_session_free(session);
+  }
 }
 
-TEST(ClientAuth12Tickets, RequireAcknowledgesNoTicketAndResumesNone) {
+TEST(ClientAuth12Tickets, RequirePassesOverATicketWithNoIdentityAndRequestResumesIt) {
   ClientCa ca("client", 11);
   std::unique_ptr<Cred> cred = ca.leaf();
   /* A session a request-mode server issued to a client that declined. */
@@ -1158,6 +1166,9 @@ TEST(ClientAuth12Tickets, RequireAcknowledgesNoTicketAndResumesNone) {
   ASSERT_EQ(gtls_conn_session_count(m.p.c.conn), 1u) << "declined: a ticket as ever";
   GTLS_Session * session = nullptr;
   ASSERT_EQ(gtls_conn_session(m.p.c.conn, 0, &session), GTLS_OK);
+  GTLS_SessionInfo info;
+  ASSERT_EQ(gtls_session_info(session, &info), GTLS_OK);
+  EXPECT_EQ(info.client_authenticated, 0);
 
   /* Request: it resumes, with no request in the abbreviated handshake. */
   ASSERT_EQ(m.p.again(session), GTLS_OK);
@@ -1168,9 +1179,11 @@ TEST(ClientAuth12Tickets, RequireAcknowledgesNoTicketAndResumesNone) {
   GTLS_PeerChain pc;
   ASSERT_EQ(gtls_conn_peer_chain(m.p.s.conn, &pc), GTLS_OK);
   EXPECT_EQ(pc.resumed, 1);
+  EXPECT_EQ(pc.count, 0u);
 
-  /* Require, the same keys: the ticket is passed over, no ticket is promised,
-   * and the client authenticates in a full handshake. */
+  /* Require, the same keys: the ticket is passed over and the client
+   * authenticates in a full handshake, which ends with a ticket that carries
+   * its identity. */
   Mtls12 n(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
   n.p.keys = m.p.keys;
   n.identities({cred.get()});
@@ -1178,9 +1191,9 @@ TEST(ClientAuth12Tickets, RequireAcknowledgesNoTicketAndResumesNone) {
   ASSERT_EQ(n.go(), GTLS_OK);
   ASSERT_TRUE(n.p.connected()) << n.why();
   EXPECT_EQ(gtls_conn_resumed(n.p.s.conn), 0);
-  EXPECT_EQ(n.p.s.conn->ticket12_acked, 0);
+  EXPECT_EQ(n.p.s.conn->ticket12_acked, 1);
   EXPECT_EQ(status_of(n.p.s.conn), GTLS_CLIENT_AUTH_AUTHENTICATED);
-  EXPECT_EQ(gtls_conn_session_count(n.p.c.conn), 0u);
+  EXPECT_EQ(gtls_conn_session_count(n.p.c.conn), 1u);
   gtls_session_free(session);
 }
 

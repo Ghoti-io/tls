@@ -39,13 +39,13 @@ accepts.
 
 | Document | What | Deviation |
 | --- | --- | --- |
-| RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says) and with no ticket issued to a client that authenticated; no post-handshake authentication, no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
+| RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); no post-handshake authentication, no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
 | RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it | no other extension of that RFC |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8448 | the known answers | the traces' certificate is refused by the real chain check; see below |
 | RFC 5246 | TLS 1.2, both roles: the PRF (section 5), connection states and the sequence number (6.1), the AEAD record (6.2.3.3), the key block and its split (6.3), ChangeCipherSpec (7.1), alert levels and the error alerts (7.2, 7.2.2), the full and abbreviated handshakes (7.3), HelloRequest (7.4.1.1), ClientHello and ServerHello (7.4.1.2, 7.4.1.3), Certificate (7.4.2), ServerKeyExchange (7.4.3), CertificateRequest (7.4.4), ServerHelloDone (7.4.5), the client's Certificate (7.4.6) and CertificateVerify (7.4.8), `Finished` (7.4.9), the master secret's form (8.1), version negotiation (appendix E.1) | the six ECDHE AEAD suites below and nothing else (no RSA key exchange, no CBC, no static or finite-field DH); resumption by ticket in both roles and, for a client, by a server's session id (RFC 5077, below; a server keeps no session-id cache and sends an empty one), client authentication in the full handshake only (see [TLS 1.2 client authentication](#tls-12-client-authentication)), none by renegotiation, no renegotiation (a HelloRequest, or a ClientHello after the handshake, is answered with `no_renegotiation`), no compression; the RFC 5246 master secret is not built (RFC 7627 replaces it); the stream interface only |
-| RFC 5077 | TLS 1.2 session tickets in both roles: `session_ticket` (section 3.2), NewSessionTicket (3.3), the abbreviated handshake and the client's fresh random session id with its ticket (3.4), and the ticket's protection (4: the recommended form is not followed; the state is sealed under the TLS 1.3 keyring and bound to its version) | one ticket per full handshake, none on a resumption (no renewal); a ticket that cannot be sealed at the client's Finished, or that is over the connection's ticket limit, is sent empty |
+| RFC 5077 | TLS 1.2 session tickets in both roles: `session_ticket` (section 3.2), NewSessionTicket (3.3), the abbreviated handshake and the client's fresh random session id with its ticket (3.4), and the ticket's protection (4: the recommended form is not followed; the state is sealed under the TLS 1.3 keyring and bound to its version) | one ticket per full handshake, none on a resumption (no renewal); a ticket that cannot be sealed at the client's Finished, or that is over the connection's ticket limit (which only a client's certificate in it makes), is sent empty |
 | RFC 7627 | the session hash (section 3) and the extended master secret (4), the only TLS 1.2 master secret derived; the extension, empty, both ways (5.1); a server that does not echo it, and a client that does not offer it, is refused (5.2); only a session that had it resumes (5.3) | |
 | RFC 5746 | `renegotiation_info` (section 3.2), sent empty and required back empty (3.4); a server takes the extension or `TLS_EMPTY_RENEGOTIATION_INFO_SCSV` (3.3, 3.6) and answers with the extension, and refuses a hello with neither (4.3) | nothing renegotiates, so no non-empty value is ever valid |
 | RFC 8422 | ECDHE key exchange: `supported_groups` and `ec_point_formats` in the hellos (sections 5.1, 5.1.2, 5.2), X25519, P-256 and P-384, named curves only, uncompressed points; the ServerKeyExchange (5.4) and ClientKeyExchange (5.7); the premaster secret (5.10) and public-key validation (5.11); ECDSA and Ed25519 under the ECDHE_ECDSA suites (5.1.3), and a server's ECDSA key on a curve the client offered; a client's ECDSA or Ed25519 certificate as `ecdsa_sign` in a TLS 1.2 CertificateRequest (5.5) | a server requires `supported_groups` (every suite here is ECDHE) |
@@ -297,8 +297,10 @@ inside the cap; a repeat has then a chance near 2^-41), and in practice a new
 key daily. A server that sends `ticket_count` tickets on every connection, resumed
 or not, reaches the figure that many times sooner. How the keys reach the several processes that serve
 one name, and where they are kept, is the caller's.
-`GTLS_Limits::max_ticket_bytes` must be at least the largest ticket (a
-context with keys and a smaller cap is `GTLS_ERR_LIMIT`).
+`GTLS_Limits::max_ticket_bytes` must be at least the largest ticket without a
+client's identity (a context with keys and a smaller cap is `GTLS_ERR_LIMIT`);
+one with an identity is as long as the client's certificate makes it, and is
+withheld when it is longer ([A client's identity](#a-clients-identity)).
 
 **Issuing.** After the client's Finished has verified, the server sends
 `ticket_count` NewSessionTicket messages (default 1; 0 sends none; at most
@@ -385,6 +387,77 @@ block, wiped on failure and on free; a session is wiped when freed; a failed
 connection frees its sessions and the offer; the ticket's plaintext, the PSK
 the server holds while it issues and the binder keys are wiped on every path
 (see "What is wiped, and what can be seen").
+
+### A client's identity
+
+A ticket issued to a client this server authenticated (in either version)
+resumes as that client, so it carries what the full handshake established,
+and a resumption checks it again against the server as it is now (RFC 8446
+sections 4.2.11 and 4.6.1, RFC 5077 section 4; `context.h` has the caller's
+view).
+
+**What is sealed.** Two more states: version 4 is a TLS 1.3 state that always
+carries the early-data allowance, version 5 a TLS 1.2 state; after the server
+name both add the earliest notAfter on the path that validated the chain (the
+leaf, each intermediate and the anchor, whose dates the path check also
+holds the chain to), a 32-byte digest of the server's client-authentication
+configuration, a flags byte (any-policy, explicit-policy), the policy count
+(at most 64) and each policy as a 2-byte length and the OID, and then the
+client's certificate, the leaf alone, which is the rest of the state and is
+never empty. The chain is not sealed (the intermediates would make the ticket
+longer for nothing a resumption reads). States 1 to 3 never carried an
+identity, and still mean none. Any other version, or an identity state of the
+other protocol, does not open. A state is encrypted where its ciphertext goes;
+one longer than the work area is opened in a block of exactly its length,
+wiped and freed on every path; the certificate and the policies come out in
+one block that the connection takes over.
+
+**The digest, not a second check.** The leaf alone cannot be validated again
+(the intermediates are gone), so the ticket is bound instead to SHA-256 over
+a label and, each with its length, the trust store's anchors in order,
+`sig_algs`, `sig_algs_cert` and the required policies: everything that judged
+the chain except the clock (the notAfter covers that) and the caller's
+policy, which runs again. A server whose digest differs passes the ticket
+over. The mode is not in it, so request and require both resume an identity;
+a server without a mode has no digest (it is all zero), which no ticket's
+equals, so it keeps no identity.
+
+**Resuming.** Each refusal is quiet: the ticket is passed over and the
+handshake is a full one. An identity resumes only up to and including its
+notAfter (RFC 5280 section 4.1.2.5), on a server with the same digest; a
+ticket without one is passed over under `GTLS_CLIENT_AUTH_REQUIRE`, since
+the full handshake would have demanded a certificate. A resumed handshake
+sends no CertificateRequest (section 4.3.2). The identity becomes the
+connection's: the leaf and the policy set are its peer chain (one
+certificate, no path, the resumed flag), and the caller's `peer_policy` runs
+on it; a refusal is `GTLS_ERR_POLICY` with `access_denied`. Under TLS 1.3
+that happens as soon as the binder has verified, before the early data is
+decided, and the status is `GTLS_CLIENT_AUTH_AUTHENTICATED` from then on,
+so the accessors attribute early data to the identity before the handshake
+ends. Under TLS 1.2, which has no early data, the policy runs at the client's
+Finished, where a resumption proves the master secret. "Authenticated,
+resumed" is that status with `gtls_conn_resumed`; there is no status of its
+own, so a caller that authorizes by `GTLS_CLIENT_AUTH_AUTHENTICATED` goes on
+working.
+
+**Issuing.** An authenticated connection, full or resumed, seals its identity;
+a TLS 1.3 ticket issued on a resumed connection carries the resumed one on. A
+declined or unrequested client gets an ordinary ticket. A ticket longer than
+the connection's `max_ticket_bytes` (or than the 65535 bytes a
+NewSessionTicket holds) is withheld for that connection, never issued without
+the identity: TLS 1.3 sends none, TLS 1.2 sends the empty NewSessionTicket its
+acknowledgement promised (RFC 5077 section 3.3), and `gtls_conn_ticket_withheld`
+reports it. An identity with no validated path to bound it (a test's verdict
+stood in for the chain check) is withheld the same way.
+
+**The client.** A session records whether its handshake authenticated this
+client and the SHA-256 of the certificate it sent
+(`GTLS_SessionInfo::client_authenticated`; the session blob is version 3,
+and version 2 is refused as unsupported). `gtls_conn_set_session` refuses
+(`GTLS_ERR_INVALID`) such a session on a context that holds no identity with
+that certificate, so a client never resumes as an identity it no longer has,
+and a resumed client reports `GTLS_CLIENT_AUTH_AUTHENTICATED` with the index
+of that identity.
 
 ## Early data
 
@@ -671,7 +744,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2, resuming) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, TLS 1.2, resuming) anything but the client's ChangeCipherSpec and then its Finished after the abbreviated flight, or a second ChangeCipherSpec | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server, TLS 1.2, resuming) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
-| (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); under 1.3 also an age outside the window, and under 1.2 a ticket from the future or one whose session had no extended master secret | none: the full handshake | none |
+| (server, either version) a ticket that does not resume, for any reason: a server with no ticket keys or a `ticket_count` of 0; a ticket that does not open, is the other version's state, is older than its lifetime or than the server's current `ticket_lifetime`, names a suite not offered or not enabled, another server name or none, or an ALPN protocol not selected (1.2) or not offered (1.3); a client identity on a server without a client-authentication mode, past the earliest notAfter of its path or sealed under another client-authentication configuration, and a ticket without one under `GTLS_CLIENT_AUTH_REQUIRE`; under 1.3 also an age outside the window, and under 1.2 a ticket from the future or one whose session had no extended master secret | none: the full handshake | none |
 | a record that does not authenticate | `GTLS_ERR_MISMATCH` | `bad_record_mac` |
 | a record past its size (under 1.3, content, type and padding past 2^14 + 1 together), or padding past the cap | `GTLS_ERR_LIMIT` | `record_overflow` |
 | a record of nothing but padding, an unknown content type, application data before the handshake is done, an empty handshake or alert record (RFC 8446 section 5.4) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
@@ -1235,12 +1308,14 @@ HelloRetryRequest, a resumed 1.2 ServerHello, a ServerHelloDone with no
 request, an answer without a chain, once the CertificateVerify is made or
 checked, on failure, and when the connection is freed.
 
-**Tickets, until they carry a client's identity.** A server in
-`GTLS_CLIENT_AUTH_REQUIRE` does not acknowledge `session_ticket` and resumes
-no ticket. One in `GTLS_CLIENT_AUTH_REQUEST` that authenticated the client
-sends the NewSessionTicket its acknowledgement promised, empty (RFC 5077
-section 3.3); one whose client declined sends a normal ticket, which resumes
-without a request, reported as `GTLS_CLIENT_AUTH_NOT_REQUESTED`.
+**Tickets.** A server with a mode acknowledges `session_ticket` as any
+other, and the ticket of an authenticated client carries its identity, as
+under TLS 1.3 ([A client's identity](#a-clients-identity)); one whose client
+declined gets an ordinary ticket, which resumes without a request under
+`GTLS_CLIENT_AUTH_REQUEST`, reported as `GTLS_CLIENT_AUTH_NOT_REQUESTED`, and
+is passed over under `GTLS_CLIENT_AUTH_REQUIRE`. A resumed identity is
+installed at the ClientHello and reported, after the caller's policy has seen
+it again, at the client's Finished.
 
 ## TLS 1.2 resumption
 

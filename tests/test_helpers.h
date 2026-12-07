@@ -266,7 +266,8 @@ inline GTLS_Result t_ticket_open(const GTLS_TicketKey * keys, size_t count, int6
     const unsigned char * ticket, size_t len, GTLS_TicketPlain * out, uint16_t version = 0x0304) {
   GTLS_TicketScratch w;
   std::memset(&w, 0, sizeof w);
-  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w);
+  GTLS_Result r = gtls_ticket_open(keys, count, now, version, ticket, len, out, &w,
+      gtls_allocator_default());
   EXPECT_TRUE(all_zero(&w, sizeof w)) << "gtls_ticket_open left its work area";
   return r;
 }

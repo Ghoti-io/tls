@@ -449,12 +449,16 @@ static int retry_may_drop(GTLS_Conn * c, const unsigned char * id,
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
   int drop = 1;
+  GTLS_Result opened = gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, id,
+      id_len, t, &c->scratch.ticket, c->allocator);
 
-  if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, id,
-          id_len, t, &c->scratch.ticket) == GTLS_OK) {
+  if (opened == GTLS_OK) {
     drop = gtls_suite_hash(t->suite) !=
         gtls_suite_hash((uint32_t)c->suite);
+  } else if (opened == GTLS_ERR_OOM) {
+    drop = -1;
   }
+  gtls_ticket_plain_release(c->allocator, t);
   (void)gsec_wipe(t, sizeof *t);
   return drop;
 }
@@ -480,8 +484,15 @@ static GTLS_Result check_retry_psk(GTLS_Conn * c, const GTLS_Ext * first,
   while (gtls_msg_psk_identity_next(first, &at_first, &a, &a_len)) {
     if (more && a_len == b_len && gsec_equal(a, b, a_len) == GSEC_OK) {
       more = gtls_msg_psk_identity_next(second, &at_second, &b, &b_len);
-    } else if (!retry_may_drop(c, a, a_len, now)) {
-      return gtls_conn_illegal(c);
+    } else {
+      int drop = retry_may_drop(c, a, a_len, now);
+
+      if (drop < 0) {
+        return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+      }
+      if (!drop) {
+        return gtls_conn_illegal(c);
+      }
     }
   }
   /* One left over in the second is one the first did not have. */
@@ -747,47 +758,59 @@ static int within_server_lifetime(const GTLS_TicketPlain * t, const GTLS_Context
 /**
  * Look for an identity of the offer that this server can resume. Every way a
  * ticket can fail to qualify is quiet: the offer is passed over and the
- * handshake is the full one (RFC 8446 section 4.2.11). The binder is not
- * looked at here; it needs the transcript, and a wrong one is fatal.
+ * handshake is the full one (RFC 8446 section 4.2.11). That includes the
+ * client's identity (gtls_server_identity_resumable): under
+ * ::GTLS_CLIENT_AUTH_REQUIRE a ticket without one is passed over, and the
+ * handshake is the full one with its CertificateRequest. The binder is not
+ * looked at here; it needs the transcript, and a wrong one is fatal. A good
+ * ticket's identity block moves into @p r; GTLS_ERR_OOM has failed the
+ * connection.
  */
-static void try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume * r) {
+static GTLS_Result try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_Resume * r) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
+  GTLS_Result result = GTLS_OK;
   size_t i;
 
   memset(r, 0, sizeof *r);
   /* A ticket_count of 0 issues none and accepts none (context.h), as under 1.2. */
   if (!o->psk || !o->psk_dhe || x->ticket_key_count == 0 || x->ticket_count == 0) {
-    return; /* psk_ke alone is not built: it falls back to full */
-  }
-  if (x->client_auth == GTLS_CLIENT_AUTH_REQUIRE) {
-    /* No ticket carries a client's identity yet, so none could resume a
-     * connection this server requires one for: the handshake is the full
-     * one, with its CertificateRequest. */
-    return;
+    return GTLS_OK; /* psk_ke alone is not built: it falls back to full */
   }
   for (i = 0; i < o->psk_offer.stored; i++) {
     const GTLS_PskEntry * en = &o->psk_offer.entries[i];
     int good;
 
-    if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, en->identity,
-            en->identity_len, t, &c->scratch.ticket) != GTLS_OK) {
+    result = gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0304u, en->identity,
+        en->identity_len, t, &c->scratch.ticket, c->allocator);
+    if (result == GTLS_ERR_OOM) {
+      break;
+    }
+    if (result != GTLS_OK) {
+      result = GTLS_OK;
       continue;
     }
     good = offered_suite(o, t->suite) && context_suite(x, t->suite) &&
         gtls_ticket_fresh(t, now, en->age, x->ticket_age_window * 1000u) &&
         within_server_lifetime(t, x, now) &&
         ticket_names_match(t, o) &&
-        (t->alpn_len == 0 || offered_alpn(o, t->alpn, t->alpn_len));
+        (t->alpn_len == 0 || offered_alpn(o, t->alpn, t->alpn_len)) &&
+        gtls_server_identity_resumable(c, t, now);
     if (good) {
       r->active = 1;
       r->index = i;
       r->plain = *t;
+      t->id_block = NULL; /* now r's */
       break;
     }
+    gtls_ticket_plain_release(c->allocator, t);
   }
   /* The one place the opened ticket is wiped: a good one is copied into r first. */
   (void)gsec_wipe(t, sizeof *t);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return GTLS_OK;
 }
 
 static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o);
@@ -1106,34 +1129,37 @@ static int context_suite12(const GTLS_Context * x, uint32_t suite) {
  * required of every 1.2 hello already, and the ticket's state must say its
  * session had one (this server seals only such states, but the check does not
  * rest on that).
- * 1 with the state in c->scratch.opened; the caller wipes it.
+ * 1 with the state in c->scratch.opened; -1 when there was no memory to open
+ * it; the caller releases and wipes it.
  */
 static int try_resume12(GTLS_Conn * c, const Offer * o, int64_t now) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * t = &c->scratch.opened;
+  GTLS_Result opened;
 
   if (!o->t12.session_ticket || o->t12.ticket_len == 0 || x->ticket_key_count == 0 ||
       x->ticket_count == 0) {
     return 0;
   }
-  if (x->client_auth == GTLS_CLIENT_AUTH_REQUIRE) {
-    /* No ticket carries a client's identity yet, so none could resume a
-     * connection this server requires one for: the handshake is the full
-     * one, with its CertificateRequest. */
-    return 0;
+  opened = gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0303u, o->t12.ticket,
+      o->t12.ticket_len, t, &c->scratch.ticket, c->allocator);
+  if (opened == GTLS_ERR_OOM) {
+    return -1;
   }
-  if (gtls_ticket_open(x->ticket_keys, x->ticket_key_count, now, 0x0303u, o->t12.ticket,
-          o->t12.ticket_len, t, &c->scratch.ticket) != GTLS_OK) {
+  if (opened != GTLS_OK) {
     return 0;
   }
   if (t->ems != 1) {
     return 0; /* RFC 7627 section 5.3: only a session with an extended master secret resumes */
   }
+  /* And, as under 1.3, the client's identity (gtls_server_identity_resumable):
+   * under ::GTLS_CLIENT_AUTH_REQUIRE a ticket without one is passed over. */
   return t->issued <= now && (uint64_t)now - (uint64_t)t->issued < t->lifetime &&
       within_server_lifetime(t, x, now) &&
       offered_suite(o, t->suite) && context_suite12(x, t->suite) &&
       ticket_names_match(t, o) && t->alpn_len == c->alpn_selected_len &&
-      (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK);
+      (t->alpn_len == 0 || gsec_equal(t->alpn, c->alpn_selected, t->alpn_len) == GSEC_OK) &&
+      gtls_server_identity_resumable(c, t, now);
 }
 
 /* ---------------------------------------------------------------- the flight */
@@ -1768,12 +1794,21 @@ static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
    * selected first, without an alert: a hello that does not resume meets the
    * full handshake's refusals in their own order (choose12 chooses the
    * protocol last). */
-  resume = select_alpn(c, o) && try_resume12(c, o, now);
-  if (resume) {
+  resume = select_alpn(c, o) ? try_resume12(c, o, now) : 0;
+  if (resume < 0) {
+    result = gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  } else if (resume) {
     choose_identity_by_name(c, o);
-    result = send_abbreviated12(c, o, msg, msg_len);
+    /* The client's identity, if the session had one: reported once the
+     * client's Finished has shown it holds the master secret, and the policy
+     * callback has seen it again (on_client_finished12). */
+    result = gtls_server_resume_identity(c, &c->scratch.opened);
+    if (result == GTLS_OK) {
+      result = send_abbreviated12(c, o, msg, msg_len);
+    }
   }
-  /* The one place the opened ticket is wiped, on every path out. */
+  /* The one place the opened ticket is released and wiped, on every path out. */
+  gtls_ticket_plain_release(c->allocator, &c->scratch.opened);
   (void)gsec_wipe(&c->scratch.opened, sizeof c->scratch.opened);
   (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
@@ -1782,10 +1817,7 @@ static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
   if (resume) {
     return result;
   }
-  /* Under require every full handshake authenticates the client, and no
-   * ticket carries the identity yet, so none is promised. */
   c->ticket12_acked = o->t12.session_ticket && x->ticket_count != 0 &&
-      x->client_auth != GTLS_CLIENT_AUTH_REQUIRE &&
       gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL;
   result = choose12(c, o);
   if (result == GTLS_OK) {
@@ -1865,6 +1897,36 @@ static GTLS_Result verify_binder(GTLS_Conn * c, const Offer * o, const GTLS_Resu
 }
 
 /**
+ * A TLS 1.3 resumption whose ticket carries the client's identity: once the
+ * binder has shown the client holds the PSK, the identity is the
+ * connection's, the caller's policy callback sees it again (with the resumed
+ * flag, the leaf alone and no path), and then it is reported, before any
+ * early data is taken, so that the early data is the identity's. A refusal
+ * is fatal (::GTLS_ERR_POLICY, access_denied), as it is after a full
+ * handshake. A ticket without an identity changes nothing.
+ */
+static GTLS_Result resume_identity13(GTLS_Conn * c, GTLS_Resume * r) {
+  GTLS_Result result;
+
+  if (!r->plain.identity) {
+    return GTLS_OK;
+  }
+  c->resumed = 1;
+  result = gtls_server_resume_identity(c, &r->plain);
+  if (result == GTLS_OK) {
+    result = gtls_conn_run_peer_policy(c);
+    if (result != GTLS_OK) {
+      c->cauth = GTLS_CLIENT_AUTH_REFUSED;
+      return result;
+    }
+  }
+  if (result == GTLS_OK) {
+    c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;
+  }
+  return result;
+}
+
+/**
  * Does this server accept the early data on offer? Yes only when the ClientHello
  * offered it, its PSK was accepted and the binder verified (the caller's
  * position), the context allows it, no HelloRetryRequest was sent, the ticket
@@ -1941,10 +2003,14 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
   }
   memcpy(c->session_id, o.ch.session_id, o.ch.session_id_len);
   c->session_id_len = o.ch.session_id_len;
-  try_resume(c, &o, now, r);
+  result = try_resume(c, &o, now, r);
+  if (result != GTLS_OK) {
+    return result;
+  }
   if (second && r->active && r->plain.suite != (uint32_t)c->suite) {
     /* The retry named a suite and the ticket is for another: the ServerHello
      * must name the retry's, and a PSK of another hash is not used. */
+    gtls_ticket_plain_release(c->allocator, &r->plain);
     (void)gsec_wipe(r, sizeof *r);
   }
   result = choose(c, &o, second, r, &group, &share);
@@ -1968,6 +2034,9 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
    * its binders, so it is checked before the hello is absorbed. */
   if (r->active) {
     result = verify_binder(c, &o, r, msg);
+    if (result == GTLS_OK) {
+      result = resume_identity13(c, r);
+    }
     if (result != GTLS_OK) {
       return result;
     }
@@ -2000,29 +2069,82 @@ static GTLS_Result on_client_hello(GTLS_Conn * c, const unsigned char * msg,
 
   memset(r, 0, sizeof *r);
   result = on_client_hello_inner(c, msg, msg_len, now, r);
-  /* The one place what the tickets gave is wiped, on every path out. */
+  /* The one place what the tickets gave is released and wiped, on every path
+   * out (an identity the connection took is no longer r's). */
+  gtls_ticket_plain_release(c->allocator, &r->plain);
   (void)gsec_wipe(r, sizeof *r);
   return result;
 }
 
 /**
- * Seal c->scratch.issue into c->scratch.ticket_wire under a fresh nonce:
- * GTLS_ERR_LIMIT for a ticket over this connection's ticket limit. The caller
- * wipes the plaintext, the wire form and the nonce.
+ * The client's identity, into the state of a ticket c->scratch.issue is
+ * becoming: nothing for a connection whose client is not AUTHENTICATED (an
+ * ordinary ticket); for one that is, the leaf, the earliest notAfter on its
+ * path, the policy set and this server's configuration fingerprint, from the
+ * full handshake's checks or the ticket it resumed. 0 when an authenticated
+ * client has no path to bound it (a test's verdict stood in for the check):
+ * then no ticket is issued, since one without the identity would resume the
+ * client as anonymous.
  */
-static GTLS_Result seal_ticket(GTLS_Conn * c, int64_t now, size_t * ticket_len) {
-  const GTLS_Context * x = c->context;
-  GTLS_Result result = gtls_conn_draw(c, c->scratch.iv, sizeof c->scratch.iv);
+static int ticket_identity(const GTLS_Conn * c, GTLS_TicketPlain * p) {
+  if (c->cauth != GTLS_CLIENT_AUTH_AUTHENTICATED) {
+    return 1;
+  }
+  if ((!c->peer_has_path && !c->peer_from_ticket) || c->leaf == NULL) {
+    return 0;
+  }
+  p->identity = 1;
+  p->not_after = c->peer_not_after;
+  memcpy(p->fingerprint, c->context->cauth_fp, sizeof p->fingerprint);
+  p->policies = c->peer_policies;
+  p->leaf = c->leaf;
+  p->leaf_len = c->leaf_len;
+  return 1;
+}
 
+/**
+ * Seal c->scratch.issue under a fresh nonce, into c->scratch.ticket_wire or,
+ * for a ticket with a client's identity that is longer, into a block of its
+ * own (*@p wire and *@p wire_len say which; drop_wire wipes and frees it).
+ * GTLS_ERR_LIMIT for a ticket longer than this connection's ticket limit,
+ * before anything is drawn or sealed, or than a NewSessionTicket can carry
+ * (gtls_ticket_seal's refusal, for a limit above 65535): the caller withholds
+ * it. The caller wipes the plaintext and the nonce.
+ */
+static GTLS_Result seal_ticket(GTLS_Conn * c, int64_t now, size_t * ticket_len,
+    unsigned char ** wire, size_t * wire_len) {
+  const GTLS_Context * x = c->context;
+  const size_t need = gtls_ticket_sealed_len(&c->scratch.issue);
+  GTLS_Result result;
+
+  *wire = c->scratch.ticket_wire;
+  *wire_len = sizeof c->scratch.ticket_wire;
+  if (need > c->limits.max_ticket_bytes) {
+    return GTLS_ERR_LIMIT;
+  }
+  if (need > sizeof c->scratch.ticket_wire) {
+    *wire = gcu_allocator_malloc(c->allocator, need);
+    if (*wire == NULL) {
+      *wire = c->scratch.ticket_wire;
+      return GTLS_ERR_OOM;
+    }
+    *wire_len = need;
+  }
+  result = gtls_conn_draw(c, c->scratch.iv, sizeof c->scratch.iv);
   if (result == GTLS_OK) {
     result = gtls_ticket_seal(x->ticket_keys, x->ticket_key_count, now, c->scratch.iv,
-        &c->scratch.issue, c->scratch.ticket_wire, sizeof c->scratch.ticket_wire, ticket_len,
-        &c->scratch.ticket);
-  }
-  if (result == GTLS_OK && *ticket_len > c->limits.max_ticket_bytes) {
-    result = GTLS_ERR_LIMIT;
+        &c->scratch.issue, *wire, need, ticket_len, &c->scratch.ticket);
   }
   return result;
+}
+
+/** Wipe the ticket seal_ticket made, and free its block when it had one. */
+static void drop_wire(GTLS_Conn * c, unsigned char * wire, size_t len) {
+  if (wire != c->scratch.ticket_wire) {
+    (void)gsec_wipe(wire, len);
+    gcu_allocator_free(c->allocator, wire);
+  }
+  (void)gsec_wipe(c->scratch.ticket_wire, sizeof c->scratch.ticket_wire);
 }
 
 /**
@@ -2034,6 +2156,12 @@ static GTLS_Result seal_ticket(GTLS_Conn * c, int64_t now, size_t * ticket_len) 
  * mode: this server resumes with psk_dhe_ke alone, and RFC 8446 section
  * 4.2.9 says not to send a ticket the client cannot use under the modes it
  * advertised.
+ *
+ * A ticket of a session whose client was authenticated carries the client's
+ * identity (ticket_identity). One longer than this connection's
+ * max_ticket_bytes (or than a NewSessionTicket carries), which only a client
+ * certificate makes, is withheld: none is sent, the connection goes on, and
+ * ::gtls_conn_ticket_withheld says so. Tickets are optional (section 4.6.1).
  */
 GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
   const GTLS_Context * x = c->context;
@@ -2056,11 +2184,18 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
     GTLS_TicketPlain * p = &c->scratch.issue;
     GTLS_NewSessionTicket t;
     unsigned char nonce = (unsigned char)i;
+    unsigned char * wire = c->scratch.ticket_wire;
+    size_t wire_len = sizeof c->scratch.ticket_wire;
     size_t ticket_len = 0;
+    int withheld = 0;
     GTLS_Buf m;
     GTLS_Result result;
 
     memset(p, 0, sizeof *p);
+    if (!ticket_identity(c, p)) {
+      c->ticket_withheld = 1;
+      return GTLS_OK;
+    }
     memset(&t, 0, sizeof t);
     p->version = 0x0304u;
     p->suite = (uint32_t)c->suite;
@@ -2081,7 +2216,8 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
         memcpy(p->sni, c->client_sni, c->client_sni_len);
       }
       p->sni_len = c->client_sni_len;
-      result = seal_ticket(c, now, &ticket_len);
+      result = seal_ticket(c, now, &ticket_len, &wire, &wire_len);
+      withheld = result == GTLS_ERR_LIMIT;
     }
     if (result == GTLS_OK) {
       t.lifetime = p->lifetime;
@@ -2090,9 +2226,9 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
       t.max_early_data = p->max_early_data;
       t.nonce = &nonce;
       t.nonce_len = 1;
-      t.ticket = c->scratch.ticket_wire;
+      t.ticket = wire;
       t.ticket_len = ticket_len;
-      gtls_buf_init(&m, c->allocator, 4096u);
+      gtls_buf_init(&m, c->allocator, 4096u + ticket_len);
       result = gtls_msg_build_new_session_ticket(&t, &m);
       if (result == GTLS_OK) {
         result = gtls_conn_queue(c, GTLS_EPOCH_APPLICATION, m.data, m.len);
@@ -2100,9 +2236,14 @@ GTLS_Result gtls_server_issue_tickets(GTLS_Conn * c, int64_t now) {
       gtls_buf_free(&m);
     }
     (void)gsec_wipe(p, sizeof *p);
-    (void)gsec_wipe(c->scratch.ticket_wire, sizeof c->scratch.ticket_wire);
+    drop_wire(c, wire, wire_len);
     (void)gsec_wipe(c->scratch.iv, sizeof c->scratch.iv);
     (void)gsec_wipe(c->scratch.age, sizeof c->scratch.age);
+    if (withheld) {
+      /* Every ticket of this connection is as long: none is sent. */
+      c->ticket_withheld = 1;
+      return GTLS_OK;
+    }
     if (result != GTLS_OK) {
       return c->state == GTLS_STATE_FAILED ? result
           : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
@@ -2175,12 +2316,6 @@ static GTLS_Result on_client_finished_inner(GTLS_Conn * c, const unsigned char *
     return result;
   }
   c->state = GTLS_STATE_CONNECTED;
-  if (c->cauth == GTLS_CLIENT_AUTH_AUTHENTICATED) {
-    /* A ticket does not carry the client's identity yet, so one would
-     * resume this client as anonymous. Tickets are optional (section 4.6.1):
-     * none is sent. */
-    return GTLS_OK;
-  }
   return gtls_server_issue_tickets(c, now);
 }
 
@@ -2268,22 +2403,27 @@ static GTLS_Result on_client_key_exchange(GTLS_Conn * c, const unsigned char * m
  * session's suite, master secret, server_name and ALPN protocol, with a
  * lifetime hint of ::GTLS_ContextConfig::ticket_lifetime, queued in the
  * clear ahead of the ChangeCipherSpec and absorbed into the transcript the
- * server's Finished covers. A ticket that cannot be sealed now (the key ran
- * out since the ClientHello) or that is over this connection's ticket limit
- * is sent empty, which RFC 5077 allows once the extension is acknowledged;
- * and so is one for a client this server authenticated, since no ticket
- * carries the client's identity yet and one would resume it as anonymous.
+ * server's Finished covers. A session whose client was authenticated seals
+ * the client's identity (ticket_identity). A ticket that cannot be sealed
+ * now (the key ran out since the ClientHello) is sent empty, which RFC 5077
+ * allows once the extension is acknowledged; so is one over this
+ * connection's ticket limit, which only a client certificate makes, and one
+ * whose identity has no path to bound it, and those are reported by
+ * ::gtls_conn_ticket_withheld.
  */
 static GTLS_Result send_ticket12(GTLS_Conn * c, int64_t now) {
   const GTLS_Context * x = c->context;
   GTLS_TicketPlain * p = &c->scratch.issue;
+  unsigned char * wire = c->scratch.ticket_wire;
+  size_t wire_len = sizeof c->scratch.ticket_wire;
   size_t ticket_len = 0;
   GTLS_Buf m;
   GTLS_Result result = GTLS_OK;
 
   memset(p, 0, sizeof *p);
-  if (c->cauth != GTLS_CLIENT_AUTH_AUTHENTICATED &&
-      gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL) {
+  if (!ticket_identity(c, p)) {
+    c->ticket_withheld = 1;
+  } else if (gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL) {
     p->version = 0x0303u;
     p->suite = (uint32_t)c->suite12;
     memcpy(p->master, c->sec.master12, sizeof p->master);
@@ -2296,23 +2436,23 @@ static GTLS_Result send_ticket12(GTLS_Conn * c, int64_t now) {
       memcpy(p->sni, c->client_sni, c->client_sni_len);
     }
     p->sni_len = c->client_sni_len;
-    result = seal_ticket(c, now, &ticket_len);
+    result = seal_ticket(c, now, &ticket_len, &wire, &wire_len);
     if (result == GTLS_ERR_LIMIT) {
       result = GTLS_OK; /* sent empty */
       ticket_len = 0;
+      c->ticket_withheld = 1;
     }
   }
   if (result == GTLS_OK) {
     gtls_buf_init(&m, c->allocator, 16u + ticket_len);
-    result = gtls_msg_build_new_session_ticket12(x->ticket_lifetime, c->scratch.ticket_wire,
-        ticket_len, &m);
+    result = gtls_msg_build_new_session_ticket12(x->ticket_lifetime, wire, ticket_len, &m);
     if (result == GTLS_OK) {
       result = emit(c, GTLS_EPOCH_INITIAL, &m);
     }
     gtls_buf_free(&m);
   }
   (void)gsec_wipe(p, sizeof *p);
-  (void)gsec_wipe(c->scratch.ticket_wire, sizeof c->scratch.ticket_wire);
+  drop_wire(c, wire, wire_len);
   (void)gsec_wipe(c->scratch.iv, sizeof c->scratch.iv);
   if (result != GTLS_OK) {
     return c->state == GTLS_STATE_FAILED ? result
@@ -2357,6 +2497,17 @@ static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char
   }
   if (c->resumed) {
     (void)gsec_wipe(c->sec.master12, sizeof c->sec.master12);
+    if (c->peer_from_ticket) {
+      /* The session's client identity: the client's Finished has shown it
+       * holds the session's master secret, and the caller's policy has the
+       * last word on the identity again, with the resumed flag. */
+      result = gtls_conn_run_peer_policy(c);
+      if (result != GTLS_OK) {
+        c->cauth = GTLS_CLIENT_AUTH_REFUSED;
+        return result;
+      }
+      c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;
+    }
     c->state = GTLS_STATE_CONNECTED;
     return GTLS_OK;
   }

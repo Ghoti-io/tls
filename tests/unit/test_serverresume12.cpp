@@ -538,6 +538,7 @@ TEST(ServerIssue12, ATicketOverTheLimitIsSentEmpty) {
     } else {
       EXPECT_EQ(gtls_conn_session_count(p.c.conn), round == 1 ? 1u : 0u)
           << "a ticket as long as the limit is sent; one byte over, it is sent empty";
+      EXPECT_EQ(gtls_conn_ticket_withheld(p.s.conn), round == 1 ? 0 : 1) << "and the server says so";
     }
   }
 }
@@ -556,6 +557,7 @@ TEST(ServerIssue12, AKeyThatRanOutAfterTheHelloSendsAnEmptyTicket) {
   p.run();
   ASSERT_TRUE(p.connected());
   EXPECT_EQ(gtls_conn_session_count(p.c.conn), 0u) << "no key seals at the client's Finished";
+  EXPECT_EQ(gtls_conn_ticket_withheld(p.s.conn), 0) << "no key is not a ticket withheld for its length";
 }
 
 TEST(ServerIssue12, AServerWithoutKeysGivesAClientNoSession) {
@@ -643,11 +645,13 @@ TEST(ServerResume12Loopback, ASessionThroughItsBlobResumesAndTheOldBlobVersionIs
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, blob.data(), blob.size(), &old), GTLS_ERR_UNSUPPORTED)
       << "a version this library no longer reads";
   EXPECT_EQ(old, nullptr);
-  /* The version is judged before the length: a version 1 blob longer than any version 2 blob may be. */
+  /* The version is judged before the length: a version 1 or 2 blob longer than any version 3 blob may be. */
   Bytes long_old(70000, 0x00);
   long_old[0] = 1;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_UNSUPPORTED);
   long_old[0] = 2;
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_UNSUPPORTED);
+  long_old[0] = 3;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_LIMIT)
       << "the control: the current version's length bound";
   EXPECT_EQ(old, nullptr);

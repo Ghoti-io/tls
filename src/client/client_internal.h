@@ -144,6 +144,10 @@ struct GTLS_Context {
   void * select_identity_user;
   GTLS_PeerPolicyFn peer_policy;
   void * peer_policy_user;
+  /* A server with a mode: the fingerprint its tickets with a client's
+   * identity are bound to (the anchors, sig_algs, sig_algs_cert and the
+   * required policies, as they were when the context was made). */
+  unsigned char cauth_fp[GTLS_TICKET_FP_LEN];
 };
 
 /**
@@ -381,6 +385,7 @@ struct GTLS_Conn {
   int tickets_wanted;               /* server: the ClientHello listed psk_dhe_ke, without which no TLS 1.3 ticket is sent (RFC 8446 section 4.2.9) */
   GTLS_Session * offer;             /* client: the session on offer in the ClientHello in flight, until the ServerHello decides (NULL: none is) */
   int64_t offer_time;               /* client: the second it was handed over */
+  size_t offer_identity;            /* client: the identity an authenticated offer was established with */
   GTLS_Session ** sessions;         /* client: the sessions the server has sent */
   size_t session_count;
   size_t session_cap;
@@ -416,6 +421,9 @@ struct GTLS_Conn {
   GCERT_Chain peer_path;            /* the path that validated it, when peer_has_path */
   int peer_has_path;
   GCERT_PolicySet peer_policies;
+  int peer_from_ticket;             /* server: @p peer is a resumed identity, the leaf then the policy OIDs, with no path */
+  int64_t peer_not_after;           /* server: the earliest notAfter on the client's validated path, or the ticket's */
+  int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2) for max_ticket_bytes */
 
   /* The handshake messages as sent and received, for a TLS 1.2
    * CertificateVerify (RFC 5246 section 7.4.8), held only while one may be
@@ -549,6 +557,27 @@ void gtls_conn_fill_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out);
  * refusal fails the connection with ::GTLS_ERR_POLICY and `access_denied`.
  */
 GTLS_Result gtls_conn_run_peer_policy(GTLS_Conn * c);
+/**
+ * 1 when the peer's identity may be reported before the handshake ends: a
+ * server whose client is AUTHENTICATED, which a TLS 1.3 resumption makes so
+ * before early data, so that the data can be attributed.
+ */
+int gtls_conn_identity_known(const GTLS_Conn * c);
+/**
+ * Whether an opened ticket's session may resume as far as the client's
+ * identity goes: under ::GTLS_CLIENT_AUTH_REQUIRE only one with an identity;
+ * one with an identity only on a server with a mode, until the earliest
+ * notAfter on its path, and under the configuration fingerprint it was
+ * sealed with.
+ */
+int gtls_server_identity_resumable(const GTLS_Conn * c, const GTLS_TicketPlain * t,
+    int64_t now);
+/**
+ * Take the identity of an opened ticket that resumes as the peer's: its
+ * block moves to the connection (the leaf, then the policies), with no path.
+ * Nothing for a ticket without one. Fails the connection on no memory.
+ */
+GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t);
 
 /**
  * A server's handling of the client's Certificate (S_WAIT_CERT) and

@@ -270,11 +270,10 @@ SweepRun mtls_with_failure_at(long n, TestAlloc & alloc, Cred & cred, Cred & cli
   GTLS_ClientAuthStatus ss = GTLS_CLIENT_AUTH_REFUSED;
   (void)gtls_conn_client_auth(p.c.conn, &cs, nullptr);
   (void)gtls_conn_client_auth(p.s.conn, &ss, nullptr);
-  /* No ticket carries the client's identity yet: none under require, an
-   * empty one under request, and so no session either way. */
+  /* The ticket carries the client's identity, in either mode. */
   const bool good = p.connected() && gtls_conn_version(p.s.conn) == 0x0303 &&
       cs == GTLS_CLIENT_AUTH_AUTHENTICATED && ss == GTLS_CLIENT_AUTH_AUTHENTICATED &&
-      gtls_conn_session_count(p.c.conn) == 0 && p.c.conn->raw.held == 0 && p.s.conn->raw.held == 0;
+      gtls_conn_session_count(p.c.conn) == 1 && gtls_conn_ticket_withheld(p.s.conn) == 0 && p.c.conn->raw.held == 0 && p.s.conn->raw.held == 0;
   out.clean = good && converse(p, out);
   look_at_failures(p, n, out);
   return out;

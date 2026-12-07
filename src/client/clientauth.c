@@ -88,6 +88,47 @@ static int leaf_kind_usable(const GTLS_Context * x, uint32_t key, int tls12) {
   return 0;
 }
 
+/**
+ * The earliest notAfter on a validated path (RFC 5280 section 4.1.2.5: the
+ * certificate is valid through it): the leaf's, each intermediate's, and the
+ * anchor's, whose dates path validation here checks too. Past it the path
+ * no longer validates, so an identity resumed from a ticket ends there
+ * whatever the leaf's own date. 0 when a certificate on it no longer parses,
+ * which cannot happen to a path just validated and leaves nothing to resume.
+ */
+static int path_not_after(const GTLS_Conn * c, const GTLS_CertificateMsg * kept,
+    const GCERT_Chain * path, int64_t * out) {
+  GCERT_X509 x;
+  const unsigned char * der = NULL;
+  size_t der_len = 0;
+  int64_t least;
+  size_t i;
+
+  if (gcert_x509_parse(kept->der[0], kept->der_len[0], &x) != GCERT_OK) {
+    return 0;
+  }
+  least = x.not_after;
+  for (i = 0; i < path->mid_count; i++) {
+    size_t k = 1u + path->mid[i];
+
+    if (k >= kept->count || gcert_x509_parse(kept->der[k], kept->der_len[k], &x) != GCERT_OK) {
+      return 0;
+    }
+    if (x.not_after < least) {
+      least = x.not_after;
+    }
+  }
+  if (gcert_trust_get(c->context->trust, path->anchor, &der, &der_len) != GCERT_OK ||
+      gcert_x509_parse(der, der_len, &x) != GCERT_OK) {
+    return 0;
+  }
+  if (x.not_after < least) {
+    least = x.not_after;
+  }
+  *out = least;
+  return 1;
+}
+
 GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg * cert,
     int64_t now) {
   GTLS_CertificateMsg kept;
@@ -146,8 +187,14 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
     return gtls_conn_fail(c, result, alert_for_chain(c, result));
   }
   /* The path is reported only for a chain every check here passed, so that
-   * after a later failure one is still told from a refused chain. */
+   * after a later failure one is still told from a refused chain. A server
+   * keeps where the path's validity ends, for the tickets that carry the
+   * client's identity; without it (the test seam's verdict) none is sealed. */
   c->peer_has_path = pathed;
+  if (pathed && c->role == GTLS_ROLE_SERVER &&
+      !path_not_after(c, &kept, &c->peer_path, &c->peer_not_after)) {
+    c->peer_has_path = 0;
+  }
   c->leaf = gcu_allocator_malloc(c->allocator, kept.der_len[0]);
   if (c->leaf == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
@@ -187,6 +234,10 @@ void gtls_conn_fill_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out) {
     out->path_count = 1u + c->peer_path.mid_count;
     out->anchor = c->peer_path.anchor;
     out->policies = c->peer_policies;
+  } else if (c->peer_from_ticket) {
+    /* A resumed identity: the leaf alone, no path, and the policy set the
+     * path was valid for when the ticket was sealed. */
+    out->policies = c->peer_policies;
   }
 }
 
@@ -215,12 +266,64 @@ GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out) {
     gtls_conn_fill_peer_chain(c, out);
     return GTLS_OK;
   }
-  if (c->state != GTLS_STATE_CONNECTED) {
+  if (c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) {
     memset(out, 0, sizeof *out);
     out->resumed = c->resumed != 0;
     return GTLS_OK;
   }
   gtls_conn_fill_peer_chain(c, out);
+  return GTLS_OK;
+}
+
+int gtls_conn_identity_known(const GTLS_Conn * c) {
+  /* A server's status is AUTHENTICATED only once every check of the
+   * client's identity has passed: at the client's Finished after a full
+   * handshake, which connects it, or when a TLS 1.3 resumption's binder and
+   * the policy callback have, before any early data is taken. */
+  return c->role == GTLS_ROLE_SERVER && c->cauth == GTLS_CLIENT_AUTH_AUTHENTICATED;
+}
+
+int gtls_server_identity_resumable(const GTLS_Conn * c, const GTLS_TicketPlain * t,
+    int64_t now) {
+  const GTLS_Context * x = c->context;
+
+  if (!t->identity) {
+    /* A session whose client was not authenticated resumes only where the
+     * full handshake could have gone on without a certificate. */
+    return x->client_auth != GTLS_CLIENT_AUTH_REQUIRE;
+  }
+  /* Past the path's earliest notAfter the identity no longer validates
+   * (RFC 5280 section 4.1.2.5: the notAfter itself is inside), and a server
+   * whose trust, lists or required policies changed may no longer accept it.
+   * A server that checks no client has no fingerprint (it stays all zero),
+   * which no sealed digest equals, so it keeps no identity either. */
+  return now <= t->not_after &&
+      gsec_equal(t->fingerprint, x->cauth_fp, sizeof x->cauth_fp) == GSEC_OK;
+}
+
+GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t) {
+  if (!t->identity) {
+    return GTLS_OK;
+  }
+  if (c->peer != NULL || t->id_block == NULL || t->leaf != t->id_block) {
+    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  c->leaf = gcu_allocator_malloc(c->allocator, t->leaf_len);
+  if (c->leaf == NULL) {
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  memcpy(c->leaf, t->leaf, t->leaf_len);
+  c->leaf_len = t->leaf_len;
+  /* The block moves to the connection: the leaf, then the policies, which
+   * point into it. */
+  c->peer = t->id_block;
+  c->peer_len[0] = t->leaf_len;
+  c->peer_count = 1;
+  c->peer_policies = t->policies;
+  c->peer_from_ticket = 1;
+  c->peer_not_after = t->not_after;
+  t->id_block = NULL;
+  t->leaf = NULL;
   return GTLS_OK;
 }
 

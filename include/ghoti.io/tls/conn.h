@@ -381,8 +381,14 @@ GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
  * Before that, though the chain may already have been accepted, it is NULL:
  * the certificate is trusted only after CertificateVerify and Finished (TLS
  * 1.2: the ServerKeyExchange's signature and the server's Finished). A
- * failed connection answers ::GTLS_ERR_FAILED. A resumed connection, of either
- * version, had no Certificate, so its length is 0 there too.
+ * failed connection answers ::GTLS_ERR_FAILED.
+ *
+ * A resumed connection had no Certificate. On a client its length is 0. On a
+ * server that resumed a session whose client was authenticated, it is the
+ * client's certificate the ticket carried (context.h, client authentication):
+ * under TLS 1.3 from the moment the server accepted the ticket, before the
+ * handshake completes, so that early data (::gtls_conn_read_early) can be
+ * attributed to it; under TLS 1.2 once the handshake has completed.
  *
  * @param der Receives a pointer into the connection, valid until it is
  *   freed; NULL until the connection is connected.
@@ -399,7 +405,10 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  * one; in either version. Before the handshake has completed, and when the
  * peer sent no chain (a server whose client declined, or a resumed
  * connection), @p out has a @p count of 0 (and @p resumed set on a resumed
- * connection).
+ * connection). The exception is a server that resumed a session whose client
+ * was authenticated: @p out has the client's certificate the ticket carried
+ * as its one entry, no path, the policy set sealed with it, and @p resumed
+ * set, from when ::gtls_conn_peer_certificate reports it.
  *
  * Like ::gtls_conn_client_auth, this keeps working after a failure, so that
  * the chain a connection was refused over can be logged: @p out has the
@@ -415,12 +424,12 @@ GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain
 
 /** @brief The outcome of client authentication, as one end sees it. */
 typedef enum GTLS_ClientAuthStatus {
-  GTLS_CLIENT_AUTH_NOT_REQUESTED = 0,        ///< No CertificateRequest was sent (a server in mode none, a resumed handshake) or received, or none has been yet.
+  GTLS_CLIENT_AUTH_NOT_REQUESTED = 0,        ///< No CertificateRequest was sent (a server in mode none, a resumed handshake of a session whose client was not authenticated) or received, or none has been yet.
   GTLS_CLIENT_AUTH_DECLINED = 1,             ///< A server: the client sent an empty Certificate, and the mode let the handshake go on unauthenticated.
   GTLS_CLIENT_AUTH_DECLINED_NONE_CONFIGURED = 2, ///< A client: it has no identity, and sent an empty Certificate.
   GTLS_CLIENT_AUTH_DECLINED_NONE_FITTED = 3, ///< A client: none of its identities fitted the request, and it sent an empty Certificate.
   GTLS_CLIENT_AUTH_DECLINED_BY_CALLBACK = 4, ///< A client: its ::GTLS_ContextConfig::select_identity declined, and it sent an empty Certificate.
-  GTLS_CLIENT_AUTH_AUTHENTICATED = 5,        ///< A server: the client's chain, CertificateVerify, Finished and the policy callback all passed. A client: it sent the identity reported and signed for it; the server's verdict comes later (context.h).
+  GTLS_CLIENT_AUTH_AUTHENTICATED = 5,        ///< A server: the client's chain, CertificateVerify, Finished and the policy callback all passed; or, resumed (::gtls_conn_resumed), the ticket carried the client's identity, every check of the resumption passed and the policy callback accepted it again. A client: it sent the identity reported and signed for it, or it resumed a session in which it did; the server's verdict comes later (context.h).
   GTLS_CLIENT_AUTH_REFUSED = 6               ///< A server: it refused the client's certificate, or its absence, and the connection failed for it.
 } GTLS_ClientAuthStatus;
 
@@ -434,7 +443,12 @@ typedef enum GTLS_ClientAuthStatus {
  * certificate (its chain, its CertificateVerify, the policy callback, or its
  * absence under ::GTLS_CLIENT_AUTH_REQUIRE). A client reports what it did,
  * once its flight has been queued: which identity it sent, or why it sent
- * none. A client never reports a refusal: the server's verdict reaches it as
+ * none. A resumed connection reports the identity of the session: a server
+ * ::GTLS_CLIENT_AUTH_AUTHENTICATED when the ticket carried one (under TLS 1.3
+ * as soon as it accepted the ticket, before early data), a client
+ * ::GTLS_CLIENT_AUTH_AUTHENTICATED with the index of the identity whose
+ * certificate the session recorded (::GTLS_SessionInfo::client_authenticated)
+ * once the ServerHello resumed it; otherwise ::GTLS_CLIENT_AUTH_NOT_REQUESTED. A client never reports a refusal: the server's verdict reaches it as
  * an alert (::gtls_conn_peer_alert) that the message interface does not even
  * show the library. Unlike most accessors this one keeps working after a
  * failure, so the reason can be read.
@@ -483,8 +497,11 @@ GTLS_API GTLS_Result gtls_conn_client_auth(const GTLS_Conn * conn,
  *   suite this connection does not offer, or one that has not arrived yet or
  *   has run out (a TLS 1.2 session on a context without TLS 1.2 is one whose
  *   suite this connection does not offer, and so is a TLS 1.3 session on a
- *   context with TLS 1.2 alone); ::GTLS_ERR_FAILED;
- *   ::GTLS_ERR_OOM.
+ *   context with TLS 1.2 alone), and a session whose handshake authenticated
+ *   the client (::GTLS_SessionInfo::client_authenticated) on a context with no
+ *   identity whose certificate is the one it sent, so that no client resumes
+ *   as an identity it no longer holds; ::GTLS_ERR_FAILED;
+ *   ::GTLS_ERR_OOM; ::GTLS_ERR_INTERNAL.
  */
 GTLS_API GTLS_Result gtls_conn_set_session(GTLS_Conn * conn,
     const GTLS_Session * session, int64_t unix_time);
@@ -497,6 +514,22 @@ GTLS_API GTLS_Result gtls_conn_set_session(GTLS_Conn * conn,
  * server); 0 before, and for a full handshake.
  */
 GTLS_API int gtls_conn_resumed(const GTLS_Conn * conn);
+
+/**
+ * @brief 1 when a server issued no ticket on this connection (TLS 1.3), or
+ * sent the one it promised empty (TLS 1.2, RFC 5077 section 3.3), because it
+ * could not carry the client's identity.
+ *
+ * A ticket of a session whose client was authenticated carries the client's
+ * certificate (context.h, client authentication), and one longer than
+ * ::GTLS_Limits::max_ticket_bytes (or than the 65535 bytes a NewSessionTicket
+ * holds) is withheld rather than issued without the identity, which would
+ * resume the client as anonymous. The handshake completes either way; the
+ * client gets a full handshake next time. Raise ::GTLS_Limits::max_ticket_bytes
+ * or issue smaller client certificates to resume them. 0 otherwise, and on a
+ * client.
+ */
+GTLS_API int gtls_conn_ticket_withheld(const GTLS_Conn * conn);
 
 /**
  * @brief How many sessions this connection has been sent (client role).

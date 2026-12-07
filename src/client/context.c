@@ -525,6 +525,87 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, const unsigned
   return GTLS_OK;
 }
 
+/** Feed a length (4 bytes, big-endian) into the fingerprint. */
+static GTLS_Result fp_len(GSEC_Sha256 * h, size_t n) {
+  unsigned char b[4];
+
+  b[0] = (unsigned char)(n >> 24);
+  b[1] = (unsigned char)(n >> 16);
+  b[2] = (unsigned char)(n >> 8);
+  b[3] = (unsigned char)n;
+  return gtls_from_gsec(gsec_sha256_update(h, b, sizeof b));
+}
+
+/** Feed a list of signature schemes, its count first. */
+static GTLS_Result fp_schemes(GSEC_Sha256 * h, const GCERT_SigScheme * list, size_t count) {
+  GTLS_Result result = fp_len(h, count);
+  size_t i;
+
+  for (i = 0; i < count && result == GTLS_OK; i++) {
+    unsigned char b[2];
+
+    b[0] = (unsigned char)((unsigned)list[i] >> 8);
+    b[1] = (unsigned char)list[i];
+    result = gtls_from_gsec(gsec_sha256_update(h, b, sizeof b));
+  }
+  return result;
+}
+
+/**
+ * The fingerprint a ticket with a client's identity is bound to: SHA-256
+ * over a label, then, each with its count or length first, the trust
+ * store's anchors as they are now, sig_algs, sig_algs_cert and the required
+ * policies. That is everything a server's configuration brings to the check
+ * of a client's chain but the clock and the policy callback, and a ticket
+ * resumes only under a context whose fingerprint is the same: the leaf it
+ * carries cannot be checked again without its path.
+ */
+static GTLS_Result client_auth_fingerprint(GTLS_Context * c) {
+  static const char label[] = "ghoti.io tls client identity v1";
+  GSEC_Sha256 h;
+  size_t anchors = gcert_trust_count(c->trust);
+  size_t i;
+  GTLS_Result result;
+
+  result = gtls_from_gsec(gsec_sha256_init(&h));
+  if (result == GTLS_OK) {
+    result = gtls_from_gsec(gsec_sha256_update(&h, label, sizeof label - 1u));
+  }
+  if (result == GTLS_OK) {
+    result = fp_len(&h, anchors);
+  }
+  for (i = 0; i < anchors && result == GTLS_OK; i++) {
+    const unsigned char * der = NULL;
+    size_t der_len = 0;
+
+    result = gcert_trust_get(c->trust, i, &der, &der_len) == GCERT_OK ? fp_len(&h, der_len)
+                                                                       : GTLS_ERR_INTERNAL;
+    if (result == GTLS_OK) {
+      result = gtls_from_gsec(gsec_sha256_update(&h, der, der_len));
+    }
+  }
+  if (result == GTLS_OK) {
+    result = fp_schemes(&h, c->sig_algs, c->sig_alg_count);
+  }
+  if (result == GTLS_OK) {
+    result = fp_schemes(&h, c->sig_algs_cert, c->sig_alg_cert_count);
+  }
+  if (result == GTLS_OK) {
+    result = fp_len(&h, c->policy_count);
+  }
+  for (i = 0; i < c->policy_count && result == GTLS_OK; i++) {
+    result = fp_len(&h, c->policy_len[i]);
+    if (result == GTLS_OK) {
+      result = gtls_from_gsec(gsec_sha256_update(&h, c->policy_ptr[i], c->policy_len[i]));
+    }
+  }
+  if (result == GTLS_OK) {
+    result = gtls_from_gsec(gsec_sha256_final(&h, c->cauth_fp));
+  }
+  (void)gsec_wipe(&h, sizeof h);
+  return result;
+}
+
 /**
  * Build a server's CertificateRequest once for each version it enables,
  * from the hints (see build_one_request).
@@ -953,6 +1034,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   }
   if (c->role == GTLS_ROLE_SERVER) {
     GTLS_Result result = build_cert_request(c, config);
+
+    if (result == GTLS_OK && c->client_auth != GTLS_CLIENT_AUTH_NONE) {
+      result = client_auth_fingerprint(c);
+    }
 
     if (result != GTLS_OK) {
       gtls_context_free(c);

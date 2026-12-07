@@ -1000,6 +1000,20 @@ static int offered_suite12(const GTLS_Conn * c, unsigned suite) {
 }
 
 /**
+ * A resumption of a session whose handshake authenticated this client: the
+ * server holds the identity the client sent then (its ticket, or its
+ * session cache, carries it), so the client reports it again, by the index
+ * gtls_conn_set_session found its certificate at. Nothing is sent: a
+ * resumed handshake has no CertificateRequest.
+ */
+static void resumed_identity(GTLS_Conn * c) {
+  if (c->offer != NULL && c->offer->client_auth) {
+    c->cauth = GTLS_CLIENT_AUTH_AUTHENTICATED;
+    c->cauth_identity = c->offer_identity;
+  }
+}
+
+/**
  * A ServerHello that echoed the session id of the 1.2 session on offer: the
  * server resumes it (RFC 5246 section 7.3, RFC 5077 section 3.4). What the
  * session settled must hold again: its suite, and its ALPN protocol or none
@@ -1039,6 +1053,7 @@ static GTLS_Result accept_resumption12(GTLS_Conn * c, const GTLS_ServerHello * s
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   c->resumed = 1;
+  resumed_identity(c);
   return GTLS_OK;
 }
 
@@ -1274,6 +1289,7 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
       return gtls_conn_illegal(c);
     }
     c->resumed = 1;
+    resumed_identity(c);
   } else if (c->early_status == GTLS_EARLY_PENDING) {
     reject_early(c); /* early data rides on the PSK; without it there is none */
   }
@@ -1893,6 +1909,26 @@ static GTLS_Result keep_session(GTLS_Conn * c, GTLS_Session * s) {
 }
 
 /**
+ * Record in @p s whether this connection's client authenticated, and the
+ * SHA-256 of the certificate it sent, so that a resumption offers the
+ * session only from a context that still has that identity and reports it.
+ * 0 when the digest could not be made.
+ */
+static int session_identity(const GTLS_Conn * c, GTLS_Session * s) {
+  const GTLS_ServerIdentity * id;
+
+  if (c->cauth != GTLS_CLIENT_AUTH_AUTHENTICATED || c->cauth_identity >= c->context->identity_count) {
+    return 1;
+  }
+  id = &c->context->identities[c->cauth_identity];
+  if (gsec_sha256(id->chain, id->chain_len[0], s->client_leaf) != GSEC_OK) {
+    return 0;
+  }
+  s->client_auth = 1;
+  return 1;
+}
+
+/**
  * A TLS 1.2 session of this connection: its suite, master secret, name and
  * ALPN protocol, and either @p ticket or (with none) the server's session id.
  * NULL when there is no memory for it.
@@ -1919,6 +1955,10 @@ static GTLS_Session * session12(const GTLS_Conn * c, const unsigned char * ticke
   } else {
     memcpy(s->sid, c->sid12, c->sid12_len);
     s->sid_len = c->sid12_len;
+  }
+  if (!session_identity(c, s)) {
+    gtls_session_free(s);
+    return NULL;
   }
   return s;
 }
@@ -2172,6 +2212,10 @@ static GTLS_Result keep_ticket(GTLS_Conn * c, const GTLS_NewSessionTicket * t, i
   memcpy(s->alpn, c->alpn_selected, c->alpn_selected_len);
   s->alpn_len = c->alpn_selected_len;
   memcpy(s->ticket, t->ticket, t->ticket_len);
+  if (!session_identity(c, s)) {
+    gtls_session_free(s);
+    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+  }
   return keep_session(c, s);
 }
 
@@ -2598,8 +2642,9 @@ GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,
     return GTLS_ERR_FAILED;
   }
   /* The certificate is trusted only once CertificateVerify and Finished have
-   * both passed. */
-  if (c->state != GTLS_STATE_CONNECTED) {
+   * both passed, or, for a client's identity a TLS 1.3 server resumed, once
+   * the binder and the policy callback have (so early data has an owner). */
+  if (c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) {
     *der = NULL;
     *len = 0;
     return GTLS_OK;
@@ -2607,6 +2652,10 @@ GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,
   *der = c->leaf;
   *len = c->leaf_len;
   return GTLS_OK;
+}
+
+int gtls_conn_ticket_withheld(const GTLS_Conn * c) {
+  return c != NULL && c->role == GTLS_ROLE_SERVER && c->ticket_withheld;
 }
 
 /* ------------------------------------------------------------------- tests */

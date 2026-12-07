@@ -64,15 +64,37 @@
  * verified, so it never sends data to a client whose certificate it has not
  * checked.
  *
- * Until tickets carry a client's identity, a server issues no ticket to a
- * client it authenticated (tickets are optional, RFC 8446 section 4.6.1;
- * under TLS 1.2, which promised one when it acknowledged the extension, the
- * NewSessionTicket is empty, RFC 5077 section 3.3), and a server in
- * ::GTLS_CLIENT_AUTH_REQUIRE resumes none (under TLS 1.2 it does not
- * acknowledge the session_ticket extension either), so that no resumption
- * admits a client the full handshake would have asked for a certificate. A
- * ::GTLS_CLIENT_AUTH_REQUEST server still issues tickets to a client that
- * declined, and resumes them without a request.
+ * **Resumption with a client identity** (RFC 8446 sections 4.2.11 and
+ * 4.6.1, RFC 5077 section 4). A ticket issued to a client this server
+ * authenticated carries the client's certificate (the leaf alone), the
+ * earliest notAfter of the path that validated it (leaf, intermediates and
+ * anchor), the policies the path was valid for, and a digest of what judged
+ * the chain: the trust store's anchors, ::GTLS_ContextConfig::sig_algs,
+ * ::GTLS_ContextConfig::sig_algs_cert and the required policies. Such a
+ * ticket resumes only on a server with a ::client_auth mode whose digest is
+ * the same, up to and including that notAfter (RFC 5280 section 4.1.2.5);
+ * otherwise it is passed over quietly and the handshake is a full one. The
+ * mode itself is not in the digest: request and require both resume it.
+ * Under ::GTLS_CLIENT_AUTH_REQUIRE a ticket without an identity (from a
+ * client that declined under request) is passed over the same way, so no
+ * resumption admits a client the full handshake would have refused. A
+ * resumed handshake sends no CertificateRequest (section 4.3.2). The resumed
+ * identity is the connection's: ::gtls_conn_client_auth reports
+ * ::GTLS_CLIENT_AUTH_AUTHENTICATED (with ::gtls_conn_resumed, "authenticated,
+ * resumed"), ::gtls_conn_peer_certificate the leaf and ::gtls_conn_peer_chain
+ * the leaf alone with no path, the sealed policy set and the resumed flag, and
+ * ::GTLS_ContextConfig::peer_policy runs again with that chain; its refusal is
+ * ::GTLS_ERR_POLICY and `access_denied`. Under TLS 1.3 this happens as soon
+ * as the PSK binder has verified, before any early data is taken, so early
+ * data is attributed to the identity and the accessors report it from that
+ * moment; under TLS 1.2, which has no early data, at the client's Finished.
+ * A ticket longer than the connection's ::GTLS_Limits::max_ticket_bytes,
+ * which only a client's certificate makes, is withheld for that connection
+ * (TLS 1.3 sends none, TLS 1.2 the empty NewSessionTicket RFC 5077 section
+ * 3.3 allows) and ::gtls_conn_ticket_withheld says so. A client offers a
+ * session whose handshake authenticated it only from a context that still
+ * holds an identity with the same certificate (::gtls_conn_set_session), and
+ * reports that identity when it resumes.
  *
  * Under TLS 1.2 (RFC 5246 sections 7.4.4, 7.4.6 and 7.4.8) the request
  * carries `certificate_types` (rsa_sign when ::GTLS_ContextConfig::sig_algs
@@ -234,7 +256,8 @@ typedef struct GTLS_PeerChain {
    * The validated path, as indices into @p der: the leaf (0), then each
    * issuer in turn up to the certificate the anchor signed. 0 entries when
    * there is no path to report: no chain was received (a resumed
-   * connection), or a test's verdict stood in for the check.
+   * connection, whose @p der is empty, or holds only the leaf of a client
+   * identity a ticket carried), or a test's verdict stood in for the check.
    */
   size_t path[GTLS_PEER_CHAIN_MAX];
   size_t path_count;                              ///< Entries in @p path.
@@ -242,10 +265,12 @@ typedef struct GTLS_PeerChain {
   /**
    * The policies the path is valid for (RFC 5280 section 6.1's
    * user-constrained-policy-set, under ::GTLS_ContextConfig::required_policies),
-   * read with ::gcert_policy_set_next. All zero when @p path_count is 0.
+   * read with ::gcert_policy_set_next. On a server's resumed connection
+   * whose ticket carried the client's identity, the set the ticket sealed.
+   * Otherwise all zero when @p path_count is 0.
    */
   GCERT_PolicySet policies;
-  int resumed;                                    ///< 1 on a resumed connection, which received no chain.
+  int resumed;                                    ///< 1 on a resumed connection, which received no chain (a server's may report the leaf a ticket carried).
 } GTLS_PeerChain;
 
 struct GTLS_Conn;
@@ -259,10 +284,16 @@ struct GTLS_Conn;
  * server's Finished has verified; under TLS 1.2, whose client sends its
  * flight first, at the ServerHelloDone, once the ServerKeyExchange's
  * signature has verified); by a server for the client's, once the client's
- * Finished has verified. It is not called for a connection whose peer sent no
- * certificate. @p peer has the received chain, the validated path, the policy
- * set and the resumed flag; the caller can run its revocation or pinning
- * checks on it (::gcert_crl_check, ::gcert_ocsp_check).
+ * Finished has verified. A server calls it again on a resumption whose
+ * ticket carries the client's identity, with @p peer's resumed flag set, the
+ * leaf as the only certificate, no path, and the policy set sealed in the
+ * ticket: under TLS 1.3 once the PSK binder has verified, before any early
+ * data is taken; under TLS 1.2 once the client's Finished has verified. It
+ * is not called for a connection whose peer sent no certificate and resumed
+ * none. @p peer has the received chain, the validated path, the policy set
+ * and the resumed flag; the caller can run its revocation or pinning checks
+ * on it (::gcert_crl_check, ::gcert_ocsp_check; on a resumption, against the
+ * leaf alone).
  *
  * @param user ::GTLS_ContextConfig::peer_policy_user.
  * @param conn The connection; the callback must not feed, write or free it.

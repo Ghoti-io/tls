@@ -34,6 +34,7 @@
 
 #include <ghoti.io/security/aes_gcm.h>
 #include <ghoti.io/security/secret.h>
+#include <ghoti.io/cutil/allocator.h>
 
 #include <string.h>
 
@@ -112,12 +113,126 @@ static uint32_t get32(const unsigned char * p) {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+static void put16(unsigned char * p, size_t v) {
+  p[0] = (unsigned char)(v >> 8);
+  p[1] = (unsigned char)v;
+}
+
+/** The bytes of @p p's identity after the fixed part: each policy with its length, then the leaf. */
+static size_t identity_len(const GTLS_TicketPlain * p) {
+  size_t n = GTLS_TICKET_ID_FIXED + p->leaf_len;
+  size_t i;
+
+  for (i = 0; i < p->policies.count && i < GCERT_X509_POLICY_SET_MAX; i++) {
+    n += 2u + p->policies.oid_len[i];
+  }
+  return n;
+}
+
+/** The length of @p p's state: the fixed head, the ALPN protocol and name, and an identity. */
+static size_t state_len(const GTLS_TicketPlain * p) {
+  size_t n;
+
+  if (p->version == 0x0303u) {
+    n = 1u + 2u + 2u + GTLS_TLS12_MASTER_LEN + 1u + 8u + 4u;
+  } else {
+    n = 1u + 2u + 1u + p->psk_len + 4u + 8u + 4u +
+        (p->max_early_data != 0 || p->identity ? 4u : 0u);
+  }
+  n += 1u + p->alpn_len + 1u + p->sni_len;
+  return p->identity ? n + identity_len(p) : n;
+}
+
+size_t gtls_ticket_sealed_len(const GTLS_TicketPlain * p) {
+  return GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN + state_len(p) + GTLS_TICKET_TAG_LEN;
+}
+
+/** 1 when @p p's identity can be encoded: a certificate, and a policy set as RFC 5280 makes one. */
+static int identity_ok(const GTLS_TicketPlain * p) {
+  size_t i;
+
+  if (p->leaf == NULL || p->leaf_len == 0 || p->policies.count > GCERT_X509_POLICY_SET_MAX ||
+      (p->policies.any_policy && p->policies.count != 0)) {
+    return 0;
+  }
+  for (i = 0; i < p->policies.count; i++) {
+    if (p->policies.oid[i] == NULL || p->policies.oid_len[i] == 0 ||
+        p->policies.oid_len[i] > GTLS_TICKET_WIRE_MAX) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/** Write @p p's state at @p plain; @p plain has state_len(p) bytes. */
+static void encode_state(const GTLS_TicketPlain * p, unsigned char * plain) {
+  size_t n = 0;
+  size_t i;
+
+  if (p->version == 0x0303u) {
+    plain[n++] = (unsigned char)(p->identity ? GTLS_TICKET_STATE_VERSION_ID12
+                                             : GTLS_TICKET_STATE_VERSION_TLS12);
+    plain[n++] = 0x03;
+    plain[n++] = 0x03;
+    plain[n++] = (unsigned char)(p->suite >> 8);
+    plain[n++] = (unsigned char)p->suite;
+    memcpy(plain + n, p->master, GTLS_TLS12_MASTER_LEN);
+    n += GTLS_TLS12_MASTER_LEN;
+    plain[n++] = (unsigned char)p->ems;
+    put64(plain + n, p->issued);
+    n += 8;
+    put32(plain + n, p->lifetime);
+    n += 4;
+  } else {
+    plain[n++] = (unsigned char)(p->identity ? GTLS_TICKET_STATE_VERSION_ID13
+        : p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY : GTLS_TICKET_STATE_VERSION);
+    plain[n++] = (unsigned char)(p->suite >> 8);
+    plain[n++] = (unsigned char)p->suite;
+    plain[n++] = (unsigned char)p->psk_len;
+    memcpy(plain + n, p->psk, p->psk_len);
+    n += p->psk_len;
+    put32(plain + n, p->age_add);
+    n += 4;
+    put64(plain + n, p->issued);
+    n += 8;
+    put32(plain + n, p->lifetime);
+    n += 4;
+    if (p->max_early_data != 0 || p->identity) {
+      put32(plain + n, p->max_early_data);
+      n += 4;
+    }
+  }
+  plain[n++] = (unsigned char)p->alpn_len;
+  memcpy(plain + n, p->alpn, p->alpn_len);
+  n += p->alpn_len;
+  plain[n++] = (unsigned char)p->sni_len;
+  memcpy(plain + n, p->sni, p->sni_len);
+  n += p->sni_len;
+  if (!p->identity) {
+    return;
+  }
+  put64(plain + n, p->not_after);
+  n += 8;
+  memcpy(plain + n, p->fingerprint, GTLS_TICKET_FP_LEN);
+  n += GTLS_TICKET_FP_LEN;
+  plain[n++] = (unsigned char)((p->policies.any_policy ? GTLS_TICKET_POLICY_ANY : 0u) |
+      (p->policies.explicit_policy ? GTLS_TICKET_POLICY_EXPLICIT : 0u));
+  plain[n++] = (unsigned char)p->policies.count;
+  for (i = 0; i < p->policies.count; i++) {
+    put16(plain + n, p->policies.oid_len[i]);
+    n += 2;
+    memcpy(plain + n, p->policies.oid[i], p->policies.oid_len[i]);
+    n += p->policies.oid_len[i];
+  }
+  memcpy(plain + n, p->leaf, p->leaf_len);
+}
+
 GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
     int64_t now, const unsigned char * nonce, const GTLS_TicketPlain * p,
     unsigned char * out, size_t cap, size_t * out_len, GTLS_TicketScratch * w) {
   const GTLS_TicketKey * key = gtls_ticket_sealing_key(keys, count, now);
   unsigned char * plain;
-  size_t n = 0;
+  size_t n;
   size_t total;
   size_t aad_len;
   GTLS_Result result;
@@ -136,83 +251,137 @@ GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
              p->psk_len != gtls_hash_len(gtls_suite_hash(p->suite))) {
     return GTLS_ERR_INVALID;
   }
-  plain = w->plain;
-  if (p->version == 0x0303u) {
-    plain[n++] = (unsigned char)GTLS_TICKET_STATE_VERSION_TLS12;
-    plain[n++] = 0x03;
-    plain[n++] = 0x03;
-    plain[n++] = (unsigned char)(p->suite >> 8);
-    plain[n++] = (unsigned char)p->suite;
-    memcpy(plain + n, p->master, GTLS_TLS12_MASTER_LEN);
-    n += GTLS_TLS12_MASTER_LEN;
-    plain[n++] = (unsigned char)p->ems;
-    put64(plain + n, p->issued);
-    n += 8;
-    put32(plain + n, p->lifetime);
-    n += 4;
-  } else {
-    plain[n++] = (unsigned char)(p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY
-                                                       : GTLS_TICKET_STATE_VERSION);
-    plain[n++] = (unsigned char)(p->suite >> 8);
-    plain[n++] = (unsigned char)p->suite;
-    plain[n++] = (unsigned char)p->psk_len;
-    memcpy(plain + n, p->psk, p->psk_len);
-    n += p->psk_len;
-    put32(plain + n, p->age_add);
-    n += 4;
-    put64(plain + n, p->issued);
-    n += 8;
-    put32(plain + n, p->lifetime);
-    n += 4;
-    if (p->max_early_data != 0) {
-      put32(plain + n, p->max_early_data);
-      n += 4;
-    }
+  if (p->identity && !identity_ok(p)) {
+    return GTLS_ERR_INVALID;
   }
-  plain[n++] = (unsigned char)p->alpn_len;
-  memcpy(plain + n, p->alpn, p->alpn_len);
-  n += p->alpn_len;
-  plain[n++] = (unsigned char)p->sni_len;
-  memcpy(plain + n, p->sni, p->sni_len);
-  n += p->sni_len;
-
-  total = GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN + n + GTLS_TICKET_TAG_LEN;
-  if (cap < total) {
-    result = GTLS_ERR_LIMIT;
-  } else {
-    memcpy(out, key->name, GTLS_TICKET_KEY_NAME_LEN);
-    memcpy(out + GTLS_TICKET_KEY_NAME_LEN, nonce, GTLS_TICKET_NONCE_LEN);
-    aad_len = build_aad(w->aad, key->name, nonce);
-    result = gtls_from_gsec(gsec_aes_gcm_encrypt(key->key, GTLS_TICKET_KEY_LEN, nonce,
-        GTLS_TICKET_NONCE_LEN, w->aad, aad_len, plain, n,
-        out + GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN,
-        out + GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN + n, GTLS_TICKET_TAG_LEN));
-    if (result == GTLS_OK) {
-      *out_len = total;
-    }
+  n = state_len(p);
+  total = gtls_ticket_sealed_len(p);
+  if (cap < total || total > GTLS_TICKET_WIRE_MAX) {
+    return GTLS_ERR_LIMIT;
   }
-  /* The one place the state in the clear and the additional data are wiped,
-   * on every path out. */
-  (void)gsec_wipe(w->plain, sizeof w->plain);
+  /* The state is written where its ciphertext goes and encrypted there, so
+   * its only copy in the clear is the one the cipher overwrites. */
+  plain = out + GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN;
+  encode_state(p, plain);
+  memcpy(out, key->name, GTLS_TICKET_KEY_NAME_LEN);
+  memcpy(out + GTLS_TICKET_KEY_NAME_LEN, nonce, GTLS_TICKET_NONCE_LEN);
+  aad_len = build_aad(w->aad, key->name, nonce);
+  result = gtls_from_gsec(gsec_aes_gcm_encrypt(key->key, GTLS_TICKET_KEY_LEN, nonce,
+      GTLS_TICKET_NONCE_LEN, w->aad, aad_len, plain, n, plain, plain + n, GTLS_TICKET_TAG_LEN));
+  if (result == GTLS_OK) {
+    *out_len = total;
+  } else {
+    (void)gsec_wipe(out, total);
+  }
+  /* The one place the additional data is wiped, on every path out. */
   (void)gsec_wipe(w->aad, sizeof w->aad);
   return result;
 }
 
+static uint16_t get16(const unsigned char * p) {
+  return (uint16_t)(((unsigned)p[0] << 8) | p[1]);
+}
+
+/**
+ * Decode the identity that follows the name in a state of version 4 or 5:
+ * @p plain has @p n bytes and the identity starts at @p at. Every read is
+ * checked against @p n, since a certificate and up to 64 policies run far
+ * past any slack. The leaf and the policies are copied into one block from
+ * @p allocator, which @p t then owns.
+ *
+ * @return GTLS_OK; GTLS_ERR_MISMATCH for an identity that does not decode;
+ *   GTLS_ERR_OOM.
+ */
+static GTLS_Result decode_identity(const unsigned char * plain, size_t n, size_t at,
+    GTLS_TicketPlain * t, const GTLS_Allocator * allocator) {
+  size_t first;
+  size_t policy_bytes = 0;
+  size_t off;
+  unsigned flags;
+  size_t i;
+
+  if (at > n || n - at < GTLS_TICKET_ID_FIXED) {
+    return GTLS_ERR_MISMATCH;
+  }
+  t->not_after = get64(plain + at);
+  at += 8;
+  memcpy(t->fingerprint, plain + at, GTLS_TICKET_FP_LEN);
+  at += GTLS_TICKET_FP_LEN;
+  flags = plain[at++];
+  t->policies.count = plain[at++];
+  if ((flags & ~(GTLS_TICKET_POLICY_ANY | GTLS_TICKET_POLICY_EXPLICIT)) != 0 ||
+      t->policies.count > GCERT_X509_POLICY_SET_MAX ||
+      ((flags & GTLS_TICKET_POLICY_ANY) != 0 && t->policies.count != 0)) {
+    return GTLS_ERR_MISMATCH;
+  }
+  t->policies.any_policy = (flags & GTLS_TICKET_POLICY_ANY) != 0;
+  t->policies.explicit_policy = (flags & GTLS_TICKET_POLICY_EXPLICIT) != 0;
+  first = at;
+  for (i = 0; i < t->policies.count; i++) {
+    size_t len;
+
+    if (n - at < 2u) {
+      return GTLS_ERR_MISMATCH;
+    }
+    len = get16(plain + at);
+    at += 2;
+    if (len == 0 || n - at < len) {
+      return GTLS_ERR_MISMATCH;
+    }
+    at += len;
+    policy_bytes += len;
+  }
+  /* The certificate is the rest of the state, and there is one. */
+  if (n == at) {
+    return GTLS_ERR_MISMATCH;
+  }
+  t->leaf_len = n - at;
+  t->id_block = gcu_allocator_malloc(allocator, t->leaf_len + policy_bytes);
+  if (t->id_block == NULL) {
+    return GTLS_ERR_OOM;
+  }
+  memcpy(t->id_block, plain + at, t->leaf_len);
+  t->leaf = t->id_block;
+  off = t->leaf_len;
+  at = first;
+  for (i = 0; i < t->policies.count; i++) {
+    size_t len = get16(plain + at);
+
+    memcpy(t->id_block + off, plain + at + 2u, len);
+    t->policies.oid[i] = t->id_block + off;
+    t->policies.oid_len[i] = len;
+    off += len;
+    at += 2u + len;
+  }
+  t->identity = 1;
+  return GTLS_OK;
+}
+
+/* The head of a state (its fixed fields, the ALPN protocol and the name) is
+ * read at offsets below this, whatever its length bytes say: a state longer
+ * than the work area is decrypted into a block that holds at least this, so
+ * the head's reads stay inside it. */
+_Static_assert(1u + 2u + 1u + GTLS_HASH_MAX + 4u + 8u + 4u + 4u + 1u + 255u + 1u + 255u <=
+        GTLS_TICKET_PLAIN_MAX, "the head of any state is read within GTLS_TICKET_PLAIN_MAX bytes");
+
 GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
     int64_t now, uint16_t want, const unsigned char * ticket, size_t len,
-    GTLS_TicketPlain * out, GTLS_TicketScratch * w) {
+    GTLS_TicketPlain * out, GTLS_TicketScratch * w, const GTLS_Allocator * allocator) {
   const GTLS_TicketKey * key = NULL;
   unsigned char * plain;
+  unsigned char * big = NULL;
   GTLS_TicketPlain * t;
   size_t i;
   size_t n;
   size_t at = 0;
   size_t aad_len;
   unsigned version;
+  int with_identity;
   GSEC_Result opened;
   GTLS_Result result = GTLS_ERR_MISMATCH;
 
-  if (ticket == NULL || out == NULL || w == NULL || len < GTLS_TICKET_MIN || len > GTLS_TICKET_MAX) {
+  if (ticket == NULL || out == NULL || w == NULL || allocator == NULL ||
+      len < GTLS_TICKET_MIN || len > GTLS_TICKET_WIRE_MAX) {
     return GTLS_ERR_MISMATCH;
   }
   for (i = 0; keys != NULL && i < count; i++) {
@@ -225,9 +394,19 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
   if (key == NULL) {
     return GTLS_ERR_MISMATCH;
   }
-  plain = w->plain;
   t = &w->decoded;
   n = len - GTLS_TICKET_KEY_NAME_LEN - GTLS_TICKET_NONCE_LEN - GTLS_TICKET_TAG_LEN;
+  if (n <= GTLS_TICKET_PLAIN_MAX) {
+    plain = w->plain;
+  } else {
+    /* Only a state with an identity is this long, and its head is read below
+     * GTLS_TICKET_PLAIN_MAX, inside the block. */
+    big = gcu_allocator_malloc(allocator, n);
+    if (big == NULL) {
+      return GTLS_ERR_OOM;
+    }
+    plain = big;
+  }
   /* The name the ticket carries is authenticated, whichever key was found by it. */
   aad_len = build_aad(w->aad, ticket, ticket + GTLS_TICKET_KEY_NAME_LEN);
   opened = gsec_aes_gcm_decrypt(key->key, GTLS_TICKET_KEY_LEN,
@@ -239,17 +418,21 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
   }
   /* Decode strictly: the sealer wrote it, but a key shared with another
    * version of this code, or another program, would still have to be read
-   * with the bounds checked. The work area is longer than any state by more
-   * than the most a read can run on (a length byte of 255, twice), and is
-   * zero past what was decrypted, so a state that is cut short is read to the
-   * end of its fields and the cursor ends up past n. The exact-length test at
-   * the end then refuses it, as it refuses one with bytes after its last
-   * field: that one test is the whole check, and the cursor never has to be
-   * compared with n anywhere else (a guard before each read would be refused
-   * twice, and no test could tell the first from the second). */
+   * with the bounds checked. The work area is longer than any state without
+   * an identity by more than the most a read of the head can run on (a length
+   * byte of 255, twice), and is zero past what was decrypted, so a state that
+   * is cut short is read to the end of its fields and the cursor ends up past
+   * n. The exact-length test at the end then refuses it, as it refuses one
+   * with bytes after its last field: that one test is the whole check of the
+   * head, and the cursor never has to be compared with n anywhere else in it
+   * (a guard before each read would be refused twice, and no test could tell
+   * the first from the second). An identity follows the head of states 4 and
+   * 5, and is read with every bound checked (decode_identity). */
   memset(t, 0, sizeof *t);
   version = plain[at++];
-  if (version == GTLS_TICKET_STATE_VERSION_TLS12) {
+  with_identity = version == GTLS_TICKET_STATE_VERSION_ID12 ||
+      version == GTLS_TICKET_STATE_VERSION_ID13;
+  if (version == GTLS_TICKET_STATE_VERSION_TLS12 || version == GTLS_TICKET_STATE_VERSION_ID12) {
     /* A 1.2 state is opened only where a 1.2 ticket is expected. */
     if (want != 0x0303u || plain[at] != 0x03u || plain[at + 1u] != 0x03u) {
       goto done;
@@ -274,7 +457,8 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
   } else {
     /* And a 1.3 one only where a 1.3 PSK is. */
     if (want != 0x0304u ||
-        (version != GTLS_TICKET_STATE_VERSION && version != GTLS_TICKET_STATE_VERSION_EARLY)) {
+        (version != GTLS_TICKET_STATE_VERSION && version != GTLS_TICKET_STATE_VERSION_EARLY &&
+         version != GTLS_TICKET_STATE_VERSION_ID13)) {
       goto done;
     }
     t->version = 0x0304u;
@@ -293,7 +477,7 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
     at += 8;
     t->lifetime = get32(plain + at);
     at += 4;
-    if (version == GTLS_TICKET_STATE_VERSION_EARLY) {
+    if (version != GTLS_TICKET_STATE_VERSION) {
       t->max_early_data = get32(plain + at);
       at += 4;
     }
@@ -305,18 +489,45 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
   memcpy(t->alpn, plain + at, t->alpn_len);
   at += t->alpn_len;
   t->sni_len = plain[at++];
-  if (n - at != t->sni_len) {
-    goto done;
-  }
   memcpy(t->sni, plain + at, t->sni_len);
+  if (!with_identity) {
+    if (n - at != t->sni_len) {
+      goto done;
+    }
+  } else {
+    /* The identity starts after the name, and decode_identity refuses a
+     * start past the end, so a name that claims more than is left is
+     * refused there. It allocates its block last, after every check, so a
+     * refusal leaves nothing to release. */
+    result = decode_identity(plain, n, at + t->sni_len, t, allocator);
+    if (result != GTLS_OK) {
+      goto done;
+    }
+  }
   *out = *t;
   result = GTLS_OK;
 done:
-  /* The one place the work area is wiped, on every path out. */
+  /* The one place the work area and the block are wiped, on every path out.
+   * The decoded state's block, if any, now belongs to @p out. */
   (void)gsec_wipe(w->plain, sizeof w->plain);
   (void)gsec_wipe(w->aad, sizeof w->aad);
   (void)gsec_wipe(&w->decoded, sizeof w->decoded);
+  if (big != NULL) {
+    (void)gsec_wipe(big, n);
+    gcu_allocator_free(allocator, big);
+  }
   return result;
+}
+
+void gtls_ticket_plain_release(const GTLS_Allocator * allocator, GTLS_TicketPlain * p) {
+  if (p->id_block != NULL) {
+    gcu_allocator_free(allocator, p->id_block);
+  }
+  p->id_block = NULL;
+  p->leaf = NULL;
+  p->leaf_len = 0;
+  memset(&p->policies, 0, sizeof p->policies);
+  p->identity = 0;
 }
 
 int gtls_ticket_fresh(const GTLS_TicketPlain * p, int64_t now,

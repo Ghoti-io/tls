@@ -279,13 +279,16 @@ refuse; a client picks the first identity that fits the request (or lets a
 callback pick) and otherwise answers with an empty Certificate. Under TLS 1.2
 both ends keep the handshake bytes the CertificateVerify signs only while it
 can be needed, and wipe them. Both ends report the outcome and the peer's
-chain, which can still be read after a failure, to log why. A ticket does not
-yet carry the client's identity, so a server that authenticated the client
-issues none that resumes, and one that requires a certificate resumes none.
+chain, which can still be read after a failure, to log why. A ticket issued
+to an authenticated client carries its certificate, the earliest notAfter of
+its path, its policies and a digest of the server's client-authentication
+configuration, so it resumes as that client, early data included, until the
+path expires or the configuration changes; the policy callback sees the
+resumed identity again, and a ticket too long for the connection's limit is
+withheld rather than issued without the identity.
 
 **Not built, in the order they are planned:** the `http`
-adapter; tickets that carry a client's identity, and revocation in the
-handshake; QUIC
+adapter; revocation in the handshake; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

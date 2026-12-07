@@ -1186,18 +1186,26 @@ TEST(ClientAnswer, TheClientsRequiredPolicyIsHeldToTheServersPath) {
   }
 }
 
-/* --------------------------------------------- tickets (until stage S4) */
+/* ----------------------------------------------------------------- tickets */
 
-TEST(ClientAuthTickets, AServerThatAuthenticatedTheClientIssuesNoTicket) {
+TEST(ClientAuthTickets, AServerThatAuthenticatedTheClientIssuesATicketThatCarriesItsIdentity) {
   ClientCa ca("client", 11);
   std::unique_ptr<Cred> cred = ca.leaf();
   for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUEST, GTLS_CLIENT_AUTH_REQUIRE}) {
+    SCOPED_TRACE(mode);
     Mtls<Pair> m(mode, {ca.root});
     m.p.keys = {tkey(1)};
     m.identities({cred.get()});
     ASSERT_EQ(m.go(), GTLS_OK);
     ASSERT_TRUE(m.p.connected()) << m.why();
-    EXPECT_EQ(gtls_conn_session_count(m.p.c.conn), 0u);
+    ASSERT_GE(gtls_conn_session_count(m.p.c.conn), 1u);
+    EXPECT_EQ(gtls_conn_ticket_withheld(m.p.s.conn), 0);
+    GTLS_Session * session = nullptr;
+    ASSERT_EQ(gtls_conn_session(m.p.c.conn, 0, &session), GTLS_OK);
+    GTLS_SessionInfo info;
+    ASSERT_EQ(gtls_session_info(session, &info), GTLS_OK);
+    EXPECT_EQ(info.client_authenticated, 1);
+    gtls_session_free(session);
   }
 }
 
