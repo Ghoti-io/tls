@@ -93,6 +93,9 @@ enum Fact12 : unsigned {
   FACT_C12_RESUMED = 1u << 7,      /* a client resumed under 1.2 */
   FACT_C12_TICKET = 1u << 8,       /* a client kept a session from a NewSessionTicket's non-empty ticket */
   FACT_C12_ID = 1u << 9,           /* a client kept a session by the server's session id (no ticket) */
+  FACT_S12_CLIENT_AUTH = 1u << 10, /* a server checked a client's chain, CertificateVerify and Finished, and connected */
+  FACT_S12_CLIENT_REFUSED = 1u << 11, /* a server refused a client's certificate, its absence, or its CertificateVerify */
+  FACT_C12_CERT_REQUEST = 1u << 12,   /* a client read a CertificateRequest, answered it, and connected */
 };
 
 inline unsigned & facts12() {
@@ -1133,7 +1136,10 @@ static const GCERT_SigScheme kPkcs1SchemesAndEd25519[4] = {GCERT_SIG_RSA_PKCS1_S
  * ECDHE_RSA with ChaCha20-Poly1305) and a connection whose ticket cap no
  * ticket fits (the ticket goes out empty), bit 4 P-256 only, bit 6 small
  * limits (and no keyring). The identities are the four key kinds, each under
- * its own name; the keyring is server_one's (name and key 0x6b).
+ * its own name; the keyring is server_one's (name and key 0x6b). With
+ * @p client_auth other than none (server12_one's client-auth byte), the
+ * server asks for a client certificate in that mode and trusts the CA of the
+ * Ed25519 leaf, the identity the pump's client presents.
  */
 struct Server12End {
   GCERT_Key * keys[Pki12::kKinds] = {};
@@ -1144,11 +1150,12 @@ struct Server12End {
   GTLS_ContextConfig cfg;
   GTLS_Limits lim;
   GTLS_TicketKey ticket_key;
+  GCERT_TrustStore * client_trust = nullptr;
   GTLS_Context * ctx = nullptr;
   GTLS_Conn * conn = nullptr;
   Pcg12Random rnd{0x5e12f00d};
 
-  explicit Server12End(unsigned opt) {
+  explicit Server12End(unsigned opt, GTLS_ClientAuthMode client_auth = GTLS_CLIENT_AUTH_NONE) {
     const Pki12 & p = pki12();
     for (int i = 0; i < Pki12::kKinds; i++) {
       if (gcert_key_from_pkcs8(nullptr, p.pkcs8[i].data(), p.pkcs8[i].size(), &keys[i]) != GCERT_OK) {
@@ -1195,6 +1202,14 @@ struct Server12End {
       cfg.ticket_keys = &ticket_key;
       cfg.ticket_key_count = 1;
     }
+    if (client_auth != GTLS_CLIENT_AUTH_NONE) {
+      if (gcert_trust_new(nullptr, nullptr, &client_trust) != GCERT_OK ||
+          gcert_trust_add_der(client_trust, p.ca[0].data(), p.ca[0].size()) != GCERT_OK) {
+        die("the client CA's trust store");
+      }
+      cfg.client_auth = client_auth;
+      cfg.trust = client_trust;
+    }
     if (gtls_context_new(nullptr, &cfg, &ctx) != GTLS_OK || gtls_conn_new_server(ctx, &conn) != GTLS_OK) {
       die("the TLS 1.2 server's context or connection");
     }
@@ -1211,6 +1226,7 @@ struct Server12End {
   ~Server12End() {
     gtls_conn_free(conn);
     gtls_context_free(ctx);
+    gcert_trust_free(client_trust);
     for (GCERT_Key * k : keys) gcert_key_free(k);
   }
   Server12End(const Server12End &) = delete;
@@ -1399,21 +1415,41 @@ inline size_t server_feed(const uint8_t * data, size_t size, size_t * skip) {
 }
 
 /**
+ * The client-auth byte of server12_one: 0xF0 a server that requires a client
+ * certificate, 0xF1 one that requests it. Like a feed byte, it cannot start
+ * a stream of records.
+ */
+static const uint8_t kClientAuthRequire12 = 0xF0;
+static const uint8_t kClientAuthRequest12 = 0xF1;
+
+/**
  * The TLS 1.2 server, fed a stream of records: server_one with bit 2 set,
  * the other bits as Server12End says, and bits 1 (feed a byte at a time, or
  * the feed byte server_feed reads), 5 (act on a completed handshake: write,
  * a key update it must refuse, close) and 7 (the end of the stream) as
- * server_one reads them.
+ * server_one reads them. When the byte after the options is a client-auth
+ * byte, the server asks for a client certificate as it says, the stream
+ * starts behind it, and bit 1 alone says how it is fed.
  */
 inline int server12_one(const uint8_t * data, size_t size) {
   const unsigned opt = data[0];
+  GTLS_ClientAuthMode client_auth = GTLS_CLIENT_AUTH_NONE;
+  if (size >= 2 && (data[1] == kClientAuthRequire12 || data[1] == kClientAuthRequest12)) {
+    client_auth = data[1] == kClientAuthRequire12 ? GTLS_CLIENT_AUTH_REQUIRE : GTLS_CLIENT_AUTH_REQUEST;
+  }
   last_end12() = End12();
-  Server12End s(opt);
+  Server12End s(opt, client_auth);
   unsigned run_states = 0;
   GTLS_State last_live = gtls_conn_state(s.conn);
   Bytes first_out;
   size_t skip = 1;
-  const size_t chunk = server_feed(data, size, &skip);
+  size_t chunk = 0;
+  if (client_auth != GTLS_CLIENT_AUTH_NONE) {
+    skip = 2;
+    chunk = (opt & 0x02u) != 0 ? 1u : 0u;
+  } else {
+    chunk = server_feed(data, size, &skip);
+  }
   feed12(s.conn, data + skip, size - skip, chunk, &run_states, &last_live, &first_out);
   GTLS_Conn * c = s.conn;
   if (c->version == 0x0303u) {
@@ -1442,6 +1478,15 @@ inline int server12_one(const uint8_t * data, size_t size) {
       (cke_alert == GTLS_ALERT_DECODE_ERROR || cke_alert == GTLS_ALERT_ILLEGAL_PARAMETER) &&
       has_message12(data + skip, size - skip, GTLS_HS_CLIENT_KEY_EXCHANGE)) {
     facts12() |= FACT_S12_CKE_REFUSED;
+  }
+  if (c->version == 0x0303u && client_auth != GTLS_CLIENT_AUTH_NONE) {
+    GTLS_ClientAuthStatus st = GTLS_CLIENT_AUTH_NOT_REQUESTED;
+    (void)gtls_conn_client_auth(c, &st, nullptr);
+    if (st == GTLS_CLIENT_AUTH_AUTHENTICATED && gtls_conn_is_connected(c)) {
+      facts12() |= FACT_S12_CLIENT_AUTH;
+    } else if (st == GTLS_CLIENT_AUTH_REFUSED) {
+      facts12() |= FACT_S12_CLIENT_REFUSED;
+    }
   }
   finish12(c, (opt & 0x20u) != 0, (opt & 0x80u) != 0);
   size_t index = 0;
@@ -1518,6 +1563,9 @@ inline int client12_one(const uint8_t * data, size_t size, bool segments) {
   GTLS_Conn * c = e.conn;
   if (c->version == 0x0303u && gtls_conn_is_connected(c)) {
     facts12() |= c->resumed ? FACT_C12_RESUMED : FACT_C12_FULL;
+    if (c->cert_requested) {
+      facts12() |= FACT_C12_CERT_REQUEST;
+    }
   }
   for (size_t i = 0; c->version == 0x0303u && i < gtls_conn_session_count(c); i++) {
     GTLS_Session * kept = nullptr;

@@ -11,8 +11,12 @@
  * built from the options byte the seed will carry, with its fixed random)
  * and a peer: the scripted TLS 1.2 peers of sim.h, or this library's other
  * role (loopback). What the peer said is kept, record by record, in
- * tests/data/fuzz12/<name>.rec with the options, and how the endpoint ended;
- * tools/make-fuzz-seeds.py turns each into seeds.
+ * tests/data/fuzz12/<name>.rec with the options, the mode a server asks for
+ * a client certificate in (when it asks), and how the endpoint ended;
+ * tools/make-fuzz-seeds.py turns each into seeds. The server conversations
+ * that ask for a client certificate are scripted client flights, a good one
+ * and one for each check the server makes of the client's flight, so the
+ * record-fed server reaches S_WAIT_CERT12 and S_WAIT_CV12 and both outcomes.
  *
  * Run with GTLS_FUZZ12_RECORD=1 this writes the recordings. Run without, it
  * holds every conversation again and requires the committed recording to be
@@ -77,6 +81,7 @@ struct Recording {
   unsigned options = 0;        /* server: server_one's options byte (bit 2 set) */
   int dual = 0;                /* client: offers TLS 1.3 as well */
   int session = 0;             /* client: 0 none, 1 by ticket, 2 by id */
+  int client_auth = 0;         /* server: 0 none, 1 it requests a client certificate, 2 it requires one */
   bool deterministic = true;
   std::vector<Bytes> records;
   int connected = 0;
@@ -90,6 +95,9 @@ struct Recording {
     o << "role " << (server ? "server" : "client") << "\n";
     if (server) {
       o << "options " << std::hex << std::setw(2) << std::setfill('0') << options << std::dec << "\n";
+      if (client_auth != 0) {
+        o << "client_auth " << client_auth << "\n";
+      }
     } else {
       o << "dual " << dual << "\n";
       o << "session " << session << "\n";
@@ -298,6 +306,14 @@ void record_clients() {
   }
   client_vs_sim("resume-refused", "The client offers a ticket and the server ignores it: a full handshake.", ed,
       0, 1, app_and_close);
+  {
+    Sim12Options o = ed;
+    o.cert_request = true;
+    client_vs_sim("cert-request", "A CertificateRequest in the first flight: the client, with no identity, "
+        "answers with an empty Certificate and connects.", o, 0, 0, app_and_close);
+    o.cert_request_twice = true;
+    client_vs_sim("cert-request-twice", "A CertificateRequest sent twice in the first flight.", o);
+  }
   client_vs_sim("dual-no-sentinel", "A client that offers TLS 1.3 as well, a server that answers 1.2 without "
       "the sentinel (a 1.2-only server).", ed, 1, 0, app_and_close);
   {
@@ -428,13 +444,14 @@ void reneg_app_close(Endpoint & e, Sim12Client & k) {
 /** The harness's server against a scripted client. */
 void server_vs_sim(const std::string & name, const std::string & what, unsigned opt, const Hello12 & h,
     const Sim12ClientOptions & co = Sim12ClientOptions(), AfterServer after = AfterServer(),
-    const Bytes & before_answer = Bytes()) {
+    const Bytes & before_answer = Bytes(), GTLS_ClientAuthMode client_auth = GTLS_CLIENT_AUTH_NONE) {
   Recording rec;
   rec.name = "server-" + name;
   rec.what = what;
   rec.server = true;
   rec.options = 0x04u | opt;
-  gtlsfuzz::Server12End s(rec.options);
+  rec.client_auth = client_auth == GTLS_CLIENT_AUTH_REQUIRE ? 2 : client_auth == GTLS_CLIENT_AUTH_REQUEST ? 1 : 0;
+  gtlsfuzz::Server12End s(rec.options, client_auth);
   Endpoint e{s.conn, &rec};
   Sim12Client k(co);
   Bytes flight = e.give(k.hello(h.build12()));
@@ -524,6 +541,81 @@ void server_vs_loopback(const std::string & name, const std::string & what, unsi
       << ", the client in " << gtls_conn_state(peer.conn) << " (alert " << gtls_conn_alert(peer.conn) << ")";
   e.end();
   keep(rec);
+}
+
+/** A scripted client's answer to a CertificateRequest: the Ed25519 leaf the pump's client presents, its CA the
+ * one the harness's server trusts when it asks. */
+Sim12ClientOptions client_identity() {
+  Sim12ClientOptions co;
+  co.chain = {gtlsfuzz::pki12().leaf[kEd]};
+  co.key = keys12().key[kEd];
+  co.cv_scheme = 0x0807;
+  return co;
+}
+
+/** The harness's server asking for a client certificate, and a scripted client answering each way. */
+void record_servers_client_auth() {
+  const GTLS_ClientAuthMode require = GTLS_CLIENT_AUTH_REQUIRE, request = GTLS_CLIENT_AUTH_REQUEST;
+  const Hello12 h = hello12({0xC02B});
+  server_vs_sim("mtls-required", "A server that requires a client certificate: an Ed25519 chain, its "
+      "CertificateVerify, then data, a ClientHello refused, close_notify.", 0, h, client_identity(),
+      reneg_app_close, Bytes(), require);
+  server_vs_sim("mtls-requested", "A server that requests a client certificate, and gets one.", 0, h,
+      client_identity(), reneg_app_close, Bytes(), request);
+  server_vs_sim("mtls-requested-declined", "A server that requests a client certificate, and gets an empty "
+      "Certificate: the handshake goes on unauthenticated.", 0, h, Sim12ClientOptions(), reneg_app_close, Bytes(),
+      request);
+  server_vs_sim("mtls-required-declined", "A server that requires a client certificate, and gets an empty "
+      "Certificate: handshake_failure.", 0, h, Sim12ClientOptions(), AfterServer(), Bytes(), require);
+  {
+    Sim12ClientOptions co = client_identity();
+    co.omit_certificate = true;
+    co.omit_cv = true;
+    server_vs_sim("mtls-no-certificate", "No Certificate at all where one was asked for: the ClientKeyExchange "
+        "is unexpected.", 0, h, co, AfterServer(), Bytes(), request);
+  }
+  {
+    Sim12ClientOptions co = client_identity();
+    co.omit_cv = true;
+    server_vs_sim("mtls-cv-missing", "A chain and no CertificateVerify after the ClientKeyExchange.", 0, h, co,
+        AfterServer(), Bytes(), require);
+  }
+  {
+    Sim12ClientOptions co;
+    co.cv_anyway = true;
+    co.key = keys12().key[kEd];
+    server_vs_sim("mtls-cv-after-empty", "A CertificateVerify after an empty Certificate.", 0, h, co,
+        AfterServer(), Bytes(), request);
+  }
+  {
+    Sim12ClientOptions co = client_identity();
+    co.flip_cv = true;
+    server_vs_sim("mtls-cv-flipped", "A CertificateVerify whose signature has a byte flipped.", 0, h, co,
+        AfterServer(), Bytes(), require);
+    co.flip_cv = false;
+    co.cv_skip = 1;
+    server_vs_sim("mtls-cv-without-server-hello", "A CertificateVerify over the handshake without the "
+        "ServerHello.", 0, h, co, AfterServer(), Bytes(), require);
+    co.cv_skip = -1;
+    co.empty_cv = true;
+    server_vs_sim("mtls-cv-empty-signature", "A CertificateVerify with an empty signature.", 0, h, co,
+        AfterServer(), Bytes(), require);
+    co.empty_cv = false;
+    co.cv_scheme_on_wire = 0x0403;
+    server_vs_sim("mtls-cv-scheme-not-the-keys", "A CertificateVerify naming ECDSA with P-256 for an Ed25519 "
+        "key.", 0, h, co, AfterServer(), Bytes(), require);
+    co.cv_scheme_on_wire = 0x0201;
+    server_vs_sim("mtls-cv-sha1", "A CertificateVerify naming RSA PKCS#1 with SHA-1, which the request did not "
+        "offer (RFC 9155).", 0, h, co, AfterServer(), Bytes(), require);
+  }
+  {
+    Sim12ClientOptions co;
+    co.chain = {gtlsfuzz::pki12().leaf[kRsa]};
+    co.key = keys12().key[kRsa];
+    co.cv_scheme = 0x0401;
+    server_vs_sim("mtls-untrusted-chain", "A client chain of a CA the server does not trust, its "
+        "CertificateVerify good.", 0, h, co, AfterServer(), Bytes(), require);
+  }
 }
 
 void record_servers() {
@@ -640,6 +732,7 @@ void record_servers() {
       "carry.", 0x40, hello12({0xC02B}), Sim12ClientOptions(), [](Endpoint & e, Sim12Client & k) {
         for (int i = 0; i < 5 && e.live(); i++) e.give(k.seal(GTLS_CT_APPLICATION_DATA, Bytes(30, 'e')));
       });
+  record_servers_client_auth();
   server_vs_loopback("loopback", "This library's TLS 1.2 client, and data.", 0x00, 0);
   server_vs_loopback("loopback-dual-client", "This library's client offering TLS 1.3 as well, to a 1.2-only "
       "server.", 0x00, 1);

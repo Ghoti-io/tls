@@ -83,7 +83,7 @@ const unsigned kClient12States = (1u << GTLS_STATE_WAIT_CERT12) | (1u << GTLS_ST
     (1u << GTLS_STATE_WAIT_SHD) | (1u << GTLS_STATE_WAIT_CCS12) | (1u << GTLS_STATE_WAIT_FIN12) |
     (1u << GTLS_STATE_WAIT_NST12);
 const unsigned kServer12States = (1u << GTLS_STATE_S_WAIT_CKE) | (1u << GTLS_STATE_S_WAIT_CCS12) |
-    (1u << GTLS_STATE_S_WAIT_FIN12);
+    (1u << GTLS_STATE_S_WAIT_FIN12) | (1u << GTLS_STATE_S_WAIT_CERT12) | (1u << GTLS_STATE_S_WAIT_CV12);
 const unsigned kAllStates = (1u << GTLS_STATE_COUNT) - 1u;
 static_assert(GTLS_STATE_COUNT <= 32, "the state masks are 32 bits");
 
@@ -163,16 +163,18 @@ TEST(FuzzSeeds, TheCorpusReachesTheTls12Parsers) {
   gtlsfuzz::facts12() = 0;
   run_kind("server");
   const unsigned server = gtlsfuzz::FACT_S12_OFFER | gtlsfuzz::FACT_S12_TICKET | gtlsfuzz::FACT_S12_SESSION_ID |
-      gtlsfuzz::FACT_S12_CKE | gtlsfuzz::FACT_S12_CKE_REFUSED | gtlsfuzz::FACT_S12_SENTINEL;
+      gtlsfuzz::FACT_S12_CKE | gtlsfuzz::FACT_S12_CKE_REFUSED | gtlsfuzz::FACT_S12_SENTINEL |
+      gtlsfuzz::FACT_S12_CLIENT_AUTH | gtlsfuzz::FACT_S12_CLIENT_REFUSED;
   EXPECT_EQ(gtlsfuzz::facts12(), server) << "the server's: 0x" << std::hex << gtlsfuzz::facts12();
   gtlsfuzz::facts12() = 0;
   run_kind("client");
   const unsigned client = gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_RESUMED | gtlsfuzz::FACT_C12_TICKET |
-      gtlsfuzz::FACT_C12_ID;
+      gtlsfuzz::FACT_C12_ID | gtlsfuzz::FACT_C12_CERT_REQUEST;
   EXPECT_EQ(gtlsfuzz::facts12(), client) << "the client's: 0x" << std::hex << gtlsfuzz::facts12();
   gtlsfuzz::facts12() = 0;
   run_kind("stream");
-  EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET | gtlsfuzz::FACT_C12_ID)
+  EXPECT_EQ(gtlsfuzz::facts12(), gtlsfuzz::FACT_C12_FULL | gtlsfuzz::FACT_C12_TICKET | gtlsfuzz::FACT_C12_ID |
+          gtlsfuzz::FACT_C12_CERT_REQUEST)
       << "the stream client's (which offers no session): 0x" << std::hex << gtlsfuzz::facts12();
 }
 

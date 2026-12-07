@@ -1054,6 +1054,18 @@ def main():
         if rec["role"] == "server":
             opt = int(rec["options"], 16)
             sv = seeds["server"]
+            mode = int(rec.get("client_auth", "0"))
+            if mode != 0:
+                # server12_one's client-auth byte (0xF0 require, 0xF1 request) follows the
+                # options; a byte at a time, the server stops between the client's records,
+                # in S_WAIT_CERT12 and S_WAIT_CV12.
+                marker = bytes([0xF0 if mode == 2 else 0xF1])
+                sv["tls12-" + stem] = bytes([opt]) + marker + whole
+                sv["tls12-" + stem + "-bytewise"] = bytes([opt | 0x02]) + marker + whole
+                if stem == "mtls-required":
+                    sv["tls12-" + stem + "-act"] = bytes([opt | 0x20]) + marker + whole
+                    sv["tls12-" + stem + "-truncated"] = bytes([opt | 0x80]) + marker + whole[:len(whole) // 2]
+                continue
             sv["tls12-" + stem] = bytes([opt]) + whole
             if stem in main12 or stem.startswith("cke-"):
                 # a byte at a time: the server stops between the client's records
