@@ -1111,6 +1111,9 @@ mtls-pha-flag-checks-no-clients	src/client/context.c	(x->client_auth != GTLS_CLI
 mtls-pha-random-failure-ignored	src/client/clientauth.c	  result = gtls_conn_draw(c, c->pha_ctx, sizeof c->pha_ctx);\n  if (result != GTLS_OK) {\n    return result;\n  }	  (void)gtls_conn_draw(c, c->pha_ctx, sizeof c->pha_ctx);	testPha	Pha.TheRandomSourceFails
 mtls-pha-context-not-drawn	src/client/clientauth.c	  result = gtls_conn_draw(c, c->pha_ctx, sizeof c->pha_ctx);\n  if (result != GTLS_OK) {\n    return result;\n  }	  memset(c->pha_ctx, 0, sizeof c->pha_ctx);\n  result = GTLS_OK;	testPha	Pha.TheServersLimit
 mtls-pha-offer-body-accepted	src/server/server.c	    result = gtls_msg_parse_ch_post_handshake_auth(e);\n    if (result != GTLS_OK) {\n      return gtls_conn_fail_parse(c, result);\n    }\n    o->pha = 1;	    result = gtls_msg_parse_ch_post_handshake_auth(e);\n    o->pha = 1;	testPha	PhaConfig.TheServerReadsTheOffer
+cv-empty-signature-decoded	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&sig);	    result = gtls_reader_vector(\&r, 2, 1, 0, \&sig);	testNegative	*CertificateVerifyEmptySignature
+cv12-empty-signature-decoded	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&sig);	    result = gtls_reader_vector(\&r, 2, 1, 0, \&sig);	testClientauth12	ClientAuth12Flight.EachCheckOfTheClientsFlightHasItsResultAndAlert
+ske-empty-signature-decoded	src/msg/msg.c	 decoding. */\n  if (result == GTLS_OK) {\n    result = gtls_reader_vector(\&r, 2, 0, 0, \&v);	 decoding. */\n  if (result == GTLS_OK) {\n    result = gtls_reader_vector(\&r, 2, 1, 0, \&v);	testNegative12	*SignatureEmpty
 PLANTS
 }
 

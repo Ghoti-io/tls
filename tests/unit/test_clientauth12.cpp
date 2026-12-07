@@ -561,6 +561,9 @@ TEST(ClientAuth12Flight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
       {"one byte of the signature flipped", false, GTLS_CLIENT_AUTH_REQUIRE,
        [](Sim12ClientOptions & o) { o.flip_cv = true; }, {},
        GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR, GTLS_CLIENT_AUTH_REFUSED},
+      {"an empty signature, which is well formed and does not verify", false, GTLS_CLIENT_AUTH_REQUIRE,
+       [](Sim12ClientOptions & o) { o.empty_cv = true; }, {},
+       GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR, GTLS_CLIENT_AUTH_REFUSED},
   };
   for (const Case & k : cases) {
     SCOPED_TRACE(k.what);

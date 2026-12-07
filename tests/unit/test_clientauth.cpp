@@ -652,6 +652,17 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
        [](size_t i, Bytes & m, GTLS_Conn *) {
          if (i == 1) m[m.size() - 1] ^= 1;
        }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR, true},
+      {"an empty signature, which is well formed and does not verify", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 1) {
+           m.resize(8);
+           m[1] = 0;
+           m[2] = 0;
+           m[3] = 4;
+           m[6] = 0;
+           m[7] = 0;
+         }
+       }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR, true},
       {"signed under the server's context string", "mem", GTLS_CLIENT_AUTH_REQUIRE,
        [mem_key](size_t i, Bytes & m, GTLS_Conn * s) {
          if (i == 1) m = resign(s, mem_key, GCERT_SIG_ED25519, true);

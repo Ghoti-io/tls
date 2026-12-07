@@ -1379,6 +1379,7 @@ struct Sim12ClientOptions {
   int cv_skip = -1;                 /* signed over the messages without the one at this index
                                        (0 the ClientHello ... in the order they went) */
   bool flip_cv = false;             /* one byte of the signature flipped */
+  bool empty_cv = false;            /* an empty signature (well formed: RFC 5246 section 7.4.8) */
 };
 
 /**
@@ -1557,6 +1558,7 @@ class Sim12Client {
                     signed_part.size(), sig.data(), sig.size(), &sig_len), GCERT_OK);
       sig.resize(sig_len);
       if (o.flip_cv && !sig.empty()) sig[sig.size() / 2] ^= 1;
+      if (o.empty_cv) sig.clear();
       Bytes cv;
       SimServer::put16(cv, o.cv_scheme_on_wire != 0 ? o.cv_scheme_on_wire : o.cv_scheme);
       SimServer::put16(cv, static_cast<unsigned>(sig.size()));

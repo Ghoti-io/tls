@@ -208,6 +208,20 @@ const Case kCases[] = {
             m[at] = 4;
           };
         }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR},
+    /* An empty signature is well formed (RFC 5246 section 4.7) and does not
+     * verify: decrypt_error, not decode_error. */
+    {"SignatureEmpty", "p256", [](Run12 & t) {
+          t.o.mut_ske = [](Bytes & m) {
+            size_t at = 4 + 4 + m[4 + 3];
+            m.resize(at + 4);
+            m[at + 2] = 0;
+            m[at + 3] = 0;
+            const size_t body = m.size() - 4;
+            m[1] = static_cast<unsigned char>(body >> 16);
+            m[2] = static_cast<unsigned char>(body >> 8);
+            m[3] = static_cast<unsigned char>(body);
+          };
+        }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR},
     {"SignatureTooLong", "ed", [](Run12 & t) { t.c.limits.max_signature_bytes = 63; },
         GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR},
     /* --- ServerHelloDone and what may stand in its place --- */

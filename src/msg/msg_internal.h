@@ -470,15 +470,16 @@ typedef struct GTLS_ServerKeyExchange {
   const unsigned char * params;     /* curve_type through the point */
   size_t params_len;
   unsigned scheme;                  /* SignatureAndHashAlgorithm */
-  const unsigned char * signature;  /* 1 to 65535 bytes */
+  const unsigned char * signature;  /* 0 to 65535 bytes */
   size_t signature_len;
 } GTLS_ServerKeyExchange;
 
 /**
  * Parse a ServerKeyExchange body. A curve type other than named_curve is
  * ::GTLS_ERR_PROTOCOL (illegal_parameter: nothing after it can be read).
- * An empty point or signature, a length that does not add up or trailing
- * bytes is ::GTLS_ERR_CORRUPT. A signature longer than
+ * An empty point, a length that does not add up or trailing bytes is
+ * ::GTLS_ERR_CORRUPT; an empty signature is well formed (RFC 5246 section
+ * 4.7), and its verification refuses it. A signature longer than
  * ::GTLS_Limits::max_signature_bytes is ::GTLS_ERR_LIMIT. The group, the
  * point's form and the scheme are the caller's to judge.
  */
@@ -526,6 +527,14 @@ typedef struct GTLS_CertificateVerifyMsg {
   size_t signature_len;
 } GTLS_CertificateVerifyMsg;
 
+/**
+ * Parse a CertificateVerify body, either version: a scheme and a signature
+ * of 0 to 65535 bytes (RFC 8446 section 4.4.3, RFC 5246 section 7.4.8). An
+ * empty signature is well formed, and its verification refuses it
+ * (decrypt_error). A length that does not add up or trailing bytes is
+ * ::GTLS_ERR_CORRUPT; a signature longer than
+ * ::GTLS_Limits::max_signature_bytes is ::GTLS_ERR_LIMIT.
+ */
 GTLS_Result gtls_msg_parse_certificate_verify(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_CertificateVerifyMsg * out);
 

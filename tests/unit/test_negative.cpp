@@ -823,6 +823,18 @@ static std::vector<Case> flight_cases() {
           m[3] = static_cast<unsigned char>(m.size() - 4);
         };
       }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR});
+  /* An empty signature is well formed (RFC 8446 section 4.4.3) and does not
+   * verify: decrypt_error, not decode_error. */
+  c.push_back({"CertificateVerifyEmptySignature", [](World &, SimOptions & o) {
+        o.mut_cv = [](Bytes & m) {
+          m.resize(8);
+          m[1] = 0;
+          m[2] = 0;
+          m[3] = 4;
+          m[6] = 0;
+          m[7] = 0;
+        };
+      }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR});
   c.push_back({"CertificateVerifySignatureLargerThanTheLimit", [](World & w, SimOptions &) {
         w.limits.max_signature_bytes = 63;
       }, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR});

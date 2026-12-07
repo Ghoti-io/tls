@@ -820,11 +820,15 @@ TEST(CertificateVerifyMsg, ParsesAndEnforcesItsCap) {
   EXPECT_EQ(gtls_msg_parse_certificate_verify(body.data(), body.size(), &l, &cv), GTLS_OK);
 }
 
-TEST(CertificateVerifyMsg, EmptySignatureTruncationsAndTrailingBytesAreRefused) {
+TEST(CertificateVerifyMsg, AnEmptySignatureParsesAndTruncationsAndTrailingBytesAreRefused) {
   GTLS_Limits l = limits();
   GTLS_CertificateVerifyMsg cv;
+  /* `opaque signature<0..2^16-1>` (RFC 8446 section 4.4.3): an empty one is
+   * well formed, and is for the verification to refuse (decrypt_error). */
   Bytes empty = {0x08, 0x04, 0, 0};
-  EXPECT_EQ(gtls_msg_parse_certificate_verify(empty.data(), empty.size(), &l, &cv), GTLS_ERR_CORRUPT);
+  ASSERT_EQ(gtls_msg_parse_certificate_verify(empty.data(), empty.size(), &l, &cv), GTLS_OK);
+  EXPECT_EQ(cv.scheme, 0x0804u);
+  EXPECT_EQ(cv.signature_len, 0u);
   Bytes body = {0x08, 0x04, 0, 3, 1, 2, 3};
   for (size_t n = 0; n < body.size(); n++) {
     EXPECT_NE(gtls_msg_parse_certificate_verify(body.data(), n, &l, &cv), GTLS_OK) << n;
@@ -1915,9 +1919,11 @@ TEST(ServerKeyExchange12, EmptyPartsEveryTruncationAndATrailingByteAreDecodeErro
   Bytes nopoint = ske_body(3, 0x1d, Bytes(), 0x0403, Bytes(8, 1));
   EXPECT_EQ(gtls_msg_parse_server_key_exchange(nopoint.data(), nopoint.size(), &l, &k),
       GTLS_ERR_CORRUPT);
+  /* `opaque signature<0..2^16-1>` (RFC 5246 section 4.7): an empty signature
+   * is well formed, and is for the verification to refuse. */
   Bytes nosig = ske_body(3, 0x1d, Bytes(32, 1), 0x0403, Bytes());
-  EXPECT_EQ(gtls_msg_parse_server_key_exchange(nosig.data(), nosig.size(), &l, &k),
-      GTLS_ERR_CORRUPT);
+  ASSERT_EQ(gtls_msg_parse_server_key_exchange(nosig.data(), nosig.size(), &l, &k), GTLS_OK);
+  EXPECT_EQ(k.signature_len, 0u);
   Bytes body = ske_body(3, 0x17, Bytes(65, 4), 0x0804, Bytes(16, 1));
   for (size_t n = 0; n < body.size(); n++) {
     EXPECT_EQ(gtls_msg_parse_server_key_exchange(body.data(), n, &l, &k), GTLS_ERR_CORRUPT) << n;

@@ -1113,8 +1113,11 @@ GTLS_Result gtls_msg_parse_server_key_exchange(const void * body, size_t len,
     k.params_len = r.pos;
     result = gtls_reader_u16(&r, &k.scheme);
   }
+  /* RFC 5246 section 4.7: `opaque signature<0..2^16-1>`, so an empty
+   * signature is well formed; it fails verification (decrypt_error), not
+   * decoding. */
   if (result == GTLS_OK) {
-    result = gtls_reader_vector(&r, 2, 1, 0, &v);
+    result = gtls_reader_vector(&r, 2, 0, 0, &v);
     k.signature = v.p;
     k.signature_len = v.len;
   }
@@ -1174,8 +1177,12 @@ GTLS_Result gtls_msg_parse_certificate_verify(const void * body, size_t len,
 
   gtls_reader_init(&r, body, len);
   result = gtls_reader_u16(&r, &cv.scheme);
+  /* RFC 8446 section 4.4.3 and RFC 5246 section 7.4.8: `opaque
+   * signature<0..2^16-1>`. An empty signature is well formed, and is refused
+   * by its verification with decrypt_error, not by decoding: decode_error is
+   * for a field out of its range (RFC 8446 section 6.2). */
   if (result == GTLS_OK) {
-    result = gtls_reader_vector(&r, 2, 1, 0, &sig);
+    result = gtls_reader_vector(&r, 2, 0, 0, &sig);
   }
   if (result == GTLS_OK) {
     result = gtls_reader_end(&r);
