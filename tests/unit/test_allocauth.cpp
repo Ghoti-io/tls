@@ -283,6 +283,128 @@ TEST(AllocAuthControl, AnAllocationFailedInTheConversationIsSeen) {
   EXPECT_EQ(last.live, 0);
 }
 
+/* --------------------------------------------- a queue's growth at a chosen message */
+
+/*
+ * The sweeps fail every allocation of their conversations, but a handshake
+ * queue grows only where its messages happen to cross its capacity (256
+ * bytes, then doubled). These tests size a message so that the queue grows
+ * at it, and fail the one allocation of the size that growth asks for. That
+ * the refused allocation was that growth is shown here by what the queue
+ * holds afterwards (the messages before it, whole, and nothing of it), and
+ * by the coverage run, where the growth's failure arm is executed by these
+ * tests.
+ */
+
+namespace {
+
+/** The smallest capacity a handshake queue grows to that holds @p n bytes. */
+size_t queue_cap(size_t n) {
+  size_t cap = 256;
+  while (cap < n) {
+    cap *= 2;
+  }
+  return cap;
+}
+
+/** The client's flight to the server, and the server's back to the client, each consumed. */
+Bytes take_all(GTLS_Conn * c) {
+  Bytes b = stream_out(c);
+  EXPECT_EQ(gtls_conn_stream_consume(c, b.size()), GTLS_OK);
+  return b;
+}
+
+GTLS_Result give_all(GTLS_Conn * c, const Bytes & b, int64_t now) {
+  size_t used = 0;
+  return gtls_conn_stream_feed(c, b.data(), b.size(), now, &used);
+}
+
+}  // namespace
+
+TEST(AllocAuthGrowth, TheServersQueueCannotGrowForItsCertificateRequest) {
+  /* A CA hint long enough that EncryptedExtensions and the request together
+   * pass 512 bytes: the request grows the server's handshake queue from 512
+   * to 1024. */
+  ClientCa ca("client", 11);
+  std::unique_ptr<Cred> id = ca.leaf();
+  const Bytes hint = cn_name(std::string(560, 'n'));
+  const void * names[] = {hint.data()};
+  const size_t lens[] = {hint.size()};
+  TestAlloc alloc;
+  Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+  m.identities({id.get()});
+  m.p.scfg.ca_hints = GTLS_CA_HINTS_LIST;
+  m.p.scfg.ca_hint_names = names;
+  m.p.scfg.ca_hint_name_lens = lens;
+  m.p.scfg.ca_hint_count = 1;
+  m.p.allocator = &alloc.a;
+  ASSERT_EQ(m.p.build(), GTLS_OK);
+  GTLS_Conn * s = m.p.s.conn;
+  const size_t cr = s->context->cr_len;
+  ASSERT_GT(cr, 512u);
+  ASSERT_LE(cr + 64u, 1024u);
+  alloc.fail_size = 1024;
+  alloc.fail_size_hits = 0;
+  EXPECT_EQ(give_all(s, take_all(m.p.c.conn), m.p.now), GTLS_ERR_OOM);
+  EXPECT_EQ(alloc.fail_size_hits, 1);
+  EXPECT_TRUE(gtls_conn_is_failed(s));
+  EXPECT_EQ(gtls_conn_failure(s), GTLS_ERR_OOM);
+  EXPECT_EQ(gtls_conn_alert(s), GTLS_ALERT_INTERNAL_ERROR);
+  const GTLS_Buf & q = s->out[GTLS_EPOCH_HANDSHAKE];
+  ASSERT_GE(q.len, 4u);
+  EXPECT_EQ(q.data[0], GTLS_HS_ENCRYPTED_EXTENSIONS);
+  EXPECT_EQ(q.len, 4u + ((static_cast<size_t>(q.data[1]) << 16) | (static_cast<size_t>(q.data[2]) << 8) | q.data[3]))
+      << "EncryptedExtensions, whole, and nothing of the request";
+  EXPECT_EQ(q.cap, 256u);
+  EXPECT_SCRATCH_WIPED(s);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(s));
+}
+
+TEST(AllocAuthGrowth, TheClientsQueueCannotGrowForItsCertificateVerify) {
+  /* The leaf's subject is lengthened until the client's Certificate comes
+   * within an Ed25519 CertificateVerify (72 bytes) of the queue's capacity,
+   * so the CertificateVerify grows the queue. */
+  ClientCa ca("client", 11);
+  const size_t cv = 4u + 2u + 2u + 64u;
+  std::unique_ptr<Cred> id;
+  size_t cert = 0;
+  for (size_t pad = 0; pad < 2048 && id == nullptr; pad++) {
+    std::unique_ptr<Cred> c = ca.leaf([pad](CertSpec & l) { l.subject += std::string(pad, 's'); });
+    size_t n = 4u + 1u + 3u;
+    for (const Bytes & d : c->chain) {
+      n += 3u + d.size() + 2u;
+    }
+    if (n + cv > queue_cap(n)) {
+      id = std::move(c);
+      cert = n;
+    }
+  }
+  ASSERT_NE(id, nullptr) << "no subject brings the Certificate to the queue's capacity";
+  const size_t cap = queue_cap(cert);
+  TestAlloc alloc;
+  Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+  m.identities({id.get()});
+  m.p.allocator = &alloc.a;
+  ASSERT_EQ(m.p.build(), GTLS_OK);
+  GTLS_Conn * c = m.p.c.conn;
+  ASSERT_EQ(give_all(m.p.s.conn, take_all(c), m.p.now), GTLS_OK);
+  const Bytes flight = take_all(m.p.s.conn);
+  alloc.fail_size = 2u * cap;
+  alloc.fail_size_hits = 0;
+  EXPECT_EQ(give_all(c, flight, m.p.now), GTLS_ERR_OOM);
+  EXPECT_EQ(alloc.fail_size_hits, 1);
+  EXPECT_TRUE(gtls_conn_is_failed(c));
+  EXPECT_EQ(gtls_conn_failure(c), GTLS_ERR_OOM);
+  EXPECT_EQ(gtls_conn_alert(c), GTLS_ALERT_INTERNAL_ERROR);
+  const GTLS_Buf & q = c->out[GTLS_EPOCH_HANDSHAKE];
+  EXPECT_EQ(q.len, cert) << "the Certificate, whole, and nothing of the CertificateVerify";
+  ASSERT_GE(q.len, 1u);
+  EXPECT_EQ(q.data[0], GTLS_HS_CERTIFICATE);
+  EXPECT_EQ(q.cap, cap);
+  EXPECT_SCRATCH_WIPED(c);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(c));
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

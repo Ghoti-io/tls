@@ -559,6 +559,45 @@ TEST(ResumeAuthIssue, ATicketPastWhatANewSessionTicketCarriesIsWithheldAndItsBlo
   }
 }
 
+TEST(ResumeAuthIssue, TheBlockALongTicketIsSealedIntoCanFailToBeHad) {
+  /* As above, the connection's leaf is swapped for a longer one, here long
+   * enough that its ticket does not fit the connection's own work area and
+   * is sealed into a block of its own, but well inside what a
+   * NewSessionTicket carries. The next allocation the server makes, which is
+   * that block, fails: the server fails for want of memory, queues nothing,
+   * and leaks nothing. */
+  ClientCa ca("client", 11);
+  std::unique_ptr<Cred> cred = ca.leaf();
+  const size_t leaf_len = 2000;
+  ASSERT_GT(leaf_len, static_cast<size_t>(GTLS_TICKET_MAX));
+  TestAlloc alloc;
+  {
+    Env e(kCases[1], GTLS_CLIENT_AUTH_REQUIRE, {ca.root}, {cred.get()});
+    e.m.p.allocator = &alloc.a;
+    ASSERT_EQ(e.go(), GTLS_OK);
+    ASSERT_TRUE(e.m.p.connected()) << e.why();
+    GTLS_Conn * s = e.server();
+    const GTLS_Allocator * a = s->allocator;
+    unsigned char * leaf = static_cast<unsigned char *>(a->malloc_fn(a->ctx, leaf_len));
+    ASSERT_NE(leaf, nullptr);
+    std::memset(leaf, 0x5a, leaf_len);
+    a->free_fn(a->ctx, s->leaf);
+    s->leaf = leaf;
+    s->leaf_len = leaf_len;
+    const size_t queued = s->out[GTLS_EPOCH_APPLICATION].len;
+    alloc.fail_at = alloc.count;
+    EXPECT_EQ(gtls_server_issue_tickets(s, e.m.p.now), GTLS_ERR_OOM);
+    EXPECT_TRUE(gtls_conn_is_failed(s));
+    EXPECT_EQ(gtls_conn_failure(s), GTLS_ERR_OOM);
+    EXPECT_EQ(gtls_conn_alert(s), GTLS_ALERT_INTERNAL_ERROR);
+    EXPECT_EQ(gtls_conn_ticket_withheld(s), 0) << "a failure, not a ticket too long to send";
+    EXPECT_EQ(s->out[GTLS_EPOCH_APPLICATION].len, queued) << "no ticket was queued";
+    EXPECT_SCRATCH_WIPED(s);
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(s));
+  }
+  EXPECT_EQ(alloc.live, 0);
+}
+
 /* --------------------------------------------------------------- the client */
 
 TEST_P(ResumeAuth, AClientOffersAnAuthenticatedSessionOnlyFromAContextThatHoldsThatCertificate) {

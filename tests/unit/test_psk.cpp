@@ -476,6 +476,65 @@ TEST(PskRetry, TheSecondHellosIdentitiesAreTheFirstsLessOnlyThoseOfAnotherHash) 
   }
 }
 
+TEST(PskRetry, OpeningALeftOutTicketThatCarriesAnIdentityCanRunOutOfMemory) {
+  /* To judge a ticket the second hello left out, the server opens it, and a
+   * ticket that carries a client's identity is opened into a block of its
+   * own. When that allocation fails the server cannot say whether leaving it
+   * out was allowed, and fails for want of memory rather than guess. With
+   * the allocation there (the control) the SHA-384 ticket is one the
+   * retry's suite allows to be left out. */
+  const Bytes leaf(333, 0x5a);   /* only copied when opened, never read as a certificate here */
+  for (int failing = 0; failing < 2; failing++) {
+    SCOPED_TRACE(failing);
+    TestAlloc alloc;
+    TicketRetry r;
+    r.srv.allocator = &alloc.a;
+    GTLS_TicketPlain p;
+    std::memset(&p, 0, sizeof p);
+    p.version = 0x0304;
+    p.suite = GTLS_SUITE_AES_256_GCM_SHA384;
+    p.psk_len = 48;
+    std::memset(p.psk, 2, p.psk_len);
+    p.issued = kNow - 10;
+    p.lifetime = 3600;
+    std::memcpy(p.sni, "elsewhere.test", 14);
+    p.sni_len = 14;
+    p.identity = 1;
+    p.not_after = kNow + 1000;
+    p.leaf = leaf.data();
+    p.leaf_len = leaf.size();
+    const Bytes nonce(12, 2);
+    Bytes other(4096);
+    size_t n = 0;
+    ASSERT_EQ(t_ticket_seal(&r.key, 1, kNow, nonce.data(), &p, other.data(), other.size(), &n), GTLS_OK);
+    other.resize(n);
+    const Bytes same = r.ticket(GTLS_SUITE_AES_128_GCM_SHA256, 1);
+    ASSERT_EQ(r.srv.build(), GTLS_OK);
+    HelloSpec h1 = r.first();
+    h1.psk_ids = {same, other};
+    h1.psk_binders = 2;
+    ASSERT_EQ(r.srv.hello(h1.build()), GTLS_OK);
+    ASSERT_EQ(r.srv.state(), GTLS_STATE_S_WAIT_CH2) << "a HelloRetryRequest";
+    HelloSpec h2 = r.second();
+    h2.psk_ids = {same};
+    h2.psk_binders = 1;
+    h2.psk_binder_len = 33;
+    if (failing != 0) {
+      alloc.fail_size = leaf.size();
+      alloc.fail_size_hits = 0;
+    }
+    const GTLS_Result got = r.srv.hello(h2.build());
+    if (failing == 0) {
+      EXPECT_EQ(got, GTLS_OK) << result_name(got);
+      EXPECT_EQ(r.srv.state(), GTLS_STATE_S_WAIT_FIN);
+      continue;
+    }
+    EXPECT_EQ(alloc.fail_size_hits, 1) << "the identity's block was asked for";
+    EXPECT_EQ(got, GTLS_ERR_OOM) << result_name(got);
+    EXPECT_EQ(r.srv.alert(), GTLS_ALERT_INTERNAL_ERROR);
+  }
+}
+
 TEST(PskRetry, EveryIdentityIsComparedNotOnlyThoseTheParserKeepsViewsOf) {
   /* The parser keeps views of the first 16 identities; the comparison walks
    * all of them, so an identity added, or one changed, past the sixteenth is

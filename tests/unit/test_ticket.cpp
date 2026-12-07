@@ -1417,6 +1417,50 @@ TEST(SessionBlob, AValidDigestOverAnImpossibleSessionIsStillRefused) {
   gtls_session_free(s);
 }
 
+TEST(SessionBlob, TheIdentityAndTheLengthsAreCheckedUnderAValidDigest) {
+  /* The identity is a flag byte and a certificate digest, just ahead of the
+   * blob's own digest: the flag is 0 or 1, and a session whose client was
+   * not authenticated has no certificate, so its digest is zero. A name
+   * length that runs past the blob is refused before anything is read past
+   * it. Each is re-digested, so only the field is wrong. */
+  GTLS_Session * s = make_session(16);
+  const Bytes b = blob_of(s);
+  auto resign = [](Bytes & x) {
+    ASSERT_EQ(gsec_sha256(x.data(), x.size() - 32, x.data() + x.size() - 32), GSEC_OK);
+  };
+  const size_t flag = b.size() - 32 - 33;
+  ASSERT_EQ(b[flag], 0u) << "the session is not an authenticated one";
+  GTLS_Session * out = nullptr;
+  struct Case {
+    const char * what;
+    std::function<void(Bytes &)> edit;
+    GTLS_Result result;
+  };
+  const std::vector<Case> cases = {
+      {"as written", [](Bytes &) {}, GTLS_OK},
+      {"authenticated, with any digest", [flag](Bytes & x) { x[flag] = 1; x[flag + 5] = 0x77; }, GTLS_OK},
+      {"a flag of 2", [flag](Bytes & x) { x[flag] = 2; }, GTLS_ERR_CORRUPT},
+      {"not authenticated, with a digest", [flag](Bytes & x) { x[flag + 32] = 1; }, GTLS_ERR_CORRUPT},
+      {"a name length past the blob", [](Bytes & x) { x[26] = 0xff; }, GTLS_ERR_CORRUPT},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    Bytes x = b;
+    k.edit(x);
+    resign(x);
+    out = nullptr;
+    EXPECT_EQ(gtls_session_parse(nullptr, nullptr, x.data(), x.size(), &out), k.result);
+    if (k.result == GTLS_OK) {
+      ASSERT_NE(out, nullptr);
+      EXPECT_EQ(out->client_auth, x[flag]);
+      gtls_session_free(out);
+    } else {
+      EXPECT_EQ(out, nullptr);
+    }
+  }
+  gtls_session_free(s);
+}
+
 namespace {
 
 /** @p body with its SHA-256 appended, in a buffer of exactly that size (for a memory checker). */

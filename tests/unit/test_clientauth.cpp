@@ -675,6 +675,18 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
        [mem_key](size_t i, Bytes & m, GTLS_Conn * s) {
          if (i == 1) m = resign(s, mem_key, GCERT_SIG_ED25519);
        }, GTLS_OK, GTLS_ALERT_NONE, false},
+      {"a Certificate that does not parse", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) m = SimServer::wrap(GTLS_HS_CERTIFICATE, Bytes{0x00, 0x00, 0x00, 0x05});
+       }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR, true},
+      {"a CertificateVerify that does not parse", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 1) m = SimServer::wrap(GTLS_HS_CERTIFICATE_VERIFY, Bytes{0x08});
+       }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR, true},
+      {"no Certificate: the CertificateVerify where it is due", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) m.clear();
+       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE, false},
       {"no CertificateVerify after a chain", "mem", GTLS_CLIENT_AUTH_REQUIRE,
        [](size_t i, Bytes & m, GTLS_Conn *) {
          if (i == 1) m.clear();
@@ -724,6 +736,47 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
     EXPECT_EQ(gtls_conn_failure(m.p.s.conn), k.result) << m.why();
     EXPECT_EQ(gtls_conn_alert(m.p.s.conn), k.alert);
     EXPECT_EQ(status_of(m.p.s.conn), k.refused ? GTLS_CLIENT_AUTH_REFUSED : GTLS_CLIENT_AUTH_NOT_REQUESTED);
+  }
+}
+
+namespace {
+
+GTLS_Result accept_any_chain(void *, const GTLS_Conn *, const GTLS_CertificateMsg *, int64_t) {
+  return GTLS_OK;
+}
+
+}  // namespace
+
+TEST(ClientAuthFlight, UnderTheChainSeamALeafThatDoesNotParseIsStillRefused) {
+  /* The test seam's verdict stands in for the chain check (it exists for
+   * RFC 8448's chains); the server still has to read the leaf's key to know
+   * whether a CertificateVerify can be checked, so a leaf it cannot read is
+   * refused as invalid, with bad_certificate. The real chain under the same
+   * seam is accepted (the control), with no path reported. */
+  ClientCa ca("client", 11);
+  std::unique_ptr<Cred> mem = ca.leaf();
+  const std::vector<Bytes> chain = mem->chain;
+  for (int broken : {0, 1}) {
+    SCOPED_TRACE(broken);
+    Mtls<MessagePair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+    m.identities({mem.get()});
+    ASSERT_EQ(m.p.build(), GTLS_OK);
+    gtls_conn_set_hooks(m.p.s.conn, nullptr, nullptr, &accept_any_chain, nullptr);
+    run_edited(m.p, [&](size_t i, Bytes & msg, GTLS_Conn *) {
+      if (broken != 0 && i == 0) msg = certificate_msg(Bytes(), {Bytes{0x30, 0x03, 0x02, 0x01, 0x00}, chain[1]});
+    });
+    if (broken == 0) {
+      EXPECT_TRUE(m.p.connected()) << m.why();
+      EXPECT_EQ(status_of(m.p.s.conn), GTLS_CLIENT_AUTH_AUTHENTICATED);
+      GTLS_PeerChain pc;
+      ASSERT_EQ(gtls_conn_peer_chain(m.p.s.conn, &pc), GTLS_OK);
+      EXPECT_EQ(pc.count, 2u);
+      EXPECT_EQ(pc.path_count, 0u) << "the seam reports no path";
+      continue;
+    }
+    EXPECT_EQ(gtls_conn_failure(m.p.s.conn), GTLS_ERR_CERT_INVALID) << m.why();
+    EXPECT_EQ(gtls_conn_alert(m.p.s.conn), GTLS_ALERT_BAD_CERTIFICATE);
+    EXPECT_EQ(status_of(m.p.s.conn), GTLS_CLIENT_AUTH_REFUSED);
   }
 }
 
@@ -969,6 +1022,27 @@ TEST(ClientAnswer, AnIdentityIsSentOnlyWhenItFitsTheRequest) {
        {sigs({0x0807}), filters({{Bytes{0x55, 0x1d, 0x0f}, ku_digital}})}, true},
       {"a malformed keyUsage value", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
        {sigs({0x0807}), filters({{kKuOid, Bytes{0x04, 0x01, 0x80}}})}, false},
+      /* The DER the filters are read as: each length form, and each way a value is not DER. */
+      {"a keyUsage value of one byte, shorter than any TLV", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
+       {sigs({0x0807}), filters({{kKuOid, Bytes{0x03}}})}, false},
+      {"a keyUsage value whose length runs past its end", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
+       {sigs({0x0807}), filters({{kKuOid, Bytes{0x03, 0x03, 0x07, 0x80}}})}, false},
+      {"a keyUsage value whose unused-bit count is over 7", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
+       {sigs({0x0807}), filters({{kKuOid, tlv(0x03, Bytes{0x08, 0x80})}})}, false},
+      {"a keyUsage value with an unused bit set", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
+       {sigs({0x0807}), filters({{kKuOid, tlv(0x03, Bytes{0x07, 0x81})}})}, false},
+      {"a keyUsage value of no bits that claims unused bits", [](CertSpec & l) { l.key_usage = Bytes{0x07, 0x80}; },
+       {sigs({0x0807}), filters({{kKuOid, tlv(0x03, Bytes{0x01})}})}, false},
+      {"an extendedKeyUsage value of 130 bytes, its length in the 0x81 form", nullptr,
+       {sigs({0x0807}), filters({{kEkuOid, seq(std::vector<Bytes>(13, oid(kClientAuthOid)))}})}, true},
+      {"an extendedKeyUsage value of 260 bytes, its length in the 0x82 form", nullptr,
+       {sigs({0x0807}), filters({{kEkuOid, seq(std::vector<Bytes>(26, oid(kClientAuthOid)))}})}, true},
+      {"an extendedKeyUsage length in the 0x81 form that fits the short form", nullptr,
+       {sigs({0x0807}), filters({{kEkuOid, cat(Bytes{0x30, 0x81, 0x0a}, oid(kClientAuthOid))}})}, false},
+      {"an extendedKeyUsage length in the 0x82 form that fits the 0x81 form", nullptr,
+       {sigs({0x0807}), filters({{kEkuOid, cat(Bytes{0x30, 0x82, 0x00, 0x0a}, oid(kClientAuthOid))}})}, false},
+      {"an extendedKeyUsage length of three bytes", nullptr,
+       {sigs({0x0807}), filters({{kEkuOid, cat(Bytes{0x30, 0x83, 0x00, 0x00, 0x0a}, oid(kClientAuthOid))}})}, false},
   };
   for (const Fitting & k : cases) {
     SCOPED_TRACE(k.what);
@@ -1035,6 +1109,33 @@ TEST(ClientAnswer, TheFirstThatFitsAndAHintedOneBeforeIt) {
     const Cred & sent = k == 0 ? *ca : (k == 1 ? *ca : *cb);
     ASSERT_EQ(cert.count, 2u);
     EXPECT_EQ(Bytes(cert.der[0], cert.der[0] + cert.der_len[0]), sent.chain[0]);
+  }
+}
+
+TEST(ClientAnswer, ACertificateOfTheChainThatDoesNotParseIsPassedOverForTheHint) {
+  /* The identity's chain is the leaf, a certificate that does not parse,
+   * then the intermediate. A context takes such a chain (only the leaf has
+   * to parse), and it fits no signature_algorithms_cert list. Looking for a
+   * named issuer, the client passes over the one it cannot read and still
+   * finds the intermediate's issuer, the root, when the request names it;
+   * a request naming someone else hints nothing (the control). */
+  const Bytes garbage = {0x30, 0x03, 0x02, 0x01, 0x00};
+  for (int named : {0, 1}) {
+    SCOPED_TRACE(named);
+    ClientRun r;
+    r.cred->chain = {r.cred->chain[0], garbage, r.cred->chain[1]};
+    r.ids.list(r.w.cfg, {r.cred.get()});
+    Chooser ch;
+    r.w.cfg.select_identity = &Chooser::fn;
+    r.w.cfg.select_identity_user = &ch;
+    ch.choice = 0;
+    r.go(cr_msg({sigs({0x0807}), authorities({named != 0 ? r.ca.root_name() : cn_name("someone else")})}));
+    ASSERT_EQ(ch.calls, 1);
+    ASSERT_EQ(ch.fit.size(), 1u);
+    EXPECT_EQ(ch.fit[0], GTLS_FIT_KEY | GTLS_FIT_FILTERS | (named != 0 ? GTLS_FIT_HINTED : 0u))
+        << "no chain fit (a certificate does not parse), and the hint from the certificate after it";
+    ASSERT_EQ(r.result, GTLS_OK) << result_name(gtls_conn_failure(r.w.conn));
+    EXPECT_EQ(parse_cert(r.answer[0]).count, 3u) << "the chain the callback chose, as configured";
   }
 }
 
@@ -1407,6 +1508,20 @@ TEST(ClientAuthContext, TheHintListMustBeConsistentAndNamesWellFormed) {
   c.cfg.ca_hint_names = bad_names;
   c.cfg.ca_hint_name_lens = bad_lens;
   EXPECT_EQ(c.make(), GTLS_ERR_INVALID) << "not a DER Name";
+  /* A name in the list that is not there: a null pointer, or no bytes. */
+  const void * null_names[] = {good.data(), nullptr};
+  const size_t two_lens[] = {good.size(), good.size()};
+  c.cfg.ca_hint_names = null_names;
+  c.cfg.ca_hint_name_lens = two_lens;
+  c.cfg.ca_hint_count = 2;
+  EXPECT_EQ(c.make(), GTLS_ERR_INVALID) << "a null name";
+  const void * two_names[] = {good.data(), good.data()};
+  const size_t zero_lens[] = {good.size(), 0};
+  c.cfg.ca_hint_names = two_names;
+  c.cfg.ca_hint_name_lens = zero_lens;
+  EXPECT_EQ(c.make(), GTLS_ERR_INVALID) << "a name of no bytes";
+  c.cfg.ca_hint_name_lens = two_lens;
+  EXPECT_EQ(c.make(), GTLS_OK) << "the same two names, whole";
 }
 
 TEST(ClientAuthContext, HintsPastWhatTheMessageCarriesAreALimitNeverCutShort) {

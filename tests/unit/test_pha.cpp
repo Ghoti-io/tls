@@ -848,6 +848,22 @@ TEST(Pha, ABadSignatureOrFinished) {
   }
 }
 
+/** The answer's Finished one byte short: it does not parse, decode_error, and no verdict on the certificate. */
+TEST(Pha, AFinishedOfTheWrongLength) {
+  Pha t;
+  t.connect();
+  std::unique_ptr<Dir> sdir = t.server_writes(0);
+  ASSERT_EQ(gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUEST), GTLS_OK);
+  const Bytes cr = t.intercept_request(*sdir);
+  const Bytes cert = empty_certificate(context_of(cr));
+  const Bytes fin = hs(GTLS_HS_FINISHED, Bytes(31, 1));
+  std::unique_ptr<Dir> cdir = t.client_writes(0);
+  EXPECT_EQ(give(t.S(), cdir->seal(GTLS_CT_HANDSHAKE, cat(cert, fin))), GTLS_ERR_CORRUPT);
+  expect_failed(t.S(), GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+  EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_PENDING);
+  EXPECT_EQ(t.pol.calls, 0);
+}
+
 TEST(Pha, ThePolicyRefuses) {
   Pha t;
   t.pol.verdict = 0;
@@ -1039,6 +1055,46 @@ TEST(Pha, NoRoomInTheOutput) {
   EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_AUTHENTICATED) << t.why();
 }
 
+/**
+ * The allocation that grows the server's application-epoch queue for the
+ * request fails. The server issues no tickets, so nothing was queued there
+ * before and the request is what grows it: the last allocation the request
+ * makes, counted in a run where none fails. The server fails for want of
+ * memory, and nothing of the request is left queued.
+ */
+TEST(Pha, TheQueueCannotGrowForTheRequest) {
+  long made = 0;
+  for (int failing = 0; failing < 2; failing++) {
+    SCOPED_TRACE(failing);
+    TestAlloc alloc;
+    Pha t;
+    t.m.p.scfg.ticket_count = 0;
+    t.m.p.allocator = &alloc.a;
+    t.connect();
+    ASSERT_EQ(t.S()->out[GTLS_EPOCH_APPLICATION].cap, 0u) << "nothing was queued at the application epoch";
+    const long base = alloc.count;
+    if (failing != 0) {
+      ASSERT_GT(made, 0);
+      alloc.fail_at = base + made - 1;
+    }
+    const GTLS_Result r = gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUIRE);
+    if (failing == 0) {
+      ASSERT_EQ(r, GTLS_OK);
+      EXPECT_GT(t.S()->out[GTLS_EPOCH_APPLICATION].cap, 0u) << "the request grew the queue";
+      made = alloc.count - base;
+      t.run();
+      EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_AUTHENTICATED) << t.why();
+      continue;
+    }
+    EXPECT_EQ(r, GTLS_ERR_OOM);
+    expect_failed(t.S(), GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+    EXPECT_EQ(t.S()->out[GTLS_EPOCH_APPLICATION].len, 0u);
+    EXPECT_EQ(t.S()->out[GTLS_EPOCH_APPLICATION].cap, 0u) << "the queue's growth was the allocation refused";
+    EXPECT_SCRATCH_WIPED(t.S());
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(t.S()));
+  }
+}
+
 namespace {
 GTLS_Result no_entropy(void * user, void * out, size_t n) {
   (void)user;
@@ -1093,6 +1149,34 @@ TEST(Pha, WhenAClientMayNotAnswer) {
     expect_failed(t.C(), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
     EXPECT_EQ(status_of(t.C()), GTLS_CLIENT_AUTH_NOT_REQUESTED);
   }
+}
+
+/** A request that does not parse (an empty extension block), sealed as the server would: decode_error. */
+TEST(Pha, ARequestThatDoesNotParse) {
+  Pha t;
+  t.connect();
+  Bytes body = lp8(Bytes(32, 7));
+  body.push_back(0);
+  body.push_back(0);
+  const Bytes cr = hs(GTLS_HS_CERTIFICATE_REQUEST, body);
+  std::unique_ptr<Dir> sdir = t.server_writes(0);
+  EXPECT_EQ(give(t.C(), sdir->seal(GTLS_CT_HANDSHAKE, cr)), GTLS_ERR_CORRUPT);
+  expect_failed(t.C(), GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+  EXPECT_EQ(status_of(t.C()), GTLS_CLIENT_AUTH_NOT_REQUESTED);
+  EXPECT_EQ(t.C()->pha_count, 0u) << "a request that does not parse is not counted";
+}
+
+/** The selection callback's mistake in answering a request (an identity it does not have) fails the client. */
+TEST(Pha, TheCallbackChoosesAnIdentityThatIsNotThere) {
+  Pha t;
+  t.use_chooser();
+  t.chooser.choice = 5;
+  t.connect();
+  ASSERT_EQ(gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUIRE), GTLS_OK);
+  t.run();
+  EXPECT_EQ(t.chooser.calls, 1);
+  expect_failed(t.C(), GTLS_ERR_INVALID, GTLS_ALERT_INTERNAL_ERROR);
+  EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_PENDING) << "no answer came";
 }
 
 TEST(Pha, AMessageInterfaceClientRefusesARequest) {

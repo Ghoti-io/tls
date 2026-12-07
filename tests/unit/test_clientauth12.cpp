@@ -590,6 +590,63 @@ TEST(ClientAuth12Flight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
   }
 }
 
+TEST(ClientAuth12Flight, AMessageOfTheFlightThatDoesNotParseOrIsOutOfPlaceHasItsResultAndAlert) {
+  /* The scripted client's answer goes one message a record, in the clear
+   * until its ChangeCipherSpec: Certificate, ClientKeyExchange,
+   * CertificateVerify. One record's message is replaced, and the server
+   * stops there. Unedited, the same records are accepted (the control). */
+  ClientCa ca("client", 11);
+  std::unique_ptr<Cred> mem = ca.leaf();
+  struct Case {
+    const char * what;
+    size_t index;                      /* the record replaced; past the end: none */
+    std::function<Bytes(const std::vector<Record12> &)> body;
+    GTLS_Result result;
+    unsigned alert;
+    GTLS_ClientAuthStatus status;
+  };
+  const std::vector<Case> cases = {
+      {"nothing replaced", 99, nullptr, GTLS_OK, GTLS_ALERT_NONE, GTLS_CLIENT_AUTH_AUTHENTICATED},
+      {"a Certificate whose list runs past its end", 0,
+       [](const std::vector<Record12> &) { return SimServer::wrap(GTLS_HS_CERTIFICATE, Bytes{0x00, 0x00, 0x05}); },
+       GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR, GTLS_CLIENT_AUTH_REFUSED},
+      {"a CertificateVerify of one byte", 2,
+       [](const std::vector<Record12> &) { return SimServer::wrap(GTLS_HS_CERTIFICATE_VERIFY, Bytes{0x08}); },
+       GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR, GTLS_CLIENT_AUTH_REFUSED},
+      {"a second ClientKeyExchange where the CertificateVerify is due", 2,
+       [](const std::vector<Record12> & recs) { return recs[1].body; },
+       GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE, GTLS_CLIENT_AUTH_NOT_REQUESTED},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    ServerRun12 r(GTLS_CLIENT_AUTH_REQUIRE, {mem->root});
+    r.opts.chain = mem->chain;
+    r.opts.key = mem->key;
+    r.opts.cv_scheme = 0x0807;
+    const Bytes reply = r.reply();
+    ASSERT_FALSE(reply.empty());
+    std::vector<Record12> recs = split_records(reply);
+    ASSERT_GE(recs.size(), 5u);
+    ASSERT_EQ(recs[0].body[0], GTLS_HS_CERTIFICATE);
+    ASSERT_EQ(recs[1].body[0], GTLS_HS_CLIENT_KEY_EXCHANGE);
+    ASSERT_EQ(recs[2].body[0], GTLS_HS_CERTIFICATE_VERIFY);
+    if (k.index < recs.size()) {
+      recs[k.index].body = k.body(recs);
+    }
+    Bytes wire;
+    for (const Record12 & rec : recs) {
+      wire = cat(wire, plain_record(rec.type, rec.version, rec.body));
+    }
+    const GTLS_Result got = r.srv.feed(wire);
+    EXPECT_EQ(got, k.result) << result_name(got);
+    EXPECT_EQ(r.srv.alert(), k.alert);
+    EXPECT_EQ(status_of(r.srv.conn), k.status);
+    if (k.result == GTLS_OK) {
+      EXPECT_TRUE(gtls_conn_is_connected(r.srv.conn));
+    }
+  }
+}
+
 TEST(ClientAuth12Flight, EveryKeyKindAndSchemeIsCheckedAgainstAnIndependentSigner) {
   /* The scripted client signs with the scheme and keeps its own session
    * hash, through its Certificate; the server agreeing on both Finished
@@ -1079,6 +1136,249 @@ TEST(ClientAuth12Buffer, TheServerHoldsTheBytesOnlyWhileItMayStillCheck) {
     EXPECT_EQ(gtls_conn_version(m.p.s.conn), 0x0304);
     EXPECT_EQ(m.p.s.conn->raw.held, 0);
     EXPECT_EQ(m.p.c.conn->raw.held, 0);
+  }
+}
+
+namespace {
+
+/** The smallest capacity the held bytes grow to that holds @p n of them (256, then doubled). */
+size_t held_cap(size_t n) {
+  size_t cap = 256;
+  while (cap < n) {
+    cap *= 2;
+  }
+  return cap;
+}
+
+Bytes take_out(GTLS_Conn * c) {
+  Bytes b = stream_out(c);
+  EXPECT_EQ(gtls_conn_stream_consume(c, b.size()), GTLS_OK);
+  return b;
+}
+
+GTLS_Result give_in(GTLS_Conn * c, const Bytes & b, int64_t now) {
+  size_t used = 0;
+  return gtls_conn_stream_feed(c, b.data(), b.size(), now, &used);
+}
+
+/** The handshake messages of plaintext records. */
+std::vector<Bytes> msgs_of(const Bytes & wire) {
+  Bytes hs;
+  for (const Record12 & r : split_records(wire)) {
+    EXPECT_EQ(r.type, GTLS_CT_HANDSHAKE);
+    hs.insert(hs.end(), r.body.begin(), r.body.end());
+  }
+  return split_msgs(hs);
+}
+
+/** The handshake messages of the plaintext records that open @p wire, up to its first other record. */
+std::vector<Bytes> handshake_msgs_of(const Bytes & wire) {
+  Bytes hs;
+  for (const Record12 & r : split_records(wire)) {
+    if (r.type != GTLS_CT_HANDSHAKE) {
+      break;
+    }
+    hs.insert(hs.end(), r.body.begin(), r.body.end());
+  }
+  return split_msgs(hs);
+}
+
+/** The one ALPN name the server of Raw12 takes, of the longest length a name has. */
+const std::string kRawProtocol(255, 'z');
+
+/**
+ * A real TLS 1.2 pair whose client offers ALPN names that add @p extra
+ * bytes to its ClientHello: kRawProtocol, which the server takes and so
+ * names in its ServerHello, then names the server does not take, which
+ * lengthen only the ClientHello (@p extra is at least 262, the extension
+ * and kRawProtocol, and not 263, which no name fills). The client has an
+ * identity when @p id.
+ */
+struct Raw12 {
+  std::vector<std::string> names;
+  Mtls12 m;
+  Raw12(GTLS_ClientAuthMode mode, const ClientCa & ca, const Cred * id, size_t extra,
+      const GTLS_Allocator * allocator = nullptr)
+      : m(mode, {ca.root}) {
+    if (id != nullptr) {
+      m.identities({id});
+    }
+    EXPECT_GE(extra, 262u);
+    EXPECT_NE(extra, 263u);
+    names.push_back(kRawProtocol);
+    /* The rest of the list: the extension's type and length, the list's length, and kRawProtocol. */
+    size_t list = extra - 6u - 256u;
+    while (list > 256u) {
+      size_t take = list - 256u >= 2u ? 255u : 254u;
+      names.push_back(std::string(take, 'a'));
+      list -= take + 1u;
+    }
+    if (list != 0) {
+      names.push_back(std::string(list - 1u, 'a'));
+    }
+    for (const std::string & n : names) {
+      m.p.calpn.push_back(n.c_str());
+    }
+    m.p.salpn = {kRawProtocol.c_str()};
+    m.p.allocator = allocator;
+  }
+};
+
+}  // namespace
+
+TEST(ClientAuth12Buffer, AGrowthOfTheHeldBytesThatFailsAtEachMessageFailsThatEnd) {
+  /* Each end appends every handshake message to the bytes it holds for the
+   * CertificateVerify, and the block grows (256 bytes, then doubled) where
+   * the messages happen to cross it. ALPN names the server does not take
+   * lengthen only the ClientHello, which is held first, so they move where
+   * the crossings fall; the one it takes, the longest a name can be, moves
+   * the ServerHello along, which puts every crossing in reach. For each
+   * message that can be the one to grow it, the held bytes are brought to
+   * within that message of a capacity, and the one allocation of the next
+   * capacity fails. That end fails for want of
+   * memory with internal_error. The coverage run shows that each growth's
+   * failure arm is executed by these cases. */
+  ClientCa ca("client", 11);
+  std::unique_ptr<Cred> id = ca.leaf();
+  struct Case {
+    const char * what;
+    bool server;      /* whose held bytes */
+    unsigned type;    /* the message that grows them */
+  };
+  const Case cases[] = {
+      {"the client's, at the ServerHello", false, GTLS_HS_SERVER_HELLO},
+      {"the client's, at the ServerKeyExchange", false, GTLS_HS_SERVER_KEY_EXCHANGE},
+      {"the client's, at the CertificateRequest", false, GTLS_HS_CERTIFICATE_REQUEST},
+      {"the client's, at the ServerHelloDone", false, GTLS_HS_SERVER_HELLO_DONE},
+      {"the server's, at its CertificateRequest", true, GTLS_HS_CERTIFICATE_REQUEST},
+      {"the server's, at the client's empty Certificate", true, GTLS_HS_CERTIFICATE},
+      {"the server's, at the client's ClientKeyExchange", true, GTLS_HS_CLIENT_KEY_EXCHANGE},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    /* The server's client's empty Certificate needs a client without an identity, under request. */
+    const bool empty = k.server && k.type == GTLS_HS_CERTIFICATE;
+    /* A message of the client's reply, which the server reads after its own flight. */
+    const bool reply = k.server && k.type != GTLS_HS_CERTIFICATE_REQUEST;
+    const GTLS_ClientAuthMode mode = empty ? GTLS_CLIENT_AUTH_REQUEST : GTLS_CLIENT_AUTH_REQUIRE;
+    const Cred * who = empty ? nullptr : id.get();
+    /* Where the message falls with an ALPN extension of @p extra bytes: the
+     * ClientHello's length, the bytes held before the message, and its length. */
+    auto measure = [&](size_t extra, size_t * hello_len, size_t * before, size_t * len) {
+      Raw12 r(mode, ca, who, extra);
+      ASSERT_EQ(r.m.p.build(), GTLS_OK);
+      GTLS_Conn * c = r.m.p.c.conn;
+      ASSERT_EQ(c->raw.held, who != nullptr ? 1 : 0);
+      const Bytes hello = take_out(c);
+      const std::vector<Bytes> ch = msgs_of(hello);
+      ASSERT_EQ(ch.size(), 1u);
+      ASSERT_EQ(give_in(r.m.p.s.conn, hello, r.m.p.now), GTLS_OK);
+      const Bytes flight_wire = take_out(r.m.p.s.conn);
+      const std::vector<Bytes> flight = msgs_of(flight_wire);
+      ASSERT_EQ(flight.size(), 5u) << "ServerHello, Certificate, ServerKeyExchange, CertificateRequest, ServerHelloDone";
+      size_t at = ch[0].size();
+      *hello_len = at;
+      *before = 0;
+      *len = 0;
+      std::vector<Bytes> msgs = flight;
+      if (reply) {
+        for (const Bytes & msg : flight) {
+          at += msg.size();
+        }
+        EXPECT_EQ(r.m.p.s.conn->raw.buf.len, at) << "the server holds what it received and sent";
+        ASSERT_EQ(give_in(c, flight_wire, r.m.p.now), GTLS_OK);
+        msgs = handshake_msgs_of(take_out(c));
+        ASSERT_GE(msgs.size(), 2u) << "Certificate, ClientKeyExchange";
+      }
+      for (const Bytes & msg : msgs) {
+        if (msg[0] == k.type) {
+          *before = at;
+          *len = msg.size();
+          return;
+        }
+        at += msg.size();
+      }
+      FAIL() << "the message is not in the flight";
+    };
+    /* A ClientHello of 256 to 511 bytes is padded to 512 (RFC 7685), so the
+     * length an extension adds is read where there is no padding: past 512
+     * the ClientHello is its unpadded length plus the extension. */
+    const size_t probe = 600;
+    size_t ch_probe = 0, before_probe = 0, len = 0;
+    measure(probe, &ch_probe, &before_probe, &len);
+    ASSERT_GT(len, 0u);
+    ASSERT_GT(ch_probe, 516u) << "past the padding";
+    const size_t unpadded = ch_probe - probe;          /* the ClientHello without the extension, unpadded */
+    const size_t after_hello = before_probe - ch_probe; /* what is held between the hello and the message */
+    /* The bytes before the message at cap - j, j < len, from a ClientHello past the padding. */
+    size_t extra = 0, cap = 0, before = 0;
+    for (size_t c = 512; extra == 0 && c <= 8192u; c *= 2) {
+      for (size_t j = 0; j < len && extra == 0; j++) {
+        const size_t want = c - j;
+        if (want < after_hello + 513u || want - after_hello < unpadded + 262u ||
+            want - after_hello - unpadded > 1030u || want - after_hello - unpadded == 263u) {
+          continue;
+        }
+        const size_t e = want - after_hello - unpadded;
+        size_t ch = 0, got = 0, l = 0;
+        measure(e, &ch, &got, &l);
+        if (got == want && l == len) {
+          extra = e;
+          cap = c;
+          before = got;
+        }
+      }
+    }
+    ASSERT_NE(extra, 0u) << "no ALPN extension brings the held bytes to a capacity before the message (hello " << unpadded << ", then " << after_hello << ", message " << len << ")";
+    ASSERT_LE(before, cap);
+    ASSERT_GT(before + len, cap);
+    TestAlloc alloc;
+    {
+      Raw12 r(mode, ca, who, extra, &alloc.a);
+      ASSERT_EQ(r.m.p.build(), GTLS_OK);
+      GTLS_Conn * c = r.m.p.c.conn;
+      GTLS_Conn * s = r.m.p.s.conn;
+      const Bytes hello = take_out(c);
+      GTLS_Conn * failing = k.server ? s : c;
+      if (k.server && !reply) {
+        alloc.fail_size = held_cap(before + len);
+        ASSERT_EQ(give_in(s, hello, r.m.p.now), GTLS_ERR_OOM);
+        /* The flight was queued up to the ServerKeyExchange, and not the request. */
+        const std::vector<Bytes> queued = split_msgs(Bytes(s->out[GTLS_EPOCH_INITIAL].data,
+            s->out[GTLS_EPOCH_INITIAL].data + s->out[GTLS_EPOCH_INITIAL].len));
+        ASSERT_FALSE(queued.empty());
+        EXPECT_EQ(queued.back()[0], GTLS_HS_SERVER_KEY_EXCHANGE);
+      } else {
+        ASSERT_EQ(give_in(s, hello, r.m.p.now), GTLS_OK);
+        const Bytes flight = take_out(s);
+        if (reply) {
+          ASSERT_EQ(give_in(c, flight, r.m.p.now), GTLS_OK);
+          const Bytes answer = take_out(c);
+          if (empty) {
+            ASSERT_EQ(s->raw.buf.len, before);
+            ASSERT_EQ(s->raw.buf.cap, cap) << "the server's held bytes are at the capacity computed";
+          }
+          alloc.fail_size = held_cap(before + len);
+          EXPECT_EQ(give_in(s, answer, r.m.p.now), GTLS_ERR_OOM);
+          EXPECT_EQ(status_of(s), GTLS_CLIENT_AUTH_NOT_REQUESTED) << "out of memory is no verdict on the client";
+        } else {
+          alloc.fail_size = held_cap(before + len);
+          EXPECT_EQ(give_in(c, flight, r.m.p.now), GTLS_ERR_OOM);
+          /* How far the client got: the server's chain is read after the ServerHello, the request
+           * is recorded after its bytes are held. */
+          EXPECT_EQ(c->peer != nullptr, k.type != GTLS_HS_SERVER_HELLO);
+          EXPECT_EQ(c->cert_requested, k.type == GTLS_HS_SERVER_HELLO_DONE ? 1 : 0);
+        }
+      }
+      EXPECT_EQ(alloc.fail_size_hits, 1) << "the growth was asked for";
+      EXPECT_TRUE(gtls_conn_is_failed(failing));
+      EXPECT_EQ(gtls_conn_failure(failing), GTLS_ERR_OOM);
+      EXPECT_EQ(gtls_conn_alert(failing), GTLS_ALERT_INTERNAL_ERROR);
+      EXPECT_EQ(failing->raw.held, 0) << "the held bytes are let go of";
+      EXPECT_SCRATCH_WIPED(failing);
+      EXPECT_TRUE(gtls_conn_secrets_are_wiped(failing));
+    }
+    EXPECT_EQ(alloc.live, 0);
   }
 }
 
