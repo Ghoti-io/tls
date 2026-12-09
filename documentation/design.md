@@ -1349,9 +1349,15 @@ header as additional data, and the outer type says application data
   exception: a TLS 1.3 client that has verified the server's Finished sends
   its alert under its handshake key (RFC 8446 appendix A.1 moves its send key
   there), after the compatibility ChangeCipherSpec in compatibility mode,
-  even while its own flight is still queued. Otherwise what the server read
+  even while its own flight is still queued, whatever refused the handshake
+  there (a record, the revocation check, at once or once a fetch resumes it,
+  or the peer policy). With early data the server accepted, EndOfEarlyData
+  goes first under the early key, which the server reads nothing else but
+  application data under (section 4.5); with early data it rejected, the
+  alert goes under the handshake key, which is what the server reads. Otherwise what the server read
   would depend on whether the record that failed came in the same read as
-  the Finished. A receiver under keys accepts such a plaintext alert of two
+  the Finished. The alert path installs the key through the same helpers as
+  the flush, in a form that does not fail the connection again. A receiver under keys accepts such a plaintext alert of two
   bytes until its own
   handshake is done, **as a fatal alert and nothing else**: it is
   `GTLS_ERR_ALERT` whatever its description (`close_notify` included), never a

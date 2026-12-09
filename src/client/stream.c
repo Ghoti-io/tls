@@ -93,7 +93,12 @@ static const unsigned char * traffic_secret(const GTLS_Conn * c, GTLS_Epoch epoc
   return NULL;
 }
 
-static GTLS_Result install_keys(GTLS_Conn * c, GTLS_Epoch epoch, int write) {
+/**
+ * Derive and install one direction's keys for @p epoch, without failing the
+ * connection: ::install_keys fails it, and the alert path, which is failing
+ * it already, calls this. The epoch moves only when the keys were made.
+ */
+static GTLS_Result derive_keys(GTLS_Conn * c, GTLS_Epoch epoch, int write) {
   const unsigned char * secret = traffic_secret(c, epoch, write);
   size_t hlen = c->sec.schedule.hlen;
   /* A client has not yet heard which suite the server chose; the early
@@ -103,24 +108,31 @@ static GTLS_Result install_keys(GTLS_Conn * c, GTLS_Epoch epoch, int write) {
   GTLS_Result result;
 
   if (secret == NULL || hlen == 0) {
-    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+    return GTLS_ERR_INTERNAL;
   }
   if (write) {
     memcpy(c->sec.wr_secret, secret, hlen);
     result = gtls_record_keys_from_secret(&c->sec.wr, suite,
         c->sec.wr_secret,
         epoch == GTLS_EPOCH_APPLICATION ? c->limits.max_records_per_key : 0);
-    c->wr_epoch = epoch;
+    if (result == GTLS_OK) {
+      c->wr_epoch = epoch;
+    }
   } else {
     memcpy(c->sec.rd_secret, secret, hlen);
     result = gtls_record_keys_from_secret(&c->sec.rd, suite,
         c->sec.rd_secret, 0);
-    c->rd_epoch = epoch;
+    if (result == GTLS_OK) {
+      c->rd_epoch = epoch;
+    }
   }
-  if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
-  }
-  return GTLS_OK;
+  return result;
+}
+
+static GTLS_Result install_keys(GTLS_Conn * c, GTLS_Epoch epoch, int write) {
+  GTLS_Result result = derive_keys(c, epoch, write);
+
+  return result == GTLS_OK ? GTLS_OK : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
 }
 
 /** Replace a direction's traffic secret with its successor and derive its keys (section 7.2). */
@@ -187,41 +199,83 @@ static GTLS_Result put_sealed(GTLS_Conn * c, unsigned type, const void * data,
   return result == GTLS_OK ? GTLS_OK : record_failed(c, result);
 }
 
+/** The dummy change_cipher_spec of RFC 8446 appendix D.4, once, without failing the connection. */
+static GTLS_Result ccs_once(GTLS_Conn * c) {
+  static const unsigned char one = 1;
+
+  if (c->ccs_sent) {
+    return GTLS_OK;
+  }
+  c->ccs_sent = 1; /* tried once: the server needs none, so one that failed is not retried */
+  return gtls_record_plain(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, &one, 1, &c->wire);
+}
+
+/** ::ccs_once, failing the connection when the record cannot be written. */
+static GTLS_Result put_ccs(GTLS_Conn * c) {
+  GTLS_Result result = ccs_once(c);
+
+  return result == GTLS_OK ? GTLS_OK : record_failed(c, result);
+}
+
+/**
+ * Accepted early data ends with EndOfEarlyData under the early key (RFC 8446
+ * section 4.5), and the server reads nothing else of the client's under that
+ * key but application data: the queued message if it is queued, else the
+ * message itself. Without failing the connection; 0 when it could not be
+ * written.
+ */
+static int end_early_once(GTLS_Conn * c) {
+  static const unsigned char eoed[4] = {GTLS_HS_END_OF_EARLY_DATA, 0, 0, 0};
+  GTLS_Buf * q = &c->out[GTLS_EPOCH_EARLY];
+
+  if (q->len == 0) {
+    return seal(c, GTLS_CT_HANDSHAKE, eoed, sizeof eoed) == GTLS_OK;
+  }
+  while (q->len > 0) {
+    size_t n = q->len < GTLS_RECORD_PLAIN_MAX ? q->len : GTLS_RECORD_PLAIN_MAX;
+
+    if (seal(c, GTLS_CT_HANDSHAKE, q->data, n) != GTLS_OK) {
+      return 0;
+    }
+    gtls_buf_consume(q, n);
+  }
+  return 1;
+}
+
 /**
  * RFC 8446 appendix A.1: a TLS 1.3 client's send key becomes the handshake
  * one when it receives the server's Finished, and that is the key the server
  * reads with until the client's Finished arrives. The flush installs it as it
  * sends the client's flight, so between the Finished and that flush (the rest
  * of the same read, a revocation check that waits, the caller's policy) an
- * alert would otherwise go out in the clear, which the server cannot read:
- * whether it did would turn on how the server's records were split into
- * reads. Installed here without failing the connection, which is failing
- * already: if the keys cannot be made, the alert goes in the clear. In
- * compatibility mode the dummy change_cipher_spec goes first, as it would
- * ahead of the flight (appendix D.4).
+ * alert would otherwise go out under a key the server does not read: in the
+ * clear, or, with early data, under the early key, which after accepting it
+ * the server reads application data and EndOfEarlyData under, and after
+ * rejecting it skips. Whether it did would turn on how the server's records
+ * were split into reads. So the alert path moves to the handshake key as the
+ * flush would: after the dummy change_cipher_spec in compatibility mode
+ * (appendix D.4, unless it went before the early data), and after
+ * EndOfEarlyData when early data was accepted. Through the same helpers as
+ * the flush, without failing the connection, which is failing already: if a
+ * step cannot be made, the alert goes under the key in use.
  */
 static void alert_key13(GTLS_Conn * c) {
-  static const unsigned char one = 1;
-  const unsigned char * secret;
-
-  if (c->wr_epoch != GTLS_EPOCH_INITIAL || c->role != GTLS_ROLE_CLIENT || c->version != 0x0304u ||
-      !c->server_finished_read) {
+  if (c->role != GTLS_ROLE_CLIENT || c->version != 0x0304u || !c->server_finished_read) {
     return;
   }
-  secret = traffic_secret(c, GTLS_EPOCH_HANDSHAKE, 1);
-  if (secret == NULL || c->sec.schedule.hlen == 0) {
-    return;
-  }
-  if (c->context->middlebox_compat && !c->ccs_sent) {
-    if (gtls_record_plain(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, &one, 1, &c->wire) != GTLS_OK) {
+  if (c->wr_epoch == GTLS_EPOCH_EARLY) {
+    if (c->early_status == GTLS_EARLY_ACCEPTED && !c->context->omit_end_of_early_data &&
+        !end_early_once(c)) {
       return;
     }
-    c->ccs_sent = 1;
+  } else if (c->wr_epoch == GTLS_EPOCH_INITIAL) {
+    if (c->context->middlebox_compat && ccs_once(c) != GTLS_OK) {
+      return;
+    }
+  } else {
+    return;
   }
-  memcpy(c->sec.wr_secret, secret, c->sec.schedule.hlen);
-  if (gtls_record_keys_from_secret(&c->sec.wr, (uint32_t)c->suite, c->sec.wr_secret, 0) == GTLS_OK) {
-    c->wr_epoch = GTLS_EPOCH_HANDSHAKE;
-  }
+  (void)derive_keys(c, GTLS_EPOCH_HANDSHAKE, 1);
 }
 
 GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned description) {
@@ -282,17 +336,6 @@ GTLS_Result gtls_stream_pin_early(GTLS_Conn * c) {
     return GTLS_OK;
   }
   return install_keys(c, GTLS_EPOCH_EARLY, 1);
-}
-
-/** The dummy change_cipher_spec of RFC 8446 appendix D.4, once. */
-static GTLS_Result put_ccs(GTLS_Conn * c) {
-  static const unsigned char one = 1;
-
-  if (c->ccs_sent) {
-    return GTLS_OK;
-  }
-  c->ccs_sent = 1;
-  return put_plain(c, GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, &one, 1);
 }
 
 GTLS_Result gtls_stream_flush(GTLS_Conn * c) {

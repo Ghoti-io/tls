@@ -2707,7 +2707,11 @@ TEST(EarlyOutput, AnEndOfEarlyDataThatCannotGrowTheOutputFailsTheClient) {
   const unsigned char * out = nullptr;
   size_t n = 0;
   EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
-  failed_for_memory(c, alloc, before);
+  /* The alert after the server's Finished goes under the client's handshake
+   * key, which the server reads only once early data has ended: the
+   * EndOfEarlyData that could not grow the output goes first, the growth
+   * failing once. */
+  failed_for_memory(c, alloc, before, 0, true);
 }
 
 int main(int argc, char ** argv) {

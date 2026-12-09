@@ -538,9 +538,14 @@ inline Bytes output_of(const GTLS_Conn * c) { return Bytes(c->wire.data, c->wire
 /**
  * The end has failed for want of memory, and the record that wanted the
  * room is not in its output: that is what was there before, and at most the
- * one alert that the failure then sent (the growth fails once).
+ * one alert that the failure then sent (the growth fails once). With
+ * @p eoed_first, a TLS 1.3 client that had accepted early data: its
+ * EndOfEarlyData, sealed under the early key, comes ahead of that alert,
+ * which goes under its handshake key (RFC 8446 section 4.5 and appendix
+ * A.1: the server reads nothing else under the early key).
  */
-inline void failed_for_memory(GTLS_Conn * c, const TestAlloc & alloc, Bytes before, size_t put_first = 0) {
+inline void failed_for_memory(GTLS_Conn * c, const TestAlloc & alloc, Bytes before, size_t put_first = 0,
+    bool eoed_first = false) {
   EXPECT_EQ(alloc.fail_size_hits, 1) << "the growth was asked for";
   EXPECT_TRUE(gtls_conn_is_failed(c));
   EXPECT_EQ(gtls_conn_failure(c), GTLS_ERR_OOM);
@@ -554,7 +559,16 @@ inline void failed_for_memory(GTLS_Conn * c, const TestAlloc & alloc, Bytes befo
   ASSERT_GE(after.size(), before.size());
   EXPECT_EQ(Bytes(after.begin(), after.begin() + static_cast<std::ptrdiff_t>(before.size())), before)
       << "what was in the output is as it was";
-  const size_t extra = after.size() - before.size();
+  size_t extra = after.size() - before.size();
+  if (eoed_first) {
+    const size_t eoed = 5u + 4u + 1u + 16u;   /* the message, its inner type, the tag */
+    ASSERT_GE(extra, eoed) << "the EndOfEarlyData went first";
+    const unsigned char * e = after.data() + before.size();
+    EXPECT_EQ(e[0], GTLS_CT_APPLICATION_DATA);
+    EXPECT_EQ(5u + ((static_cast<size_t>(e[3]) << 8) | e[4]), eoed) << "a sealed EndOfEarlyData";
+    before.insert(before.end(), e, e + eoed);
+    extra -= eoed;
+  }
   if (extra != 0) {
     ASSERT_GE(extra, 5u);
     const unsigned char * h = after.data() + before.size();
