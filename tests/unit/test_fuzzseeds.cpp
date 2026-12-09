@@ -73,10 +73,10 @@ const Harness kHarnesses[] = {
     {"stream", gtlsfuzz::client_stream_one, 40},
     {"record", gtlsfuzz::record_one, 7},
     {"record12", gtlsfuzz::record12_one, 40},
-    {"pump", gtlsfuzz::pump_one, 25},
+    {"pump", gtlsfuzz::pump_one, 88},
     {"resume", gtlsfuzz::resume_one, 65},
     {"session", gtlsfuzz::session_one, 34},
-    {"status", gtlsfuzz::status_store_one, 30},
+    {"status", gtlsfuzz::status_store_one, 34},
 };
 
 /* The TLS 1.2 states, the client's and the server's. */

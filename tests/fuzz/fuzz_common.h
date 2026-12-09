@@ -1296,7 +1296,7 @@ inline Bytes read_data(const std::string & name) {
  * @p now, an hour after the latest of their thisUpdates.
  */
 struct RevFixtures {
-  Bytes root, inter, leaf, leaf_pkcs8, staple_leaf, client_leaf;
+  Bytes root, inter, leaf, leaf_pkcs8, staple_leaf, client_leaf, client_leaf_pkcs8;
   Bytes leaf_good, staple_leaf_good, client_leaf_good, inter_good, root_crl, inter_crl;
   int64_t now = 0;
 };
@@ -1317,6 +1317,7 @@ inline const RevFixtures & rev_fixtures() {
     f.leaf_pkcs8 = rd("leaf.pkcs8");
     f.staple_leaf = rd("staple-leaf.der");
     f.client_leaf = rd("client-leaf.der");
+    f.client_leaf_pkcs8 = rd("client-leaf.pkcs8");
     f.leaf_good = rd("leaf-good.ocsp");
     f.staple_leaf_good = rd("staple-leaf-good.ocsp");
     f.client_leaf_good = rd("client-leaf-good.ocsp");
@@ -2691,8 +2692,9 @@ inline int client_stream_one(const uint8_t * data, size_t size) {
  * as before, and the report's held is 0; on GTLS_OK the store holds exactly
  * the bytes given, with the status, times and must-staple the set reported
  * and a send window the report's freshness agrees with; a second set of the
- * same bytes is GTLS_OK or MISMATCH (older is never claimed of the same
- * thisUpdate); a removal leaves nothing held. Nothing leaks (the store is
+ * same bytes at the same time is GTLS_OK and not older (a set refuses as
+ * older only a thisUpdate before the one held, and what made the first set
+ * take it holds for the second); a removal leaves nothing held. Nothing leaks (the store is
  * freed every run).
  */
 inline int status_store_one(const uint8_t * data, size_t size) {
@@ -2889,8 +2891,10 @@ struct PumpRandom {
  * Bit 5 of that last byte, in the pump (not a resume run) under either
  * version, checks the server's path for revocation under hard fail: the
  * server presents the P-256 leaf and intermediate of tests/data/revocation
- * (rev_fixtures; a TLS 1.2 run picks the P-256 kind for its suites and
- * groups), the client trusts that root, and every clock is the fixtures'.
+ * (rev_fixtures), the client trusts that root, and every clock is the
+ * fixtures'. A TLS 1.2 run then takes the P-256 kind for its suites and
+ * groups whatever bits 0-1 say, so those bits are not read (inputs that
+ * differ only there are one input).
  * Without the fetch bit the server staples from a status store holding the
  * leaf's and the intermediate's good responses, and the client's evidence
  * store holds the root's CRL (a TLS 1.2 server staples the leaf alone).
@@ -2898,8 +2902,18 @@ struct PumpRandom {
  * nothing, the client fetches with an empty store, and the harness answers
  * each want from the fixtures (the leaf's OCSP response, the root's CRL for
  * the intermediate; anything else unavailable) and resumes the client,
- * whose bytes meanwhile are held. An unmutated run ends with the client's
- * report CHECKED, and the server's staple report SENT when it stapled.
+ * whose bytes meanwhile are held. With client authentication asked for too
+ * (bit 0 under TLS 1.3, bit 2 under TLS 1.2) the server checks the client's
+ * path the same way: the client presents the fixtures' client leaf and the
+ * intermediate, the server trusts the root, and its evidence store holds
+ * the intermediate's and the root's CRLs, or with the fetch bit is empty
+ * and it fetches, answered as above (the client leaf's OCSP response). A
+ * TLS 1.3 client is connected while that server waits, and writes its data
+ * then, which the server holds and reads once resumed. An unmutated run ends
+ * with the client's report CHECKED (and the server's when it checked), each
+ * end that fetched having waited once, and the server's staple report SENT
+ * for the leaf, and for the intermediate SENT under TLS 1.3 and
+ * WITHHELD_VERSION under TLS 1.2, which staples the leaf alone.
  */
 inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (size < 1) {
@@ -2920,6 +2934,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   unsigned kind = 0;
   bool rev = false;            /* the client checks the server's path for revocation */
   bool rev_fetch = false;      /* ... fetching what it lacks, the server stapling nothing */
+  bool srv_rev = false;        /* the server checks the client's path too */
   if (size >= 3 && (size - 1) % 3 == 2) {
     const unsigned last = data[size - 1];
     tls12 = (last & 0x40u) != 0;
@@ -2951,6 +2966,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       mtls = (last & 0x80u) != 0;    /* the first handshake authenticates the client */
     }
   }
+  srv_rev = rev && mtls;
   static const GTLS_Suite suites[3] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
       GTLS_SUITE_CHACHA20_POLY1305_SHA256};
   static const GTLS_Tls12Suite ecdsa12[3] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
@@ -3043,11 +3059,14 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   /* Client authentication: the server trusts the CA of the client's leaf. */
   GCERT_TrustStore * cstore = nullptr;
   GCERT_Key * ckey = nullptr;
-  const void * cchain[1] = {pki12().leaf[0].data()};
-  size_t clens[1] = {pki12().leaf[0].size()};
+  const void * cchain[2] = {srv_rev ? rf->client_leaf.data() : pki12().leaf[0].data(),
+      srv_rev ? rf->inter.data() : nullptr};
+  size_t clens[2] = {srv_rev ? rf->client_leaf.size() : pki12().leaf[0].size(), srv_rev ? rf->inter.size() : 0};
+  const Bytes & cca = srv_rev ? rf->root : pki12().ca[0];
+  const Bytes & ckey_der = srv_rev ? rf->client_leaf_pkcs8 : pki12().pkcs8[0];
   if (mtls || mtls_declined || pha || pha_declined) {
     if (gcert_trust_new(nullptr, nullptr, &cstore) != GCERT_OK ||
-        gcert_trust_add_der(cstore, pki12().ca[0].data(), pki12().ca[0].size()) != GCERT_OK) {
+        gcert_trust_add_der(cstore, cca.data(), cca.size()) != GCERT_OK) {
       die("the client CA's trust store");
     }
     if (mtls || mtls_declined) {
@@ -3059,12 +3078,12 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     scfg.trust = cstore;
   }
   if (mtls || pha) {
-    if (gcert_key_from_pkcs8(nullptr, pki12().pkcs8[0].data(), pki12().pkcs8[0].size(), &ckey) != GCERT_OK) {
+    if (gcert_key_from_pkcs8(nullptr, ckey_der.data(), ckey_der.size(), &ckey) != GCERT_OK) {
       die("the client's key");
     }
     ccfg.chain = cchain;
     ccfg.chain_lens = clens;
-    ccfg.chain_count = 1;
+    ccfg.chain_count = srv_rev ? 2 : 1;
     ccfg.key = ckey;
   }
   GTLS_Limits lim;
@@ -3095,6 +3114,23 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
         die("the server's staples");
       }
       scfg.status_store = staples;
+    }
+  }
+  /* And the server's, when it checks the client's path. */
+  GCERT_RevocationStore * srevstore = nullptr;
+  if (srv_rev) {
+    if (gcert_revstore_new(nullptr, nullptr, &srevstore) != GCERT_OK) die("the server's evidence store");
+    if (!rev_fetch &&
+        (gcert_revstore_add_crl(srevstore, rf->inter_crl.data(), rf->inter_crl.size(), GCERT_STORE_LOADED, now,
+             nullptr) != GCERT_OK ||
+            gcert_revstore_add_crl(srevstore, rf->root_crl.data(), rf->root_crl.size(), GCERT_STORE_LOADED, now,
+                nullptr) != GCERT_OK)) {
+      die("the server's CRLs");
+    }
+    scfg.revocation_store = srevstore;
+    scfg.revocation_mode = GTLS_REVOCATION_HARD;
+    if (rev_fetch) {
+      scfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
     }
   }
   GTLS_TicketKey ticket_key;
@@ -3270,32 +3306,54 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   }
   size_t sent[2] = {0, 0};
   GTLS_Conn * ends[2] = {c, s};
-  /* A client waiting for its fetches is answered from the fixtures and resumed. */
-  int suspensions = 0;
-  auto answer_wants = [&]() {
+  /* An end waiting for its fetches is answered from the fixtures and resumed.
+   * What a server held while it waited is read once it resumes. */
+  int suspensions[2] = {0, 0};
+  Bytes got_up;
+  auto answer_end = [&](int end) {
+    GTLS_Conn * e = ends[end];
     const GTLS_RevocationWant * wants = nullptr;
     size_t count = 0;
-    if (gtls_conn_revocation_wanted(c, &wants, &count) != GTLS_OK) die("the wants");
+    if (gtls_conn_revocation_wanted(e, &wants, &count) != GTLS_OK) die("the wants");
     if (count == 0) return;
-    if (!rev_fetch) die("a client that does not fetch was suspended");
-    suspensions++;
+    if (!rev_fetch || (end == 1 && !srv_rev)) die("an end that does not fetch was suspended");
+    suspensions[end]++;
     for (size_t i = 0; i < count; i++) {
       const Bytes cert(wants[i].cert, wants[i].cert + wants[i].cert_len);
       GTLS_Result r;
       if (cert == rf->leaf) {
-        r = gtls_conn_revocation_answer(c, i, GCERT_EVIDENCE_OCSP, rf->leaf_good.data(), rf->leaf_good.size());
+        r = gtls_conn_revocation_answer(e, i, GCERT_EVIDENCE_OCSP, rf->leaf_good.data(), rf->leaf_good.size());
+      } else if (cert == rf->client_leaf) {
+        r = gtls_conn_revocation_answer(e, i, GCERT_EVIDENCE_OCSP, rf->client_leaf_good.data(),
+            rf->client_leaf_good.size());
       } else if (cert == rf->inter) {
-        r = gtls_conn_revocation_answer(c, i, GCERT_EVIDENCE_CRL, rf->root_crl.data(), rf->root_crl.size());
+        r = gtls_conn_revocation_answer(e, i, GCERT_EVIDENCE_CRL, rf->root_crl.data(), rf->root_crl.size());
       } else {
-        r = gtls_conn_revocation_unavailable(c, i);
+        r = gtls_conn_revocation_unavailable(e, i);
       }
       if (r != GTLS_OK) die("an answer within the bounds was not taken");
     }
-    const GTLS_Result r = gtls_conn_revocation_resume(c, now);
-    note(c);
-    if (r != GTLS_OK && !gtls_conn_is_failed(c)) die("a resume failed without failing the connection");
-    if (r == GTLS_OK && gtls_conn_is_failed(c)) die("a connection failed on a resume that returned OK");
-    if (gtls_conn_revocation_wanted(c, &wants, &count) != GTLS_OK || count != 0) die("still waiting after a resume");
+    const GTLS_Result r = gtls_conn_revocation_resume(e, now);
+    note(e);
+    if (r != GTLS_OK && !gtls_conn_is_failed(e)) die("a resume failed without failing the connection");
+    if (r == GTLS_OK && gtls_conn_is_failed(e)) die("a connection failed on a resume that returned OK");
+    if (gtls_conn_revocation_wanted(e, &wants, &count) != GTLS_OK || count != 0) die("still waiting after a resume");
+    if (end == 1 && !messages) {
+      unsigned char rd[512];
+      size_t got = 0;
+      while (gtls_conn_read(e, rd, sizeof rd, &got) == GTLS_OK && got != 0) {
+        got_up.insert(got_up.end(), rd, rd + got);
+      }
+    }
+  };
+  /* A server is answered only once the client has nothing left to send it,
+   * so that what a connected TLS 1.3 client wrote meanwhile reaches the
+   * server while it waits, and is held. */
+  auto answer_wants = [&]() {
+    answer_end(0);
+    const unsigned char * p = nullptr;
+    size_t n = 0;
+    if (messages || (gtls_conn_stream_output(c, &p, &n) == GTLS_OK && n == 0)) answer_end(1);
   };
   if (messages) {
     /* The handshake by epoch, as QUIC carries it: every epoch's bytes, in
@@ -3354,7 +3412,6 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool wrote = messages;   /* the message interface carries no application data */
   bool dropped = false;
   Bytes expect_up(300, 0x55);
-  Bytes got_up;
   size_t taken_up = 0;   /* what the client's writes took: all of it under 1.3; under 1.2 until the key is used up */
   int stopped_at = -1;   /* the first of the client's writes that did not succeed, and what it returned */
   GTLS_Result stopped_with = GTLS_OK;
@@ -3406,7 +3463,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
         if (used == 0 && r == GTLS_OK) break;
       }
     }
-    if (!wrote && gtls_conn_is_connected(c) && gtls_conn_is_connected(s)) {
+    /* A TLS 1.3 client is connected while a server checking it waits: it writes then. */
+    if (!wrote && gtls_conn_is_connected(c) && (gtls_conn_is_connected(s) || (srv_rev && !tls12))) {
       wrote = true;
       size_t w = 0;
       if ((pha || pha_declined) &&
@@ -3541,11 +3599,17 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     if (gtls_conn_revocation(c, &rr) != GTLS_OK || rr.summary != GTLS_REVOCATION_CHECKED) {
       die("an unmutated revocation pump did not check the server's path");
     }
-    if (suspensions != (rev_fetch ? 1 : 0)) die("an unmutated revocation pump did not wait once exactly when it fetched");
+    if (srv_rev && (gtls_conn_revocation(s, &rr) != GTLS_OK || rr.summary != GTLS_REVOCATION_CHECKED)) {
+      die("an unmutated revocation pump's server did not check the client's path");
+    }
+    if (suspensions[0] != (rev_fetch ? 1 : 0) || suspensions[1] != (rev_fetch && srv_rev ? 1 : 0)) {
+      die("an unmutated revocation pump did not wait once exactly where it fetched");
+    }
     GTLS_StapleReport sr;
-    if (!rev_fetch && (gtls_conn_staple_report(s, &sr) != GTLS_OK || sr.count == 0 ||
-                          sr.entry[0].outcome != GTLS_STAPLE_SENT)) {
-      die("an unmutated revocation pump's server did not staple");
+    if (!rev_fetch && (gtls_conn_staple_report(s, &sr) != GTLS_OK || sr.count != 2 ||
+                          sr.entry[0].outcome != GTLS_STAPLE_SENT ||
+                          sr.entry[1].outcome != (tls12 ? GTLS_STAPLE_WITHHELD_VERSION : GTLS_STAPLE_SENT))) {
+      die("an unmutated revocation pump's server did not staple the leaf, and the intermediate under TLS 1.3");
     }
   }
   for (int round = 0; round < 6; round++) {
@@ -3577,6 +3641,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   gcert_trust_free(cstore);
   gtls_status_store_free(staples);
   gcert_revstore_free(revstore);
+  gcert_revstore_free(srevstore);
   return 0;
 }
 

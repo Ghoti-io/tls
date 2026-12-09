@@ -1273,6 +1273,13 @@ def main():
     pm["rev12-stapled-flip-status"] = tls12(0x0f, 0x60, flip(1, 900, 1))
     pm["rev12-fetched"] = tls12(0x0f, 0x70)
     pm["rev12-fetched-mtls"] = tls12(0x0f, 0x74)
+    # With client authentication too, the server checks the client's path: from its loaded CRLs, or
+    # fetched, while a connected 1.3 client's data is held.
+    pm["rev-fetched-mtls"] = bytes([0x0f, 0, 0xa1])
+    pm["rev-fetched-mtls-bytewise"] = bytes([0x2f, 0, 0xa1])
+    pm["rev-fetched-mtls-messages"] = bytes([0x0f, 0, 0xa5])
+    pm["rev-stapled-mtls-messages"] = bytes([0x0f, 0, 0x25])
+    pm["rev12-stapled-mtls"] = tls12(0x0f, 0x64)
     # The status store (status_store_one): bits 0-1 the certificate (leaf,
     # must-staple leaf, client leaf, intermediate), bit 2 its good response set
     # first, bits 3-5 the clock, bits 6-7 the policy.
