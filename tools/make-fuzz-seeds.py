@@ -1206,7 +1206,7 @@ def main():
     # Certificate, ClientKeyExchange and CertificateVerify in one call: a
     # CertificateVerify whose length says 4096 bytes more, fed a byte at a
     # time, leaves it waiting for the rest in S_WAIT_CV12.
-    pm["mtls12-client-certificate-verify-longer-bytewise"] = tls12(0x2f, 0x44, flip(0, 543, 0x10))
+    pm["mtls12-client-certificate-verify-longer-bytewise"] = tls12(0x2f, 0x44, flip(0, 552, 0x10))
     # In a TLS 1.2 resume run bit 2 has the first handshake authenticate the client; the
     # abbreviated handshake that resumes it has no CertificateRequest.
     rs = seeds["resume"]

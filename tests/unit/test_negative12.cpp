@@ -124,11 +124,11 @@ const Case kCases[] = {
             m.insert(m.end(), status.begin(), status.end());
           };
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
-    /* RFC 6066 section 8: a server acknowledges status_request only when
-     * asked, and this client never asks. */
-    {"StatusRequestNotOffered", "ed", [](Run12 & t) {
-          t.o.sh_extras = {SimServer::ext(GTLS_EXT_STATUS_REQUEST, Bytes())};
-        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
+    /* RFC 6066 section 8: the server's acknowledgement of status_request
+     * is empty. */
+    {"StatusRequestWithABody", "ed", [](Run12 & t) {
+          t.o.sh_extras = {SimServer::ext(GTLS_EXT_STATUS_REQUEST, Bytes{0})};
+        }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
     {"ServerNameNotEmpty", "ed", [](Run12 & t) {
           t.o.sh_extras = {SimServer::ext(GTLS_EXT_SERVER_NAME, Bytes{0})};
         }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},

@@ -92,6 +92,12 @@ const char * gtls_result_string(GTLS_Result result) {
       return "A required client certificate was not sent";
     case GTLS_ERR_POLICY:
       return "The peer's certificate was refused by the caller's policy";
+    case GTLS_ERR_CERT_REVOKED:
+      return "A certificate on the peer's path is revoked";
+    case GTLS_ERR_CERT_STATUS:
+      return "A stapled certificate status was unsatisfactory or missing";
+    case GTLS_ERR_CERT_UNCHECKED:
+      return "A certificate's revocation status could not be checked";
     case GTLS_RESULT_COUNT:
       break;
   }

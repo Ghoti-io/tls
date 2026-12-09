@@ -253,6 +253,10 @@ typedef struct GTLS_PskParams {
  * session_ticket needs 1.2 among the versions, and a ticket in it is never
  * offered beside a PSK (::GTLS_ERR_INVALID).
  *
+ * status_request (RFC 6066 section 8: ocsp, an empty responder_id_list and
+ * no request_extensions) follows server_name when @p status_request is set,
+ * in every shape.
+ *
  * signature_algorithms_cert follows signature_algorithms when
  * @p sig_alg_cert_count is not 0. An empty post_handshake_auth comes after
  * early_data when @p post_handshake_auth is set, which needs 1.3 among the
@@ -285,6 +289,7 @@ typedef struct GTLS_HelloParams {
   const unsigned char * ticket;     /* ... holding the ticket of a session to resume (RFC 5077); NULL with 0 for an empty one */
   size_t ticket_len;                /* at most 65535 */
   int post_handshake_auth;          /* offer post_handshake_auth (RFC 8446 section 4.2.6); needs TLS 1.3 */
+  int status_request;               /* offer status_request (RFC 6066 section 8): ocsp, no responders, no extensions */
 } GTLS_HelloParams;
 
 /** Build a whole ClientHello message, header included, into @p out. */

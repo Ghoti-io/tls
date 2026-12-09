@@ -150,6 +150,26 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   `gtls_conn_request_client_auth`) asks again after the handshake; a ticket
   issued to an authenticated client carries its identity into the resumption,
   checked again there.
+- **Revocation of the server's certificates** (a client's, both versions and
+  both interfaces): every ClientHello offers `status_request`, and once the
+  server has proven possession of its key the client checks every
+  certificate of the validated path but the anchor (or the leaf alone, under
+  `revocation_scope`) against the OCSP responses the server stapled and the
+  CRLs and responses in the caller's `revocation_store`, through
+  `certificate`'s `gcert_revocation_check_path`. Nothing is fetched. A revoked
+  certificate (`GTLS_ERR_CERT_REVOKED`, `certificate_revoked`), an
+  unsatisfactory staple, and a must-staple leaf (RFC 7633) without a
+  satisfactory staple (`GTLS_ERR_CERT_STATUS`,
+  `bad_certificate_status_response`) refuse the handshake in every mode. A
+  certificate with no usable evidence is what `revocation_mode` decides: its
+  zero value is **soft** (go on, reported unchecked), so a context that sets
+  nothing still connects; `GTLS_REVOCATION_HARD` refuses it
+  (`GTLS_ERR_CERT_UNCHECKED`, `certificate_unknown`). That default is the
+  opposite of `certificate`'s, where a zeroed `GCERT_RevocationPolicy` is
+  hard. `gtls_conn_revocation` reports each certificate's outcome, and the
+  `peer_policy` callback is shown it, so it can refuse an unchecked leaf for
+  one peer. A server staples nothing and checks no client's revocation yet,
+  and its context refuses these settings.
 - **`GTLS_Conn`** (`gtls_conn_new`, `gtls_conn_new_server`, `_start`, `_free`):
   one connection, driven through one interface.
 - **The stream interface** (`record.h`): `gtls_conn_stream_feed`,
@@ -184,7 +204,8 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
 - **Results** are `GTLS_Result`: the suite's nine, and one per reason a
   handshake or a stream is refused (`GTLS_ERR_FINISHED`, `_SIGNATURE`,
   `_DOWNGRADE`, `_CERT_HOST`, `_CERT_EXPIRED`, `_CERT_NOT_YET_VALID`,
-  `_CERT_ISSUER`, `_CERT_PURPOSE`, `_CERT_INVALID`, `_PROTOCOL`, `_NO_COMMON`,
+  `_CERT_ISSUER`, `_CERT_PURPOSE`, `_CERT_INVALID`, `_CERT_REVOKED`,
+  `_CERT_STATUS`, `_CERT_UNCHECKED`, `_PROTOCOL`, `_NO_COMMON`,
   `_ALPN`, `_ALERT`, `_TRUNCATED`, `_CLOSED`, ...). `gtls_conn_alert` is the
   alert this end sent (in stream mode it is already in the output) or would
   send, `gtls_conn_failure` the reason, and `gtls_conn_peer_alert` the peer's.
@@ -201,7 +222,8 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   is `max_certificates` as set, so a longer chain may staple every entry.
 
 What it checks is in [`documentation/design.md`](documentation/design.md), with
-the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI),
+the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI
+and `status_request`), RFC 7633 (must-staple),
 RFC 7301 (ALPN), RFC 7685 (padding), RFC 8448 for the known answers, and for
 TLS 1.2 in both roles RFC 5246, RFC 7627 (extended master secret), RFC 5746
 (`renegotiation_info`), RFC 8422 (ECDHE and ECDSA), RFC 9325 and RFC 9155.
@@ -343,8 +365,13 @@ while this end's own request waits to go out is answered (it was taken for
 the answer). Every line of `src/` the tests never execute is classified in
 `documentation/design.md`, under Coverage.
 
+**Built (2026-12-08):** a client's revocation check of the server's path in
+both versions and both interfaces, from staples and a caller's evidence store,
+with must-staple.
+
 **Not built, in the order they are planned:** the `http`
-adapter; revocation in the handshake (a server's or a client's certificate); QUIC
+adapter; the rest of revocation in the handshake (fetching evidence, a
+server's stapling, and a server's check of a client's certificate); QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

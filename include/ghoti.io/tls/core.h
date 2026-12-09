@@ -85,6 +85,9 @@ typedef enum {
   GTLS_ERR_EARLY_REJECTED,     ///< Early data was offered and the server did not accept it; see ::gtls_conn_early_status.
   GTLS_ERR_CERT_REQUIRED,      ///< A server that requires a client certificate was sent none (`certificate_required`).
   GTLS_ERR_POLICY,             ///< The caller's ::GTLS_PeerPolicyFn refused a peer's chain that the library's checks accepted (`access_denied`).
+  GTLS_ERR_CERT_REVOKED,       ///< A certificate on the server's validated path is revoked, by a staple or by the caller's evidence (`certificate_revoked`); see ::gtls_conn_revocation.
+  GTLS_ERR_CERT_STATUS,        ///< A stapled OCSP response is unsatisfactory, or a must-staple leaf came without a satisfactory one (`bad_certificate_status_response`), in every revocation mode.
+  GTLS_ERR_CERT_UNCHECKED,     ///< Under ::GTLS_REVOCATION_HARD, a certificate in scope had no usable revocation evidence (`certificate_unknown`).
   GTLS_RESULT_COUNT
 } GTLS_Result;
 
@@ -364,8 +367,10 @@ typedef struct GTLS_Limits {
    * path as long as ::GTLS_Limits::max_certificates allows, each certificate
    * with a staple from a delegated responder, would otherwise cost about
    * three verifications per certificate. Default 64. There is no zero. It is
-   * spent by the revocation check in the handshake, which this version does
-   * not make yet, so nothing reads it until that check is built.
+   * spent by a client's revocation check of the server's path (see
+   * ::GTLS_ContextConfig::revocation_mode). A certificate whose evidence
+   * would pass it is left unchecked (::GCERT_REVOCATION_LIMIT), never read
+   * as checked: soft mode goes on, hard mode refuses.
    */
   uint32_t max_revocation_checks;
 } GTLS_Limits;

@@ -238,6 +238,9 @@ void gtls_conn_fill_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out) {
     out->path_count = 1u + c->peer_path.mid_count;
     out->anchor = c->peer_path.anchor;
     out->policies = c->peer_policies;
+    if (c->revocation != NULL && c->revocation->count != 0) {
+      out->revocation = c->revocation;
+    }
   } else if (c->peer_from_ticket) {
     /* A resumed identity: the leaf alone, no path, and the policy set the
      * path was valid for when the ticket was sealed. */

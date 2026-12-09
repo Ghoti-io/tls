@@ -749,6 +749,31 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
+  if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||
+      (unsigned)config->revocation_scope > GTLS_REVOCATION_SCOPE_LEAF ||
+      (config->revocation_policy != NULL &&
+          (config->revocation_policy->soft_fail != 0 ||
+              config->revocation_policy->clock_skew < 0 ||
+              config->revocation_policy->max_age < 0)) ||
+      (config->revocation_responders == NULL) != (config->revocation_responder_count == 0) ||
+      config->revocation_responder_count > GTLS_REVOCATION_RESPONDERS_MAX) {
+    /* No mode that skips the check, and soft_fail is the mode's to say. */
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < config->revocation_responder_count; i++) {
+    if (config->revocation_responders[i].responder == NULL) {
+      return GTLS_ERR_INVALID;
+    }
+  }
+  if (config->role == GTLS_ROLE_SERVER &&
+      (config->revocation_mode != GTLS_REVOCATION_SOFT ||
+          config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
+          config->revocation_policy != NULL || config->revocation_store != NULL ||
+          config->revocation_responder_count != 0)) {
+    /* A server staples nothing and checks no client's revocation yet: a
+     * setting that would do nothing is refused rather than ignored. */
+    return GTLS_ERR_UNSUPPORTED;
+  }
   if (config->role == GTLS_ROLE_CLIENT) {
     /* A client's identities answer a CertificateRequest: the list, or the
      * single chain, or neither; never a default, and never names, since the
@@ -862,6 +887,14 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->select_identity_user = config->select_identity_user;
   c->peer_policy = config->peer_policy;
   c->peer_policy_user = config->peer_policy_user;
+  c->revocation_mode = config->revocation_mode;
+  c->revocation_scope = config->revocation_scope;
+  if (config->revocation_policy != NULL) {
+    c->revocation_policy = *config->revocation_policy;
+  }
+  c->revocation_store = config->revocation_store;
+  c->revocation_responders = config->revocation_responders;
+  c->revocation_responder_count = config->revocation_responder_count;
   if (copy_policies(c, config) != GTLS_OK) {
     goto invalid;
   }

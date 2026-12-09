@@ -44,7 +44,8 @@ accepts.
 | Document | What | Deviation |
 | --- | --- | --- |
 | RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); post-handshake client authentication (4.6.2) over the record stream, off unless both ends set it ([Post-handshake authentication](#post-handshake-authentication)); no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
-| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts are named | no other extension of that RFC; no end sends or answers `status_request` yet, a client refuses one acknowledged, and nothing is decided from a staple (see the paragraph after this table) |
+| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)) | no other extension of that RFC; a server staples nothing yet and passes the extension over |
+| RFC 7633 | must-staple: a client refuses a leaf whose TLS feature extension lists `status_request` without a satisfactory staple for it in that handshake (`certificate`'s path check applies section 4.2.2 between a certificate and its issuer) | section 4.2.3.1's allowance (evidence from elsewhere standing in for the staple) is not taken |
 | RFC 6961 | `status_request_v2` is named, so that tests can send it | deliberately not read in either role: RFC 8446 section 4.4.2.1 says a TLS 1.3 server must not act on it, and a TLS 1.2 server passes it over too; the server's flight is byte-identical with and without it |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
@@ -81,23 +82,16 @@ of TLS 1.2 is already fixed here: extended master secret and
 `supported_groups` and `ec_point_formats`, the null compression method only,
 no RSA key transport and no 3DES. Where it is looser (TLS 1.0 and 1.1 for
 some systems, CBC, CCM and DHE suites), this library follows RFC 8996 and
-RFC 9325 instead. Two things it requires are not built in either version:
-OCSP stapling (`status_request`, its sections 3.4.1.5 and 4.4.1.5), and the
-revocation check of a client's certificate that a server authenticating
-clients makes (its sections 3.2.2 and 3.5.1); until it is, a server that
-needs it checks the chain its `peer_policy` is shown. The messages stapling
-needs are already read and written (`status_request` in a ClientHello, a
-TLS 1.2 ServerHello, a TLS 1.3 CertificateRequest and each TLS 1.3
-CertificateEntry; the TLS 1.2 CertificateStatus message; the
-`certificate_revoked` and `bad_certificate_status_response` alerts; and the
-limits `max_status_response_bytes`, `max_status_responses` and
-`max_revocation_checks`), bounded and fuzzed like every other message, but
-nothing yet sends a request, answers one, or decides anything from a staple:
-a client still offers no `status_request`, refuses one acknowledged in a
-TLS 1.2 ServerHello as an answer to an extension it never sent, and refuses
-a TLS 1.3 Certificate entry that carries one; a server still passes the
-extension over. `status_request_v2` (RFC 6961) is not read in either role,
-and a TLS 1.3 server must not act on it (RFC 8446 section 4.4.2.1).
+RFC 9325 instead. A client checks the server's path for revocation in
+both versions, as its sections 3.2.2, 3.5.1, 4.2.2 and 4.5.1 require, and
+asks for a staple (its sections 3.4.1.5 and 4.4.1.5); see
+[Revocation](#revocation), which maps each clause. Two things it requires
+of a server are not built: stapling its own status, and the revocation
+check of a client's certificate when it authenticates clients (its
+sections 3.2.2 and 3.5.1); until they are, a server that needs the second
+checks the chain its `peer_policy` is shown. `status_request_v2` (RFC 6961)
+is not read in either role, and a TLS 1.3 server must not act on it (RFC
+8446 section 4.4.2.1).
 
 ## Layout
 
@@ -798,6 +792,129 @@ the block it leaves. The buffers are wiped when the connection fails and when it
 is freed; what `gtls_conn_read_early` and `gtls_conn_early_resend`
 hand over is wiped from the buffer it came from, including the copy the move leaves.
 
+## Revocation
+
+A client checks every certificate of the server's validated path but the
+anchor for revocation, once per full handshake, through `certificate`'s
+`gcert_revocation_check_path`. Nothing here fetches: the evidence is what
+the server stapled and what the caller loaded.
+
+**Where.** The check runs once the server has proven possession of its key,
+and just before `peer_policy`: under TLS 1.3 once the server's
+CertificateVerify and Finished have verified, under TLS 1.2 at the
+ServerHelloDone, the ServerKeyExchange's signature verified. A staple is
+evidence about a certificate, and judging it before the server has shown it
+holds the leaf's key would let anyone who replays a chain choose which
+refusal the client reports. A malformed status body is still a
+`decode_error` where it is parsed; a well-formed one, however unsatisfactory,
+is judged only here. A resumed handshake receives no chain and checks
+nothing. The test seam that stands in for the chain check reports no path,
+and so no check runs.
+
+**The evidence.**
+
+- Every ClientHello offers `status_request`: `ocsp`, an empty
+  responder_id_list and no request_extensions (RFC 6066 section 8), in both
+  versions and on the second hello after a HelloRetryRequest, whatever the
+  mode.
+- Under TLS 1.3 each Certificate entry may carry a staple (RFC 8446 section
+  4.4.2.1). Under TLS 1.2 a server that acknowledged `status_request` may send
+  one CertificateStatus, right after its Certificate; leaving it out is
+  allowed. Anywhere else, or without the acknowledgement, it is
+  `unexpected_message`.
+- A staple goes to the path certificate it came with, found by the
+  certificate's DER, so a chain that repeats a certificate still finds its
+  staple. A staple on a certificate that is not on the validated path is
+  ignored.
+- `revocation_store` is the caller's `GCERT_RevocationStore` of CRLs and OCSP
+  responses, borrowed and shared by every handshake;
+  `revocation_responders` are its locally trusted OCSP responders.
+- `revocation_policy` sets the clock skew, the age limit for an answer
+  without nextUpdate, whether one is required, and delta CRLs. Its
+  `require_nonce` has no effect: it applies only to an answer this client
+  fetched.
+- `max_revocation_checks` bounds the signature verifications. A certificate
+  its evidence cannot be paid for is left unchecked, never read as checked.
+
+**Two defaults, side by side.**
+
+| | A zeroed `GTLS_ContextConfig` (this library) | A zeroed `GCERT_RevocationPolicy` (`certificate`) |
+| --- | --- | --- |
+| No usable evidence | **soft**: go on, reported unchecked | **hard**: refuse |
+| A revoked certificate | refuse | refuse |
+| An unsatisfactory staple | refuse | refuse (`GCERT_PATH_BAD_STAPLE`) |
+| Scope | the whole path but the anchor | the whole path but the anchor |
+
+`revocation_mode` is an enum whose zero value is `GTLS_REVOCATION_SOFT`, so
+a context that sets nothing, with no store and a server that staples
+nothing, connects as it did before revocation was checked, and says so in
+its report. `GTLS_REVOCATION_HARD` refuses a certificate in scope that has
+no usable evidence. There is no mode that skips the check. `revocation_mode`
+sets the policy's `soft_fail`, so a `revocation_policy` that sets it is
+`GTLS_ERR_INVALID`. A caller of both libraries should not assume one's
+default from the other's.
+
+**The verdict**, from the most severe:
+
+| What the check found | Result | Alert |
+| --- | --- | --- |
+| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
+| an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
+| a must-staple leaf without a satisfactory staple, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
+| no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` (`GCERT_PATH_UNCHECKED_HARD`) | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
+| the same under `GTLS_REVOCATION_SOFT` (`GCERT_PATH_UNCHECKED_SOFT`), or every certificate decided good (`GCERT_PATH_CHECKED`) | go on, to `peer_policy` | |
+
+**Must-staple** (RFC 7633). When the leaf's TLS feature extension lists
+`status_request`, the handshake needs a satisfactory staple for the leaf, in
+every mode, and a good answer in the store does not stand in for it: section
+4.2.3.1 lets a client accept "through other means", and this library does
+not take that allowance, because a must-staple certificate is its operator
+asking that a missing staple be treated as an attack. The staple must have
+been usable on its own. The path check combines it with the store's answers
+and reports the deciding one, so when the store's answer decided (it expires
+later) or a locally trusted responder's did, the staple is judged once more
+with nothing else as evidence, within what is left of the budget. A staple
+that waits on its delegated responder's own status is not unsatisfactory to
+the path check (a fetch could repair it), and it does not satisfy
+must-staple. An intermediate's TLS feature extension constrains the path
+(`certificate` applies section 4.2.2 at every link) and asks no staple for
+the intermediate itself, since the RFC defines no such requirement.
+
+**The report.** `gtls_conn_revocation` gives, once the handshake has
+completed, an outcome for each certificate of the path in the order of
+`GTLS_PeerChain::path` and then the anchor: its status (good, revoked,
+unchecked, bad staple, not checked), the reason when unusable, the source of
+the deciding evidence, the revocation time, reason code and invalidity date,
+when the evidence stops being fresh, whether a staple came for it and why it
+was unsatisfactory. Then the summary (`GTLS_REVOCATION_CHECKED`,
+`GTLS_REVOCATION_PARTLY` when something in scope was left unchecked,
+`GTLS_REVOCATION_RESUMED`, or `GTLS_REVOCATION_NOT_RUN`), the result the
+check decided, whether must-staple applied, and the verifications it spent.
+`GTLS_PeerChain::revocation` points at the same report, so `peer_policy` sees
+it and can refuse an unchecked leaf, narrowing soft to hard for one peer;
+that refusal is `GTLS_ERR_POLICY` and `access_denied`, as any other. On a
+failed connection the report says what the check found, for diagnosis.
+
+**NIST SP 800-52 Rev. 2, clause by clause.**
+
+| Clause | What it asks | Here |
+| --- | --- | --- |
+| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server checks no client's yet |
+| 3.5.1, 4.5.1 | path validation checks every certificate of the path for revocation | `GTLS_REVOCATION_SCOPE_PATH`, the default, checks every certificate but the anchor; `GTLS_REVOCATION_SCOPE_LEAF` checks the leaf alone and does **not** meet these clauses |
+| 3.4.1.5, 4.4.1.5 | `status_request` (OCSP stapling) | every ClientHello offers it and the staples are checked; a server staples nothing yet |
+| Table 3-1 | the TLS feature `status_request` (must-staple) in a server certificate | enforced for the server's leaf, in every mode |
+
+What a client does when a certificate's status cannot be determined is
+`revocation_mode`'s: soft by default, so that a context that sets nothing
+keeps connecting; a deployment that follows the guideline strictly sets
+`GTLS_REVOCATION_HARD` with a store, or refuses an unchecked leaf in its
+`peer_policy`.
+
+**Not here.** Fetching evidence (the path check names what to fetch, and
+nothing reads it yet), a server's stapling, a server's check of a client's
+certificate, and a bound on how long a resumed session's check stands are
+later stages. A resumption checks nothing today, and its report says so.
+
 ## The record layer
 
 This section is TLS 1.3's record layer. A TLS 1.2 connection uses the same
@@ -942,7 +1059,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) the TLS 1.1 sentinel in the server's random, or the TLS 1.2 one from a client that offered 1.3 | `GTLS_ERR_DOWNGRADE` | `illegal_parameter` |
 | (client, TLS 1.2) a legacy version above 1.2, the HelloRetryRequest random without `supported_versions`, `supported_versions` naming 1.2, compression, a suite not offered (a 1.3 or CBC one included), the client's own session id echoed, `ec_point_formats` without uncompressed, an ALPN protocol not offered, an extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (client, TLS 1.2) early data was sent and the server chose 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
-| (client, TLS 1.2) a 1.3 extension in the ServerHello (`key_share`, `pre_shared_key`, `cookie` and the like), `session_ticket`, ALPN or `server_name` not offered, `status_request` (refused whenever it is there, since this client never offers it), or `supported_versions` to a client that offered only 1.2 (RFC 8446 section 4.2: an answer to an extension never sent); and under 1.3, any of the 1.2-only extensions | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
+| (client, TLS 1.2) a 1.3 extension in the ServerHello (`key_share`, `pre_shared_key`, `cookie` and the like), `session_ticket`, ALPN or `server_name` not offered, or `supported_versions` to a client that offered only 1.2 (RFC 8446 section 4.2: an answer to an extension never sent); and under 1.3, any of the 1.2-only extensions | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (client, TLS 1.2) no `extended_master_secret` or no `renegotiation_info` | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |
 | (client, TLS 1.2) a `renegotiation_info` that is not empty | `GTLS_ERR_PROTOCOL` | `handshake_failure` |
 | (client, TLS 1.2) `extended_master_secret` or `server_name` with a body, `ec_point_formats` that does not parse, a ServerHelloDone or HelloRequest with a body, a Finished of another length than 12 | `GTLS_ERR_CORRUPT` | `decode_error` |
@@ -962,6 +1079,14 @@ header as additional data, and the outer type says application data
 | (either role, TLS 1.3) a Certificate entry with an extension a Certificate may not carry (any but `status_request` and `signed_certificate_timestamp` among those this library names), or one extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a Certificate entry with an extension (the request carried none to answer), after the two parse-time rows above have passed it: a well-formed staple, `signed_certificate_timestamp`, or a type this library does not name | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (client, TLS 1.3) a CertificateRequest whose `status_request` has a body (RFC 8446 section 4.4.2.1: it is empty there) | `GTLS_ERR_CORRUPT` | `decode_error` |
+| (client, TLS 1.3) a `status_request` in the ServerHello (offered, and not specified there) | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (client, TLS 1.3) a server's Certificate entry carrying `signed_certificate_timestamp` or a type this library does not name (neither offered); a well-formed staple is kept for the revocation check | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
+| (client, TLS 1.2) a `status_request` acknowledgement with a body (RFC 6066 section 8: it is empty) | `GTLS_ERR_CORRUPT` | `decode_error` |
+| (client, TLS 1.2) a CertificateStatus without an acknowledgement, a second one, or one anywhere but right after the Certificate (before it, or after the ServerKeyExchange) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
+| (client, either version) a certificate on the server's validated path shown revoked, by a staple or the store, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` |
+| (client, either version) an unsatisfactory staple (unparseable, a bad signature, about another certificate, stale, not yet valid, unknown), beside a good answer from the store too, in either mode; a must-staple leaf without a satisfactory staple, whatever the store says | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` |
+| (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
+| (client, either version) the revocation check could not be made (the allocator failed, a path past the check's own bounds) | `GTLS_ERR_OOM`; `GTLS_ERR_LIMIT`; `GTLS_ERR_INTERNAL` | `internal_error` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a CertificateVerify that does not verify over the transcript through the client's Certificate under the client's context string | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
 | (client, TLS 1.3) in the handshake, a CertificateRequest whose context is not empty, or a second one | `GTLS_ERR_PROTOCOL` | `illegal_parameter`; `unexpected_message` |
@@ -1829,7 +1954,16 @@ each condition a 1.2 ticket is issued, offered, accepted or passed over under
 enabled, the name, the ALPN protocol, the ticket count, a key that seals now,
 the limit and the empty ticket), the abbreviated flight (the echoed session id,
 the master secret, no `server_name` acknowledgement and no renewal) and the
-client's acceptance of it (the echo, the suite, the ALPN protocol, the name).
+client's acceptance of it (the echo, the suite, the ALPN protocol, the name);
+and for revocation, the offer in every hello, the check at each version's
+possession point, the issuer each staple is checked against (the
+intermediates' order, and an intermediate's staple not judged against the
+leaf), an unsatisfactory staple refused under soft, must-staple (honored,
+and its staple judged without the store), each rule of a TLS 1.2
+CertificateStatus (the acknowledgement, once, never before the Certificate)
+and the acknowledgement's empty body, leaf scope (passed to the check, and
+the outcome that says what it left out), both modes on no evidence (hard
+refuses, a zeroed context connects), and the context's refusals.
 A planted copy that does not compile has caught nothing, and `controls.sh` says
 so rather than counting it. The one check on a ticket with no plant is the AEAD
 tag: `security` wipes the plaintext of a ciphertext whose tag fails, so the
@@ -2290,7 +2424,7 @@ across reads, and the runner wants exactly one.
 are features this library does not have: TLS 1.0 and 1.1 (330
 of the failures), DTLS and QUIC, RSA key exchange and CBC suites, client
 certificates, renegotiation, session-id resumption, early data on the
-server, Encrypted ClientHello, raw public keys, OCSP stapling, certificate
+server, Encrypted ClientHello, raw public keys, a server's OCSP stapling, certificate
 compression, PAKE and external PSKs, ALPS, Channel ID, NPN, keying material
 exporters, and BoringSSL's own callbacks, compliance policies and
 workarounds. Some are policy: a server chooses its identity by
@@ -2691,11 +2825,10 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 (the callback is the seam; the store is the caller's, and a ticket not used
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
-secret; DTLS; revocation in the handshake, of a server's certificate or a
-client's (no OCSP stapling: the messages are read and written, but no end
-sends a `status_request`, puts one in a CertificateRequest, or reads a
-staple; no CRL or OCSP check of the client's chain: a server that must refuse a revoked
-client certificate does it in its `peer_policy`, which sees the chain and
-the path); the `http` adapter.
+secret; DTLS; the rest of revocation in the handshake (no fetching of
+evidence; no stapling by a server, and no `status_request` in a
+CertificateRequest; no CRL or OCSP check of the client's chain: a server
+that must refuse a revoked client certificate does it in its `peer_policy`,
+which sees the chain and the path); the `http` adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client
 certificate (a client context's `chain` and `key`, refused today).

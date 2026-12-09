@@ -1,0 +1,24 @@
+Made by tools/make-revocation-fixtures.sh, with OpenSSL 3.5, so that the
+client's revocation check is tested on evidence from a producer other than
+this library's own test builders (tests/revocation_build.h). Every key is
+P-256, and every certificate is valid 2020-01-01 to 2049-12-31:
+
+- root.der: a self-signed CA (serial 1, keyCertSign and cRLSign).
+- inter.der: a CA the root signed (serial 2).
+- leaf.der, leaf.pkcs8: a server leaf the intermediate signed (serial 0x10),
+  naming example.test, with keyUsage digitalSignature and extendedKeyUsage
+  serverAuth; its private key as unencrypted PKCS#8.
+- staple-leaf.der, staple-leaf.pkcs8: the same with serial 0x11 and the TLS
+  feature extension listing status_request (RFC 7633 must-staple).
+- leaf-good.ocsp, leaf-revoked.ocsp: OCSP responses the intermediate signed
+  itself (ResponderID by name, no certs), saying the leaf is good, and revoked
+  on 2023-01-01 for keyCompromise.
+- staple-leaf-good.ocsp: the intermediate's, saying the must-staple leaf is
+  good.
+- inter-good.ocsp: the root's, saying the intermediate is good.
+- root-empty.crl, root-revokes-inter.crl: the root's CRLs, the first listing
+  nothing and the second the intermediate (2023-01-01, keyCompromise).
+
+Each response and list has a thisUpdate of the moment it was made and a
+nextUpdate 10950 days later. The tests read those times out of the files, so
+the fixtures may be made again at any date and nothing else changes.

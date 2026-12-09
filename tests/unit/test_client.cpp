@@ -771,16 +771,18 @@ TEST(Conn, TheClientHelloAsTheLibraryBuildsIt) {
  * TLS 1.2 was added beside it: the default configuration, the host
  * example.test, a random of 0x61 bytes and an X25519 scalar of 0x62 bytes.
  * Enabling 1.2 elsewhere must not change one byte of what a 1.3-only client
- * sends. The one change since is the psk_key_exchange_modes at the end
+ * sends. Two changes since: the psk_key_exchange_modes at the end
  * (002d00020101), which every 1.3 hello carries so that a server may send
- * it tickets. */
+ * it tickets, and status_request after server_name (000500050100000000:
+ * ocsp, no responders, no extensions), which every hello carries so that a
+ * server may staple. */
 static const char kTls13HelloPin[] =
-    "0100009f03036161616161616161616161616161616161616161616161616161"
-    "6161616161610000061301130313020100007000000011000f00000c6578616d"
-    "706c652e74657374000a00080006001d00170018000d00140012080408050806"
-    "040305030807040105010601002b0003020304003300260024001d00204a4f8c"
-    "cde198d66e99b4c014418a3223ce256c98900ae4a6811fd10f7eb84c2c002d00"
-    "020101";
+    "010000a803036161616161616161616161616161616161616161616161616161"
+    "6161616161610000061301130313020100007900000011000f00000c6578616d"
+    "706c652e74657374000500050100000000000a00080006001d00170018000d00"
+    "140012080408050806040305030807040105010601002b000302030400330026"
+    "0024001d00204a4f8ccde198d66e99b4c014418a3223ce256c98900ae4a6811f"
+    "d10f7eb84c2c002d00020101";
 
 TEST(Conn, TheTls13OnlyClientHelloIsPinnedByteForByte) {
   World w;

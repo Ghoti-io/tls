@@ -260,6 +260,118 @@ typedef enum GTLS_CaHints {
 #define GTLS_REQUIRED_POLICIES_MAX 16u
 
 /**
+ * @brief What a client does when a certificate on the server's path has no
+ * usable revocation evidence (::GTLS_ContextConfig::revocation_mode).
+ *
+ * There is no mode that skips the check: a revoked certificate and an
+ * unsatisfactory staple refuse the handshake in both. The zero value is
+ * soft. That is the opposite of `certificate`'s default, where a zeroed
+ * ::GCERT_RevocationPolicy is hard fail: a caller of both should not assume
+ * one's default from the other's.
+ */
+typedef enum GTLS_RevocationMode {
+  /**
+   * The default: a certificate with no usable evidence is accepted and
+   * reported unchecked (::gtls_conn_revocation), and a ::GTLS_PeerPolicyFn
+   * can still refuse it for one peer. With no evidence store and no staple,
+   * every certificate is unchecked, so a context that sets nothing connects
+   * as it did before revocation was checked.
+   */
+  GTLS_REVOCATION_SOFT = 0,
+  /**
+   * A certificate in scope with no usable evidence refuses the handshake:
+   * ::GTLS_ERR_CERT_UNCHECKED, `certificate_unknown`. This library does not
+   * fetch, so in this mode every certificate in scope needs a staple or an
+   * answer in ::GTLS_ContextConfig::revocation_store.
+   */
+  GTLS_REVOCATION_HARD
+} GTLS_RevocationMode;
+
+/** @brief Which certificates of the server's path are checked (::GTLS_ContextConfig::revocation_scope). */
+typedef enum GTLS_RevocationScope {
+  /**
+   * The default: every certificate on the validated path but the anchor,
+   * each against its issuer, as NIST SP 800-52r2 sections 3.5.1 and 4.5.1
+   * require. The anchor is trusted input and never checked.
+   */
+  GTLS_REVOCATION_SCOPE_PATH = 0,
+  /**
+   * The leaf alone; the intermediates are reported
+   * ::GCERT_OUTCOME_NOT_CHECKED. This does **not** meet NIST SP 800-52r2
+   * 3.5.1 or 4.5.1. It is for a client whose CAs publish no status for
+   * their intermediates.
+   */
+  GTLS_REVOCATION_SCOPE_LEAF
+} GTLS_RevocationScope;
+
+/** The most locally trusted OCSP responders a context takes (::GTLS_ContextConfig::revocation_responders). */
+#define GTLS_REVOCATION_RESPONDERS_MAX 16u
+/** Room in ::GTLS_RevocationReport for a whole path: every certificate a chain can hold, and the anchor. */
+#define GTLS_REVOCATION_OUTCOMES_MAX (GTLS_PEER_CHAIN_MAX + 1u)
+
+/** @brief What a connection's revocation check found, as a whole (::GTLS_RevocationReport::summary). */
+typedef enum GTLS_RevocationSummary {
+  /**
+   * No check ran: the handshake has not completed (or failed before the
+   * check), the connection is a server's (a server checks no client's
+   * revocation yet), or a test's verdict stood in for the chain check.
+   */
+  GTLS_REVOCATION_NOT_RUN = 0,
+  /** Every certificate in scope was decided: good, or revoked. */
+  GTLS_REVOCATION_CHECKED,
+  /**
+   * At least one certificate in scope was left without a usable answer
+   * (::GCERT_OUTCOME_UNCHECKED or ::GCERT_OUTCOME_BAD_STAPLE): under
+   * ::GTLS_REVOCATION_SOFT such a handshake goes on.
+   */
+  GTLS_REVOCATION_PARTLY,
+  /** A resumed connection: it received no chain, so nothing was checked. */
+  GTLS_REVOCATION_RESUMED
+} GTLS_RevocationSummary;
+
+/** @brief What the revocation check found for one certificate of the server's path. */
+typedef struct GTLS_RevocationOutcome {
+  GCERT_OutcomeStatus status;     ///< GOOD, REVOKED, UNCHECKED, BAD_STAPLE, or NOT_CHECKED (the anchor, or an intermediate under ::GTLS_REVOCATION_SCOPE_LEAF).
+  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all.
+  GCERT_EvidenceSource source;    ///< Where the deciding evidence came from (staple, store, local responder); ::GCERT_SOURCE_NONE when none decided.
+  int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
+  int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
+  int64_t invalidity_date;        ///< REVOKED by a CRL entry with an invalidityDate: that date; 0 otherwise.
+  int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided.
+  int stapled;                    ///< 1 when the server stapled an OCSP response for this certificate.
+  int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
+  GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple.
+} GTLS_RevocationOutcome;
+
+/**
+ * @brief A client's revocation check of the server's path
+ * (::gtls_conn_revocation, ::GTLS_PeerChain::revocation).
+ */
+typedef struct GTLS_RevocationReport {
+  GTLS_RevocationSummary summary; ///< The connection's summary.
+  /**
+   * What the check decided: ::GTLS_OK to go on, or the result it refused
+   * the handshake with (::GTLS_ERR_CERT_REVOKED, ::GTLS_ERR_CERT_STATUS,
+   * ::GTLS_ERR_CERT_UNCHECKED). ::GTLS_OK when no check ran.
+   */
+  GTLS_Result result;
+  /**
+   * 1 when the leaf's TLS feature extension lists `status_request`
+   * (RFC 7633 must-staple), so that the handshake needed a satisfactory
+   * staple for the leaf, whatever the store held.
+   */
+  int must_staple;
+  /**
+   * Entries in @p outcome: the validated path, in the order of
+   * ::GTLS_PeerChain::path (leaf first), then the anchor last. 0 when no
+   * check ran.
+   */
+  size_t count;
+  GTLS_RevocationOutcome outcome[GTLS_REVOCATION_OUTCOMES_MAX]; ///< One per path certificate.
+  uint32_t checks;                ///< Signature verifications the check spent, of ::GTLS_Limits::max_revocation_checks.
+} GTLS_RevocationReport;
+
+/**
  * @brief The chain a peer sent, and what validated it.
  *
  * Filled by ::gtls_conn_peer_chain, and handed to a ::GTLS_PeerPolicyFn.
@@ -290,6 +402,14 @@ typedef struct GTLS_PeerChain {
   GCERT_PolicySet policies;
   int resumed;                                    ///< 1 on a resumed connection, which received no chain (a server's may report the leaf a ticket carried). 0 for a chain the client sent after the handshake, on a resumed connection too.
   int post_handshake;                             ///< 1 for a chain a client sent in answer to a post-handshake CertificateRequest (::gtls_conn_request_client_auth).
+  /**
+   * A client's revocation check of the server's path, as
+   * ::gtls_conn_revocation reports it, which has run by the time a
+   * ::GTLS_PeerPolicyFn is called. NULL when no check ran: a server's
+   * connection, a resumed one, or a test's verdict in place of the chain
+   * check.
+   */
+  const GTLS_RevocationReport * revocation;
 } GTLS_PeerChain;
 
 struct GTLS_Conn;
@@ -312,9 +432,12 @@ struct GTLS_Conn;
  * data is taken; under TLS 1.2 once the client's Finished has verified. It
  * is not called for a connection whose peer sent no certificate and resumed
  * none. @p peer has the received chain, the validated path, the policy set
- * and the resumed flag; the caller can run its revocation or pinning checks
- * on it (::gcert_crl_check, ::gcert_ocsp_check; on a resumption, against the
- * leaf alone).
+ * and the resumed flag, and on a client the revocation check's outcome for
+ * each certificate of the path (::GTLS_PeerChain::revocation): the library
+ * has already refused a revoked certificate, an unsatisfactory staple and,
+ * under ::GTLS_REVOCATION_HARD, one with no evidence, so the callback is
+ * where a soft-mode client narrows that to hard for one peer, by refusing
+ * an unchecked leaf. The caller can run its own pinning checks here.
  *
  * @param user ::GTLS_ContextConfig::peer_policy_user.
  * @param conn The connection; the callback must not feed, write or free it.
@@ -599,6 +722,56 @@ typedef struct GTLS_ContextConfig {
    * which has only the stream interface, it is ::GTLS_ERR_INVALID.
    */
   int omit_end_of_early_data;
+  /**
+   * @name Revocation of the server's certificates (client)
+   * A client checks every certificate of the server's validated path but
+   * the anchor for revocation, once per full handshake, after the server has
+   * proven possession of its key (TLS 1.3: its CertificateVerify and
+   * Finished have verified; TLS 1.2: at the ServerHelloDone, its
+   * ServerKeyExchange's signature verified) and before ::peer_policy. The
+   * evidence is the OCSP responses the server staples (the client always
+   * offers `status_request`) and what ::revocation_store holds; nothing is
+   * fetched. A revoked certificate refuses the handshake
+   * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, and so
+   * does an unsatisfactory staple, and a leaf whose TLS feature extension
+   * lists `status_request` (must-staple) that came without a satisfactory
+   * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`). A
+   * certificate with no usable evidence is what ::revocation_mode decides.
+   * ::gtls_conn_revocation reports the outcome. A resumed handshake receives
+   * no chain and checks nothing.
+   *
+   * A server context refuses every one of these (::GTLS_ERR_UNSUPPORTED):
+   * a server staples nothing and checks no client's revocation yet.
+   * @{ */
+  GTLS_RevocationMode revocation_mode; ///< ::GTLS_REVOCATION_SOFT (0, the default) or ::GTLS_REVOCATION_HARD; anything else is ::GTLS_ERR_INVALID. There is no mode that skips the check.
+  GTLS_RevocationScope revocation_scope; ///< ::GTLS_REVOCATION_SCOPE_PATH (0, the default) or ::GTLS_REVOCATION_SCOPE_LEAF, which does not meet NIST SP 800-52r2 3.5.1 or 4.5.1; anything else is ::GTLS_ERR_INVALID.
+  /**
+   * What is tolerated, copied: GCERT_RevocationPolicy::clock_skew, ::max_age
+   * (0 for each default; negative is ::GTLS_ERR_INVALID),
+   * ::require_next_update and ::use_deltas. Its ::soft_fail must be 0
+   * (::GTLS_ERR_INVALID otherwise): @p revocation_mode decides it. Its
+   * ::require_nonce has no effect, since it applies only to an answer this
+   * client fetched, and this library fetches none (a staple answers no
+   * request of the client's). NULL, the default: `certificate`'s defaults.
+   */
+  const GCERT_RevocationPolicy * revocation_policy;
+  /**
+   * CRLs and OCSP responses the caller loaded (::gcert_revstore_new), read
+   * by every handshake. Borrowed: it must outlive the context. The store is
+   * safe to share between contexts and threads. NULL, the default: none,
+   * so only staples are evidence.
+   */
+  GCERT_RevocationStore * revocation_store;
+  /**
+   * OCSP responders the caller trusts locally (RFC 6960 section 4.2.2.2),
+   * passed to every check. Borrowed, and each responder's certificate with
+   * it: they must outlive the context. At most
+   * ::GTLS_REVOCATION_RESPONDERS_MAX, each with a non-NULL
+   * GCERT_OcspLocalResponder::responder (::GTLS_ERR_INVALID otherwise).
+   */
+  const GCERT_OcspLocalResponder * revocation_responders;
+  size_t revocation_responder_count; ///< Length of @p revocation_responders; NULL with 0 for none.
+  /** @} */
   /** @name Reserved for later pieces; must be zero or NULL today.
    * @{ */
   const void * psk;               ///< A pre-shared key.
@@ -622,7 +795,8 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  * @brief Make a context.
  *
  * @param allocator NULL for cutil's default. Kept; it must outlive the context.
- * @param config Not NULL. Copied, except the trust store, which is borrowed.
+ * @param config Not NULL. Copied, except the trust store, the revocation
+ *   store and the local responders, which are borrowed.
  * @param out Receives the context. Not NULL; written only on success.
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a client with no trust store, a
  *   server with no identity (or with both forms of one), an identity whose key
@@ -649,8 +823,13 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   identity, a hint that is not a DER Name, or a required policy that is
  *   not a well-formed OID or is one too many;
  *   ::GTLS_ContextConfig::post_handshake_auth without TLS 1.3 or with
- *   ::GTLS_ContextConfig::omit_end_of_early_data;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field; ::GTLS_ERR_LIMIT for a hints list
+ *   ::GTLS_ContextConfig::omit_end_of_early_data; an unknown revocation
+ *   mode or scope, a revocation policy that sets ::GCERT_RevocationPolicy::soft_fail
+ *   or a negative skew or age, or a responder list that is NULL with a
+ *   count, longer than ::GTLS_REVOCATION_RESPONDERS_MAX or holds a NULL
+ *   responder;
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or a revocation setting on
+ *   a server; ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the
  *   extension, a chain too large to send within ::GTLS_Limits::max_output_bytes,

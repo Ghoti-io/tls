@@ -115,6 +115,7 @@ struct CertSpec {
   unsigned serial = 1;
   bool corrupt_signature = false;
   std::vector<Bytes> policies;  /* certificatePolicies, as OID content octets; empty for none */
+  std::vector<Bytes> extra_exts;  /* whole Extension TLVs, appended as given */
 };
 
 inline Bytes make_cert(const CertSpec & s) {
@@ -157,6 +158,7 @@ inline Bytes make_cert(const CertSpec & s) {
     }
     exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x20}), tlv(0x04, seq(infos))}));
   }
+  for (const Bytes & e : s.extra_exts) exts.push_back(e);
   Bytes pub = ed_public(s.key_tag);
   Bytes spki_bits{0x00};
   append(spki_bits, pub.begin(), pub.end());
@@ -340,6 +342,9 @@ struct SimOptions {
   /* A whole CertificateRequest, sent after EncryptedExtensions; empty for none. */
   Bytes cert_request;
   std::function<void(Bytes &)> mut_sh, mut_ee, mut_cert, mut_cv, mut_fin, mut_hrr;
+  /* Per Certificate entry, an OCSP response stapled in its status_request
+   * (RFC 8446 section 4.4.2.1); empty, or missing, for none. */
+  std::vector<Bytes> staples;
   /* Applied to what the client is sent, after the server has hashed the original. */
   std::function<void(Bytes &)> wire_ee;
 };
@@ -554,10 +559,20 @@ class SimServer {
     if (!cr_msg.empty()) absorb(cr_msg);
 
     Bytes entries;
-    for (const Bytes & c : o.chain) {
+    for (size_t k = 0; k < o.chain.size(); k++) {
+      const Bytes & c = o.chain[k];
       put24(entries, c.size());
       entries.insert(entries.end(), c.begin(), c.end());
-      put16(entries, 0);
+      if (k < o.staples.size() && !o.staples[k].empty()) {
+        Bytes status{1};
+        put24(status, o.staples[k].size());
+        status.insert(status.end(), o.staples[k].begin(), o.staples[k].end());
+        Bytes e = ext(GTLS_EXT_STATUS_REQUEST, status);
+        put16(entries, e.size());
+        entries.insert(entries.end(), e.begin(), e.end());
+      } else {
+        put16(entries, 0);
+      }
     }
     Bytes cbody{0};
     put24(cbody, entries.size());
@@ -759,6 +774,10 @@ struct Sim12Options {
   bool echo_session_id = false;
   Bytes session_id = Bytes(32, 0x5a);  /* the id of a full handshake */
   std::vector<Bytes> sh_extras;
+  /* A CertificateStatus (RFC 6066 section 8), whole body; empty: none sent. */
+  Bytes status_body;
+  int status_at = 1;                /* 1 after the Certificate (its place), 2 after the
+                                       ServerKeyExchange, 3 before the Certificate */
   /* The ServerKeyExchange. */
   unsigned curve_type = 3;
   unsigned ske_group = 0;           /* when nonzero, named in place of the group's own */
@@ -845,7 +864,7 @@ class Sim12Server {
   bool hold_finished = false; /* accept_flight returns the ChangeCipherSpec alone; the Finished is kept unsealed */
   Bytes finished_msg;         /* the server's Finished, as sent or held */
   Bytes flight1;              /* the first flight's records */
-  Bytes sh_msg, cert_msg, ske_msg, shd_msg, nst_msg;
+  Bytes sh_msg, cert_msg, status_msg, ske_msg, shd_msg, nst_msg;
   bool offered_ticket = false; /* the ClientHello carried session_ticket */
   Bytes client_ticket;         /* ... holding this */
   bool resuming = false;
@@ -1019,7 +1038,12 @@ class Sim12Server {
     }
     gtls_buf_free(&b);
     if (o.mut_cert) o.mut_cert(cert_msg);
+    if (!o.status_body.empty()) {
+      status_msg = SimServer::wrap(GTLS_HS_CERTIFICATE_STATUS, o.status_body);
+    }
+    if (!status_msg.empty() && o.status_at == 3) absorb(status_msg);
     absorb(cert_msg);
+    if (!status_msg.empty() && o.status_at == 1) absorb(status_msg);
 
     Bytes point = server_public(o.group);
     if (o.mut_point) o.mut_point(point);
@@ -1055,6 +1079,7 @@ class Sim12Server {
     ske_msg = SimServer::wrap(GTLS_HS_SERVER_KEY_EXCHANGE, ske);
     if (o.mut_ske) o.mut_ske(ske_msg);
     absorb(ske_msg);
+    if (!status_msg.empty() && o.status_at == 2) absorb(status_msg);
 
     if (o.cert_request) {
       cr_msg = SimServer::wrap(GTLS_HS_CERTIFICATE_REQUEST,
@@ -1069,8 +1094,11 @@ class Sim12Server {
     if (o.hello_request_in_flight) {
       msgs.push_back(SimServer::wrap(GTLS_HS_HELLO_REQUEST, Bytes()));
     }
+    if (!status_msg.empty() && o.status_at == 3) msgs.push_back(status_msg);
     msgs.push_back(cert_msg);
+    if (!status_msg.empty() && o.status_at == 1) msgs.push_back(status_msg);
     msgs.push_back(ske_msg);
+    if (!status_msg.empty() && o.status_at == 2) msgs.push_back(status_msg);
     if (o.cert_request) {
       msgs.push_back(cr_msg);
       if (o.cert_request_twice) msgs.push_back(cr_msg);

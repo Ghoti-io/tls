@@ -529,6 +529,11 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
     gtls_buf_end(out, list, 2);
     gtls_buf_end(out, at, 2);
   }
+  if (p->status_request) {
+    ext_begin(out, GTLS_EXT_STATUS_REQUEST, &at);
+    (void)gtls_msg_build_status_request(NULL, 0, NULL, 0, out);
+    gtls_buf_end(out, at, 2);
+  }
   ext_begin(out, GTLS_EXT_SUPPORTED_GROUPS, &at);
   list = gtls_buf_begin(out, 2);
   for (i = 0; i < p->group_count; i++) {

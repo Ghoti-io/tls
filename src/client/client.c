@@ -303,6 +303,11 @@ void gtls_conn_free(GTLS_Conn * c) {
     (void)gsec_wipe(c->peer, total); /* as the leaf: protected under 1.3, either role's */
   }
   gcu_allocator_free(allocator, c->peer);
+  if (c->staples != NULL) {
+    (void)gsec_wipe(c->staples, c->staples_len); /* as the chain they came with */
+  }
+  gcu_allocator_free(allocator, c->staples);
+  gcu_allocator_free(allocator, c->revocation);
   gcu_allocator_free(allocator, c->client_sni);
   /* The one wipe of the connection: its secrets are in it, and wiping them
    * separately first would leave this wipe untestable. */
@@ -408,7 +413,8 @@ static int sh13_exts_offered(const GTLS_Conn * c, const GTLS_ServerHello * sh) {
     {GTLS_SH_FLAG_ALPN, GTLS_EXT_ALPN},
     {GTLS_SH_FLAG_SERVER_NAME, GTLS_EXT_SERVER_NAME},
     {GTLS_SH_FLAG_SESSION_TICKET, GTLS_EXT_SESSION_TICKET},
-    {GTLS_SH_FLAG_STATUS_REQUEST, GTLS_EXT_STATUS_REQUEST},
+    /* status_request is in every hello, so a ServerHello's is judged below
+     * as one not specified for it. */
   };
   size_t i;
 
@@ -813,6 +819,10 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.tls12_suite_count = c->context->tls12_suite_count;
   /* The context needs TLS 1.3 for it, which every hello it builds offers. */
   p.post_handshake_auth = c->context->post_handshake_auth;
+  /* Every hello asks for a staple (RFC 6066 section 8), in both versions,
+   * whatever the revocation mode: a staple is evidence the check can use,
+   * and a must-staple leaf needs one. A retry copies it. */
+  p.status_request = 1;
   c->pha_offered = c->context->post_handshake_auth;
   memcpy(c->session_id, p.session_id, 32);
   c->session_id_len = p.session_id_len;
@@ -1107,11 +1117,19 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
       ((sh->flags & GTLS_SH_FLAG_ALPN) != 0 && !offered_ext(c, GTLS_EXT_ALPN)) ||
       ((sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0 && !offered_ext(c, GTLS_EXT_SERVER_NAME)) ||
       ((sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0 && !offered_ext(c, GTLS_EXT_SESSION_TICKET)) ||
-      (sh->flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0) {
+      ((sh->flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0 && !offered_ext(c, GTLS_EXT_STATUS_REQUEST))) {
     /* key_share, pre_shared_key, cookie: 1.3's; anything else unknown or
-     * not offered. This client asks for no staple, so status_request is
-     * never an answer to it. */
+     * not offered. */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+  }
+  /* RFC 6066 section 8: an empty status_request says a CertificateStatus
+   * may follow the Certificate. */
+  if ((sh->flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0) {
+    result = gtls_msg_parse_sh_status_request(sh->status_request, sh->status_request_len);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    c->status_echoed = 1;
   }
   /* RFC 7627 section 5.2: a client that requires the extension aborts a
    * full handshake without it, with a fatal handshake_failure. */
@@ -1458,11 +1476,18 @@ static GTLS_Result on_certificate(GTLS_Conn * c, const unsigned char * msg,
      * the alert for one that is is decode_error. */
     return gtls_conn_fail(c, GTLS_ERR_CERT_INVALID, GTLS_ALERT_DECODE_ERROR);
   }
-  if (cert.has_entry_extensions) {
-    /* status_request and signed_certificate_timestamp were not offered. */
+  if (cert.has_sct || cert.has_unknown_entry_ext) {
+    /* signed_certificate_timestamp was not offered, nor anything unnamed;
+     * status_request was, and its staples are kept for the check. */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
   result = gtls_conn_check_peer_chain(c, &cert, now);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  /* A well-formed staple is judged only by the revocation check, once the
+   * server has proven possession of its key. */
+  result = gtls_conn_keep_staples(c, cert.staple, cert.staple_len, cert.count);
   if (result != GTLS_OK) {
     return result;
   }
@@ -1519,7 +1544,7 @@ static GTLS_Result on_certificate_verify(GTLS_Conn * c,
 }
 
 static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
+    size_t msg_len, int64_t now) {
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
   size_t hlen = gtls_hash_len(hash);
   GTLS_Result result;
@@ -1533,9 +1558,13 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
-  /* The server is authenticated: the caller's policy may still refuse its
-   * chain, before anything of this client's goes out. */
-  result = gtls_conn_run_peer_policy(c);
+  /* The server is authenticated: its path is checked for revocation, and
+   * then the caller's policy may still refuse its chain, before anything of
+   * this client's goes out. */
+  result = gtls_conn_check_revocation(c, now);
+  if (result == GTLS_OK) {
+    result = gtls_conn_run_peer_policy(c);
+  }
   if (result != GTLS_OK) {
     return result;
   }
@@ -1628,8 +1657,8 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
 }
 
 static GTLS_Result on_finished(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
-  GTLS_Result result = on_finished_inner(c, msg, msg_len);
+    size_t msg_len, int64_t now) {
+  GTLS_Result result = on_finished_inner(c, msg, msg_len, now);
 
   /* The one place the temporaries of the handler are wiped, on every path out. */
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
@@ -1688,6 +1717,27 @@ static GTLS_Result on_certificate12(GTLS_Conn * c, const unsigned char * msg,
   }
   c->state = GTLS_STATE_WAIT_SKE;
   return GTLS_OK;
+}
+
+static GTLS_Result on_certificate_status12(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len) {
+  const unsigned char * response = NULL;
+  size_t response_len = 0;
+  GTLS_Result result;
+
+  result = gtls_msg_parse_certificate_status(msg + 4, msg_len - 4u, &c->limits,
+      &response, &response_len);
+  if (result != GTLS_OK) {
+    return gtls_conn_fail_parse(c, result);
+  }
+  c->status_seen = 1;
+  /* The staple is the leaf's, and is judged only by the revocation check,
+   * once the ServerKeyExchange has proven possession of the key. */
+  result = gtls_conn_keep_staples(c, &response, &response_len, 1u);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  return gtls_conn_absorb(c, msg, msg_len); /* on failure the connection has been failed */
 }
 
 static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * msg,
@@ -1777,7 +1827,7 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
  * under the new keys; the read keys wait for the server's ChangeCipherSpec.
  */
 static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
+    size_t msg_len, int64_t now) {
   GTLS_Hash hash = hash12(c);
   uint32_t suite = (uint32_t)c->suite12;
   GTLS_Buf cke;
@@ -1795,9 +1845,13 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
     gtls_conn_raw_drop(c); /* no request, so no CertificateVerify to sign */
   }
   /* The server is authenticated: its chain checked and its ServerKeyExchange
-   * signed. The caller's policy may still refuse its chain, before anything
-   * of this client's goes out, its certificate included. */
-  result = gtls_conn_run_peer_policy(c);
+   * signed. Its path is checked for revocation, and then the caller's policy
+   * may still refuse its chain, before anything of this client's goes out,
+   * its certificate included. */
+  result = gtls_conn_check_revocation(c, now);
+  if (result == GTLS_OK) {
+    result = gtls_conn_run_peer_policy(c);
+  }
   if (result == GTLS_OK) {
     result = gtls_client_send_certificate12(c);
   }
@@ -1879,8 +1933,8 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
 }
 
 static GTLS_Result on_server_hello_done(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
-  GTLS_Result result = on_server_hello_done_inner(c, msg, msg_len);
+    size_t msg_len, int64_t now) {
+  GTLS_Result result = on_server_hello_done_inner(c, msg, msg_len, now);
 
   /* The one place the temporaries of the handler are wiped, on every path out. */
   (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
@@ -2154,6 +2208,12 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
       }
       return on_certificate12(c, msg, msg_len, now);
     case GTLS_STATE_WAIT_SKE:
+      /* RFC 6066 section 8: a CertificateStatus comes right after the
+       * Certificate, at most once, and only from a server that acknowledged
+       * status_request; it may be left out. */
+      if (type == GTLS_HS_CERTIFICATE_STATUS && c->status_echoed && !c->status_seen) {
+        return on_certificate_status12(c, msg, msg_len);
+      }
       if (type != GTLS_HS_SERVER_KEY_EXCHANGE) {
         return gtls_conn_unexpected(c);
       }
@@ -2167,7 +2227,7 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
       if (type != GTLS_HS_SERVER_HELLO_DONE) {
         return gtls_conn_unexpected(c);
       }
-      return on_server_hello_done(c, msg, msg_len);
+      return on_server_hello_done(c, msg, msg_len, now);
     case GTLS_STATE_WAIT_NST12:
       if (type != GTLS_HS_NEW_SESSION_TICKET) {
         return gtls_conn_unexpected(c);
@@ -2307,7 +2367,7 @@ static GTLS_Result on_message(GTLS_Conn * c, const unsigned char * msg,
       if (type != GTLS_HS_FINISHED) {
         return gtls_conn_unexpected(c);
       }
-      return on_finished(c, msg, msg_len);
+      return on_finished(c, msg, msg_len, now);
     case GTLS_STATE_CONNECTED:
       return on_post_handshake(c, type, msg, msg_len, now);
     case GTLS_STATE_S_WAIT_CH:

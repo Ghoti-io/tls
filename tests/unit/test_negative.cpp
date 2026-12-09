@@ -516,10 +516,12 @@ static std::vector<Case> hello_cases() {
   c.push_back({"AnExtensionThatWasNotOffered", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(), put_ext(0x7a7a, {})});
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
-  c.push_back({"AStatusRequestThatWasNotOffered", replace([kx](const Bytes &) {
+  // Every hello offers status_request, and a TLS 1.3 server answers it in
+  // a Certificate entry, never in its ServerHello.
+  c.push_back({"AStatusRequestInATls13ServerHello", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
             put_ext(GTLS_EXT_STATUS_REQUEST, {})});
-      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   // RFC 8446 section 4.2: an extension the client sent that is not
   // specified for a ServerHello is illegal_parameter, and one it did not
   // send (extended_master_secret, from this TLS 1.3-only client) is
@@ -818,9 +820,14 @@ static std::vector<Case> flight_cases() {
       };
     };
   };
-  /* status_request: type ocsp, a five-byte OCSPResponse (malformedRequest) */
-  c.push_back({"ExtensionOnACertificateEntry",
+  /* status_request: type ocsp, a five-byte OCSPResponse (malformedRequest).
+   * Well formed, so kept, and judged once the server has proven its key: an
+   * answer that is no answer is an unsatisfactory staple. */
+  c.push_back({"AnUnsatisfactoryStapleOnACertificateEntry",
       entry_ext({0x00, 0x05, 0x00, 0x09, 0x01, 0x00, 0x00, 0x05, 0x30, 0x03, 0x0a, 0x01, 0x01}),
+      GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE});
+  /* signed_certificate_timestamp: never offered, so not to be answered. */
+  c.push_back({"ASignedCertificateTimestampOnACertificateEntry", entry_ext({0x00, 0x12, 0x00, 0x00}),
       GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
   c.push_back({"UnknownExtensionOnACertificateEntry", entry_ext({0x7a, 0x7a, 0x00, 0x00}),
       GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});

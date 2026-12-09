@@ -1,0 +1,1103 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io TLS.
+ *
+ * Ghoti.io TLS is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 3 as
+ * published by the Free Software Foundation.
+ */
+
+/*
+ * A client's revocation check of the server's path: the configuration, the
+ * status_request every hello offers, staples (TLS 1.3 entries, the TLS 1.2
+ * CertificateStatus), the check where the server has proven possession of its
+ * key, must-staple, the results and alerts, and the report.
+ *
+ * TLS 1.3 staples are sent by the scripted server over the message
+ * interface (QUIC's), with evidence from revocation_build.h for sim.h's
+ * Ed25519 PKI; TLS 1.3 over the record stream is this library's own server,
+ * which staples nothing yet, so its rows are the ones a store decides; TLS
+ * 1.2 is the scripted 1.2 server over the stream, with OpenSSL's evidence
+ * from tests/data/revocation.
+ */
+
+#include "clientauth.h"
+#include "loop.h"
+#include "revocation_build.h"
+
+#include <ghoti.io/certificate/ocsp.h>
+
+using namespace gtlstest;
+
+namespace {
+
+const GTLS_ContextConfig kNoConfig = {};
+
+/* ------------------------------------------------------------ evidence */
+
+/** sim.h's Pki: root (tag 1) -> inter (tag 2) -> leaf (tag 3). */
+Bytes leaf_ocsp(const Pki & k, unsigned status = GCERT_OCSP_GOOD, int64_t this_update = kNow - 3600,
+    int64_t next_update = kNow + kDay) {
+  return revb::ocsp(k.inter, "inter", 2, k.leaf, status, this_update, next_update);
+}
+Bytes inter_ocsp(const Pki & k, unsigned status = GCERT_OCSP_GOOD) {
+  return revb::ocsp(k.root, "root", 1, k.inter, status);
+}
+/** The root's CRL, listing @p serials. */
+Bytes root_crl(const std::vector<Bytes> & serials = {}) { return revb::crl("root", 1, serials); }
+
+/** A must-staple leaf for sim.h's Pki: the same names and keys, and the TLS feature extension. */
+Bytes must_staple_leaf() {
+  CertSpec l;
+  l.subject = "leaf";
+  l.issuer = "inter";
+  l.key_tag = 3;
+  l.signer_tag = 2;
+  l.dns = "example.test";
+  l.has_eku = true;
+  l.eku_server = true;
+  l.serial = 7;
+  l.extra_exts = {revb::must_staple_ext()};
+  return make_cert(l);
+}
+
+GTLS_RevocationReport report_of(const GTLS_Conn * conn) {
+  GTLS_RevocationReport r;
+  std::memset(&r, 0x5a, sizeof r);
+  EXPECT_EQ(gtls_conn_revocation(conn, &r), GTLS_OK);
+  return r;
+}
+
+void expect_failed(const GTLS_Conn * conn, GTLS_Result result, unsigned alert) {
+  EXPECT_EQ(gtls_conn_failure(conn), result) << result_name(gtls_conn_failure(conn));
+  EXPECT_EQ(gtls_conn_alert(conn), alert);
+}
+
+/* ------------------------------------------- TLS 1.3, message interface */
+
+/** A client over the message interface, the scripted 1.3 server, and evidence. */
+struct Msg13 {
+  World w;
+  SimOptions o;
+  revb::Store store;
+  explicit Msg13() : o(w.server_options()) {}
+  /** Build the client (store attached when @p use_store) and run the handshake. */
+  GTLS_Result go(bool use_store = true) {
+    if (use_store) {
+      w.cfg.revocation_store = store.store;
+    }
+    w.build();
+    if (::testing::Test::HasFatalFailure()) {
+      return GTLS_ERR_INTERNAL;
+    }
+    server.reset(new SimServer(o));
+    return w.run(*server);
+  }
+  std::unique_ptr<SimServer> server;
+};
+
+TEST(Revocation13, AGoodStapleAndTheCasCrlInTheStoreConnectWithEveryCertificateGood) {
+  Msg13 t;
+  t.o.staples = {leaf_ocsp(t.w.pki)};
+  t.store.crl(root_crl());
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_TRUE(gtls_conn_is_connected(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  EXPECT_EQ(r.result, GTLS_OK);
+  EXPECT_EQ(r.must_staple, 0);
+  ASSERT_EQ(r.count, 3u) << "leaf, intermediate, anchor";
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+  EXPECT_EQ(r.outcome[0].stapled, 1);
+  EXPECT_EQ(r.outcome[0].bad_staple, 0);
+  EXPECT_EQ(r.outcome[0].expires, kNow + kDay + GCERT_REVOCATION_SKEW_DEFAULT) << "nextUpdate plus the skew";
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STORE);
+  EXPECT_EQ(r.outcome[1].stapled, 0);
+  EXPECT_EQ(r.outcome[2].status, GCERT_OUTCOME_NOT_CHECKED) << "the anchor";
+  EXPECT_GE(r.checks, 2u);
+
+  /* The peer chain carries the same report, aligned with its path. */
+  GTLS_PeerChain chain;
+  ASSERT_EQ(gtls_conn_peer_chain(t.w.conn, &chain), GTLS_OK);
+  ASSERT_NE(chain.revocation, nullptr);
+  EXPECT_EQ(chain.path_count + 1u, chain.revocation->count);
+  EXPECT_EQ(chain.revocation->outcome[1].source, GCERT_SOURCE_STORE);
+}
+
+TEST(Revocation13, AStapleThatSaysRevokedIsCertificateRevoked) {
+  Msg13 t;
+  t.o.staples = {leaf_ocsp(t.w.pki, GCERT_OCSP_REVOKED)};
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_REVOKED);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.result, GTLS_ERR_CERT_REVOKED);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+  EXPECT_EQ(r.outcome[0].revoked_at, kNow - kDay);
+  EXPECT_EQ(r.outcome[0].reason_code, 1);
+}
+
+class Revocation13Modes : public ::testing::TestWithParam<GTLS_RevocationMode> {};
+
+/* RFC 6066 section 8: an unsatisfactory staple aborts, whatever else
+ * vouches for the certificate and whatever the mode. */
+TEST_P(Revocation13Modes, AStaleStapleBesideAGoodStoreIsBadCertificateStatus) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  t.o.staples = {leaf_ocsp(t.w.pki, GCERT_OCSP_GOOD, kNow - 2 * kDay, kNow - 3600)};
+  t.store.ocsp(leaf_ocsp(t.w.pki));
+  t.store.crl(root_crl());
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD) << "the store vouched for it";
+  EXPECT_EQ(r.outcome[0].bad_staple, 1);
+  EXPECT_EQ(r.outcome[0].staple_reason, GCERT_REVOCATION_STALE);
+}
+
+/* A staple about another certificate is as unsatisfactory as a stale one. */
+TEST_P(Revocation13Modes, AStapleAboutAnotherCertificateIsBadCertificateStatus) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, must_staple_leaf())};
+  EXPECT_EQ(t.go(false), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+}
+
+TEST_P(Revocation13Modes, NoEvidenceIsUncheckedUnderSoftAndRefusedUnderHard) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  GTLS_Result r = t.go(false);
+  GTLS_RevocationReport rep = report_of(t.w.conn);
+  ASSERT_EQ(rep.count, 3u);
+  EXPECT_EQ(rep.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(rep.outcome[0].reason, GCERT_REVOCATION_NONE) << "there was no evidence at all";
+  EXPECT_EQ(rep.outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(rep.summary, GTLS_REVOCATION_PARTLY);
+  if (GetParam() == GTLS_REVOCATION_SOFT) {
+    EXPECT_EQ(r, GTLS_OK);
+    EXPECT_TRUE(gtls_conn_is_connected(t.w.conn));
+    EXPECT_EQ(rep.result, GTLS_OK);
+  } else {
+    EXPECT_EQ(r, GTLS_ERR_CERT_UNCHECKED);
+    expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    EXPECT_EQ(rep.result, GTLS_ERR_CERT_UNCHECKED);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Both, Revocation13Modes,
+    ::testing::Values(GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD),
+    [](const ::testing::TestParamInfo<GTLS_RevocationMode> & i) {
+      return std::string(i.param == GTLS_REVOCATION_SOFT ? "Soft" : "Hard");
+    });
+
+/* An intermediate's staple (entry 2) is checked against entry 3, here the
+ * anchor, and the leaf's absence of one leaves the leaf unchecked. */
+TEST(Revocation13, AnIntermediatesStapleIsCheckedAgainstItsOwnIssuer) {
+  Msg13 t;
+  t.o.staples = {Bytes(), inter_ocsp(t.w.pki)};
+  ASSERT_EQ(t.go(false), GTLS_OK);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[0].stapled, 0);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STAPLE);
+  EXPECT_EQ(r.outcome[1].stapled, 1);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+}
+
+/** root (1) -> inter1 (4) -> inter2 (5) -> leaf (3): a path whose order matters. */
+struct LongPki {
+  Bytes root, inter1, inter2, leaf;
+  LongPki() {
+    Pki k;
+    root = k.root;
+    CertSpec a;
+    a.subject = "inter1";
+    a.issuer = "root";
+    a.key_tag = 4;
+    a.signer_tag = 1;
+    a.ca = true;
+    inter1 = make_cert(a);
+    CertSpec b;
+    b.subject = "inter2";
+    b.issuer = "inter1";
+    b.key_tag = 5;
+    b.signer_tag = 4;
+    b.ca = true;
+    inter2 = make_cert(b);
+    CertSpec l;
+    l.subject = "leaf";
+    l.issuer = "inter2";
+    l.key_tag = 3;
+    l.signer_tag = 5;
+    l.dns = "example.test";
+    l.has_eku = true;
+    l.eku_server = true;
+    leaf = make_cert(l);
+  }
+};
+
+TEST(Revocation13, EveryStapleOfALongerPathIsCheckedAgainstTheCertificateAfterIt) {
+  LongPki k;
+  Msg13 t;
+  t.o.chain = {k.leaf, k.inter2, k.inter1};
+  t.o.staples = {revb::ocsp(k.inter2, "inter2", 5, k.leaf), revb::ocsp(k.inter1, "inter1", 4, k.inter2),
+      revb::ocsp(k.root, "root", 1, k.inter1)};
+  ASSERT_EQ(t.go(false), GTLS_OK);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  ASSERT_EQ(r.count, 4u);
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT_EQ(r.outcome[i].status, GCERT_OUTCOME_GOOD) << i;
+    EXPECT_EQ(r.outcome[i].source, GCERT_SOURCE_STAPLE) << i;
+  }
+}
+
+/* A chain that repeats a certificate still finds the staple that came with
+ * either copy, and a staple on a certificate off the path is ignored. */
+TEST(Revocation13, StaplesGoToPathCertificatesByIdentityAndOneOffThePathIsIgnored) {
+  Msg13 t;
+  Bytes stray = LongPki().inter1;
+  t.o.chain = {t.w.pki.leaf, t.w.pki.inter, stray, t.w.pki.inter};
+  t.o.staples = {leaf_ocsp(t.w.pki),
+      Bytes(),
+      leaf_ocsp(t.w.pki, GCERT_OCSP_GOOD, kNow - 2 * kDay, kNow - 3600), /* stale, and off the path */
+      inter_ocsp(t.w.pki)};
+  ASSERT_EQ(t.go(false), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STAPLE) << "the second copy's staple";
+}
+
+TEST(Revocation13, UnderLeafScopeAnIntermediateTheStoreRevokesIsReportedNotChecked) {
+  Msg13 t;
+  t.w.cfg.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+  t.o.staples = {leaf_ocsp(t.w.pki)};
+  t.store.crl(root_crl({revb::serial_of(t.w.pki.inter)}));
+  ASSERT_EQ(t.go(), GTLS_OK);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_NOT_CHECKED);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED) << "everything in scope was decided";
+}
+
+TEST(Revocation13, UnderPathScopeTheSameRevokedIntermediateRefuses) {
+  Msg13 t;
+  t.o.staples = {leaf_ocsp(t.w.pki)};
+  t.store.crl(root_crl({revb::serial_of(t.w.pki.inter)}));
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_REVOKED);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_REVOKED);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STORE);
+}
+
+/* ------------------------------------------------------------ must-staple */
+
+TEST(Revocation13, AMustStapleLeafWithoutAStapleIsRefusedEvenWithAGoodStore) {
+  Msg13 t;
+  t.o.chain = {must_staple_leaf(), t.w.pki.inter};
+  t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
+  t.store.crl(root_crl());
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.must_staple, 1);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD) << "the store vouched; must-staple asks for a staple";
+  EXPECT_EQ(r.result, GTLS_ERR_CERT_STATUS);
+}
+
+TEST(Revocation13, AMustStapleLeafWithAGoodStapleConnects) {
+  Msg13 t;
+  t.o.chain = {must_staple_leaf(), t.w.pki.inter};
+  t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0])};
+  ASSERT_EQ(t.go(false), GTLS_OK);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.must_staple, 1);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+}
+
+/* The store's answer outlasts the staple, so it decides; the staple is still
+ * judged on its own, and is usable, so must-staple is satisfied. */
+TEST(Revocation13, AMustStapleLeafsStapleIsJudgedOnItsOwnWhenTheStoreDecides) {
+  Msg13 t;
+  t.o.chain = {must_staple_leaf(), t.w.pki.inter};
+  t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0])};
+  t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0], GCERT_OCSP_GOOD, kNow - 600,
+      kNow + 3 * kDay));
+  ASSERT_EQ(t.go(), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.must_staple, 1);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE) << "the answer that expires last";
+  EXPECT_EQ(r.outcome[0].stapled, 1);
+}
+
+/* A staple from a delegated responder whose own status nobody vouched for
+ * is not unsatisfactory (a fetch could still make it usable), and the store
+ * decides the leaf good; but the staple, judged alone, is not usable, so a
+ * must-staple leaf is refused. */
+TEST(Revocation13, AMustStapleLeafsStapleThatIsNotUsableOnItsOwnIsRefusedBesideAGoodStore) {
+  Msg13 t;
+  CertSpec rs;
+  rs.subject = "responder";
+  rs.issuer = "inter";
+  rs.key_tag = 8;
+  rs.signer_tag = 2;
+  rs.serial = 11;
+  rs.extra_exts = {revb::ocsp_signing_ext()};
+  Bytes responder = make_cert(rs);
+  t.o.chain = {must_staple_leaf(), t.w.pki.inter};
+  revb::Response resp;
+  resp.responder_name = "responder";
+  resp.signer_tag = 8;
+  resp.certs = {responder};
+  resp.singles.push_back(revb::single_for(t.w.pki.inter, t.o.chain[0]));
+  t.o.staples = {revb::build(resp)};
+  t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].bad_staple, 0) << "not unsatisfactory: unusable until its responder is checked";
+
+  /* The same staple without must-staple: the store decides, and it connects. */
+  Msg13 u;
+  revb::Response plain = resp;
+  plain.singles = {revb::single_for(u.w.pki.inter, u.w.pki.leaf)};
+  u.o.staples = {revb::build(plain)};
+  u.store.ocsp(leaf_ocsp(u.w.pki));
+  EXPECT_EQ(u.go(), GTLS_OK) << result_name(gtls_conn_failure(u.w.conn));
+}
+
+/* RFC 7633 section 4.2.2 carries an intermediate's features down to the
+ * leaf; it asks no staple for the intermediate itself. */
+TEST(Revocation13, AnIntermediatesMustStapleAsksNoStapleForTheIntermediate) {
+  Msg13 t;
+  CertSpec i;
+  i.subject = "inter";
+  i.issuer = "root";
+  i.key_tag = 2;
+  i.signer_tag = 1;
+  i.ca = true;
+  i.serial = 9;
+  i.extra_exts = {revb::must_staple_ext()};
+  Bytes inter = make_cert(i);
+  t.o.chain = {must_staple_leaf(), inter};
+  t.o.staples = {revb::ocsp(inter, "inter", 2, t.o.chain[0])};
+  ASSERT_EQ(t.go(false), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.must_staple, 1);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[1].stapled, 0);
+}
+
+/* ----------------------------------------------- the rest of the inputs */
+
+TEST(Revocation13, AStapleFromALocallyTrustedResponderIsUsed) {
+  CertSpec rs;
+  rs.subject = "local responder";
+  rs.issuer = "local responder";
+  rs.key_tag = 9;
+  rs.signer_tag = 9;
+  revb::Cert responder(make_cert(rs));
+  GCERT_OcspLocalResponder local = {&responder.x, nullptr};
+  Msg13 t;
+  t.w.cfg.revocation_responders = &local;
+  t.w.cfg.revocation_responder_count = 1;
+  revb::Response resp;
+  resp.responder_name = "local responder";
+  resp.signer_tag = 9;
+  resp.singles.push_back(revb::single_for(t.w.pki.inter, t.w.pki.leaf));
+  t.o.staples = {revb::build(resp)};
+  ASSERT_EQ(t.go(false), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_LOCAL_RESPONDER);
+}
+
+/* The budget reaches the check: one verification spent on the leaf's
+ * staple leaves the intermediate undecided, never checked. */
+TEST(Revocation13, TheBudgetLeavesWhatItCannotPayForUnchecked) {
+  for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+    Msg13 t;
+    t.w.limits.max_revocation_checks = 1;
+    t.w.cfg.revocation_mode = mode;
+    t.o.staples = {leaf_ocsp(t.w.pki)};
+    t.store.crl(root_crl());
+    GTLS_Result res = t.go();
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    ASSERT_EQ(r.count, 3u);
+    EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+    EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+    EXPECT_EQ(r.outcome[1].reason, GCERT_REVOCATION_LIMIT);
+    EXPECT_EQ(res, mode == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
+  }
+}
+
+/* The policy reaches the check: an answer without nextUpdate is stale when
+ * one is required, and fresh for max_age otherwise. */
+TEST(Revocation13, ThePolicyReachesTheCheck) {
+  for (int require : {0, 1}) {
+    Msg13 t;
+    GCERT_RevocationPolicy policy;
+    std::memset(&policy, 0, sizeof policy);
+    policy.require_next_update = require;
+    t.w.cfg.revocation_policy = &policy;
+    revb::Response resp;
+    revb::Single s = revb::single_for(t.w.pki.inter, t.w.pki.leaf);
+    s.has_next = false;
+    resp.singles.push_back(s);
+    t.o.staples = {revb::build(resp)};
+    GTLS_Result res = t.go(false);
+    EXPECT_EQ(res, require ? GTLS_ERR_CERT_STATUS : GTLS_OK) << require;
+  }
+}
+
+/* A context that sets nothing (A5): soft, so no evidence connects, and the
+ * report says nothing was checked. */
+TEST(Revocation13, AZeroedContextWithNoEvidenceConnectsAndReportsUnchecked) {
+  Msg13 t;
+  ASSERT_EQ(t.w.cfg.revocation_mode, GTLS_REVOCATION_SOFT);
+  ASSERT_EQ(t.w.cfg.revocation_store, nullptr);
+  ASSERT_EQ(t.go(false), GTLS_OK);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+  EXPECT_EQ(r.result, GTLS_OK);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+}
+
+/* The policy callback sees the outcome and can narrow soft into hard for
+ * one peer. */
+TEST(Revocation13, APeerPolicyCanRefuseAnUncheckedLeaf) {
+  struct Refuse {
+    int calls = 0;
+    GCERT_OutcomeStatus seen = GCERT_OUTCOME_GOOD;
+    static int fn(void * user, const GTLS_Conn *, const GTLS_PeerChain * peer) {
+      Refuse * self = static_cast<Refuse *>(user);
+      self->calls++;
+      if (peer->revocation == nullptr || peer->revocation->count == 0) {
+        return 1;
+      }
+      self->seen = peer->revocation->outcome[0].status;
+      return self->seen == GCERT_OUTCOME_UNCHECKED ? 0 : 1;
+    }
+  } refuse;
+  Msg13 t;
+  t.w.cfg.peer_policy = Refuse::fn;
+  t.w.cfg.peer_policy_user = &refuse;
+  EXPECT_EQ(t.go(false), GTLS_ERR_POLICY);
+  expect_failed(t.w.conn, GTLS_ERR_POLICY, GTLS_ALERT_ACCESS_DENIED);
+  EXPECT_EQ(refuse.calls, 1);
+  EXPECT_EQ(refuse.seen, GCERT_OUTCOME_UNCHECKED);
+
+  /* With a staple the same callback accepts. */
+  Msg13 u;
+  Refuse again;
+  u.w.cfg.peer_policy = Refuse::fn;
+  u.w.cfg.peer_policy_user = &again;
+  u.o.staples = {leaf_ocsp(u.w.pki)};
+  EXPECT_EQ(u.go(false), GTLS_OK);
+  EXPECT_EQ(again.seen, GCERT_OUTCOME_GOOD);
+}
+
+/* A revocation refusal comes before the policy, which is not called. */
+TEST(Revocation13, ARevokedPathIsRefusedBeforeThePolicyIsAsked) {
+  Policy policy;
+  Msg13 t;
+  t.w.cfg.peer_policy = Policy::fn;
+  t.w.cfg.peer_policy_user = &policy;
+  t.o.staples = {leaf_ocsp(t.w.pki, GCERT_OCSP_REVOKED)};
+  EXPECT_EQ(t.go(false), GTLS_ERR_CERT_REVOKED);
+  EXPECT_EQ(policy.calls, 0);
+}
+
+/* The check runs once the server's Finished has verified: a server that
+ * fails its Finished is refused for that, with the staple never judged. */
+TEST(Revocation13, TheCheckRunsOnlyOnceTheServersFinishedHasVerified) {
+  Msg13 t;
+  t.o.bad_finished = true;
+  t.o.staples = {leaf_ocsp(t.w.pki, GCERT_OCSP_REVOKED)};
+  EXPECT_EQ(t.go(false), GTLS_ERR_FINISHED);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_NOT_RUN);
+  EXPECT_EQ(r.count, 0u);
+}
+
+/* A malformed staple stays a decode_error at parse time. */
+TEST(Revocation13, AMalformedStatusBodyIsADecodeErrorBeforeAnyCheck) {
+  Msg13 t;
+  t.o.staples = {Bytes{0x30, 0x03, 0x0a, 0x01, 0x00}};
+  t.o.mut_cert = [](Bytes & m) {
+    /* status_type 2 is no CertificateStatus this library reads. */
+    for (size_t i = 0; i + 4 < m.size(); i++) {
+      if (m[i] == 0x00 && m[i + 1] == 0x05 && m[i + 4] == 0x01) {
+        m[i + 4] = 0x02;
+        return;
+      }
+    }
+  };
+  EXPECT_EQ(t.go(false), GTLS_ERR_CORRUPT);
+  expect_failed(t.w.conn, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+}
+
+/* ------------------------------------------------- the ClientHello offer */
+
+/** The status_request in @p hello (a whole message): 1 found and well formed. */
+int offers_status_request(const Bytes & hello) {
+  GTLS_ClientHello ch;
+  GTLS_Limits limits;
+  gtls_limits_default(&limits);
+  if (gtls_msg_parse_client_hello(hello.data() + 4, hello.size() - 4, &limits, &ch) != GTLS_OK) {
+    return -1;
+  }
+  for (size_t i = 0; i < ch.ext_count; i++) {
+    if (ch.exts[i].type != GTLS_EXT_STATUS_REQUEST) {
+      continue;
+    }
+    GTLS_StatusRequest sr;
+    if (gtls_msg_parse_ch_status_request(&ch.exts[i], &sr) != GTLS_OK) {
+      return -2;
+    }
+    if (!sr.ocsp || sr.responder_count != 0 || sr.request_extensions_len != 0) {
+      return -3;
+    }
+    /* Exactly ocsp(1), an empty responder_id_list, empty request_extensions. */
+    if (ch.exts[i].len != 5 || ch.exts[i].data[0] != 1) {
+      return -4;
+    }
+    return 1;
+  }
+  return 0;
+}
+
+TEST(RevocationOffer, EveryHelloOffersStatusRequestInBothVersionsAndAfterARetry) {
+  for (unsigned versions : {GTLS_VERSION_TLS13, GTLS_VERSION_TLS12,
+           GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12}) {
+    for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+      /* The stream interface, which TLS 1.2 needs: the hello is one record. */
+      std::unique_ptr<Cred> cred = ed_cred();
+      Client12 c(cred->root, cred->name);
+      c.cfg.versions = versions;
+      c.cfg.revocation_mode = mode;
+      ASSERT_EQ(c.build(), GTLS_OK);
+      ASSERT_EQ(gtls_conn_start(c.conn), GTLS_OK);
+      Bytes record = c.take();
+      ASSERT_GT(record.size(), 5u);
+      EXPECT_EQ(offers_status_request(Bytes(record.begin() + 5, record.end())), 1) << versions << " " << mode;
+    }
+  }
+  World w;
+  w.build();
+  SimOptions o = w.server_options();
+  o.hrr = true;
+  SimServer s(o);
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  Bytes ch1 = w.out(GTLS_EPOCH_INITIAL);
+  w.drain(GTLS_EPOCH_INITIAL);
+  s.accept_hello(ch1);
+  ASSERT_TRUE(s.wants_retry);
+  ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.hrr_msg), GTLS_OK);
+  EXPECT_EQ(offers_status_request(w.out(GTLS_EPOCH_INITIAL)), 1) << "the second ClientHello";
+}
+
+/* ------------------------------------------- the accessor and the config */
+
+TEST(RevocationReport, NothingIsReportedBeforeTheHandshakeOrForAServerAndNullIsInvalid) {
+  World w;
+  w.build();
+  GTLS_RevocationReport r = report_of(w.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_NOT_RUN);
+  EXPECT_EQ(r.count, 0u);
+  EXPECT_EQ(r.result, GTLS_OK);
+  EXPECT_EQ(gtls_conn_revocation(nullptr, &r), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation(w.conn, nullptr), GTLS_ERR_INVALID);
+
+  std::unique_ptr<Cred> cred = ed_cred();
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  GTLS_RevocationReport s = report_of(p.s.conn);
+  EXPECT_EQ(s.summary, GTLS_REVOCATION_NOT_RUN) << "a server checks no client's revocation yet";
+  GTLS_PeerChain chain;
+  ASSERT_EQ(gtls_conn_peer_chain(p.c.conn, &chain), GTLS_OK);
+  ASSERT_NE(chain.revocation, nullptr);
+  EXPECT_EQ(chain.revocation->summary, GTLS_REVOCATION_PARTLY);
+}
+
+/* A test's verdict in place of the chain check reports no path, and so no check. */
+TEST(RevocationReport, TheTestSeamsVerdictRunsNoCheck) {
+  World w;
+  w.build();
+  FixedVerdict v;
+  gtls_conn_set_hooks(w.conn, nullptr, nullptr, FixedVerdict::fn, &v);
+  SimOptions o = w.server_options();
+  o.staples = {leaf_ocsp(w.pki, GCERT_OCSP_REVOKED)};
+  SimServer s(o);
+  ASSERT_EQ(w.run(s), GTLS_OK);
+  EXPECT_EQ(report_of(w.conn).summary, GTLS_REVOCATION_NOT_RUN);
+}
+
+GTLS_Result make_context(const GTLS_ContextConfig & cfg) {
+  GTLS_Context * ctx = nullptr;
+  GTLS_Result r = gtls_context_new(nullptr, &cfg, &ctx);
+  gtls_context_free(ctx);
+  return r;
+}
+
+TEST(RevocationConfig, WhatAClientContextAcceptsAndRefuses) {
+  Pki k;
+  Trust trust({k.root});
+  revb::Store store;
+  revb::Cert responder(k.inter);
+  GCERT_OcspLocalResponder locals[GTLS_REVOCATION_RESPONDERS_MAX + 1];
+  for (auto & l : locals) {
+    l.responder = &responder.x;
+    l.for_ca = nullptr;
+  }
+  GCERT_RevocationPolicy policy;
+  std::memset(&policy, 0, sizeof policy);
+  GTLS_ContextConfig base;
+  gtls_context_config_default(&base);
+  base.trust = trust.store;
+  EXPECT_EQ(base.revocation_mode, GTLS_REVOCATION_SOFT) << "the default is soft (A5)";
+  EXPECT_EQ(base.revocation_scope, GTLS_REVOCATION_SCOPE_PATH);
+
+  GTLS_ContextConfig c = base;
+  c.revocation_mode = GTLS_REVOCATION_HARD;
+  c.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+  c.revocation_store = store.store;
+  c.revocation_policy = &policy;
+  c.revocation_responders = locals;
+  c.revocation_responder_count = GTLS_REVOCATION_RESPONDERS_MAX;
+  EXPECT_EQ(make_context(c), GTLS_OK);
+
+  c = base;
+  c.revocation_mode = static_cast<GTLS_RevocationMode>(2);
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "no third mode, and none that skips the check";
+  c = base;
+  c.revocation_scope = static_cast<GTLS_RevocationScope>(2);
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  c = base;
+  policy.soft_fail = 1;
+  c.revocation_policy = &policy;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "the mode decides soft_fail";
+  policy.soft_fail = 0;
+  policy.clock_skew = -1;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  policy.clock_skew = 0;
+  policy.max_age = -1;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  policy.max_age = 0;
+  policy.require_nonce = 1;
+  policy.require_next_update = 1;
+  policy.use_deltas = -1;
+  EXPECT_EQ(make_context(c), GTLS_OK);
+  c = base;
+  c.revocation_responder_count = 1;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "a count without a list";
+  c = base;
+  c.revocation_responders = locals;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "a list without a count";
+  c.revocation_responder_count = GTLS_REVOCATION_RESPONDERS_MAX + 1;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  c.revocation_responder_count = 2;
+  locals[1].responder = nullptr;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  (void)kNoConfig;
+}
+
+TEST(RevocationConfig, AServerContextRefusesEveryRevocationSetting) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  revb::Store store;
+  revb::Cert responder(cred->root);
+  GCERT_OcspLocalResponder local = {&responder.x, nullptr};
+  GCERT_RevocationPolicy policy;
+  std::memset(&policy, 0, sizeof policy);
+  const void * chain[] = {cred->chain[0].data()};
+  size_t lens[] = {cred->chain[0].size()};
+  GTLS_ContextConfig base;
+  gtls_context_config_default(&base);
+  base.role = GTLS_ROLE_SERVER;
+  base.chain = chain;
+  base.chain_lens = lens;
+  base.chain_count = 1;
+  base.key = cred->key;
+  ASSERT_EQ(make_context(base), GTLS_OK);
+  for (int which = 0; which < 5; which++) {
+    GTLS_ContextConfig c = base;
+    switch (which) {
+      case 0: c.revocation_mode = GTLS_REVOCATION_HARD; break;
+      case 1: c.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF; break;
+      case 2: c.revocation_policy = &policy; break;
+      case 3: c.revocation_store = store.store; break;
+      default:
+        c.revocation_responders = &local;
+        c.revocation_responder_count = 1;
+        break;
+    }
+    EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << which;
+  }
+}
+
+/* ----------------------------- TLS 1.3 and the message interface, real server */
+
+/** tests/data/revocation: OpenSSL's PKI and evidence. */
+struct Fixtures {
+  std::string dir = data_dir() + "/revocation/";
+  Bytes root = read_file(dir + "root.der");
+  Bytes inter = read_file(dir + "inter.der");
+  Bytes leaf_good = read_file(dir + "leaf-good.ocsp");
+  Bytes leaf_revoked = read_file(dir + "leaf-revoked.ocsp");
+  Bytes staple_leaf_good = read_file(dir + "staple-leaf-good.ocsp");
+  Bytes inter_good = read_file(dir + "inter-good.ocsp");
+  Bytes crl_empty = read_file(dir + "root-empty.crl");
+  Bytes crl_revokes_inter = read_file(dir + "root-revokes-inter.crl");
+
+  /** A server identity: leaf or staple-leaf, with the intermediate. */
+  std::unique_ptr<Cred> cred(const std::string & leaf = "leaf") const {
+    std::unique_ptr<Cred> c(new Cred);
+    c->root = root;
+    c->chain = {read_file(dir + leaf + ".der"), inter};
+    c->pkcs8 = read_file(dir + leaf + ".pkcs8");
+    c->name = "example.test";
+    c->load_key();
+    return c;
+  }
+
+  /** A second when every response and list here is fresh: an hour after the latest thisUpdate. */
+  int64_t now() const {
+    int64_t latest = 0;
+    for (const Bytes * b : {&leaf_good, &leaf_revoked, &staple_leaf_good, &inter_good}) {
+      GCERT_Ocsp o;
+      EXPECT_EQ(gcert_ocsp_parse(b->data(), b->size(), &o), GCERT_OK);
+      latest = std::max(latest, o.produced_at); /* OpenSSL's thisUpdate is the same second */
+    }
+    for (const Bytes * b : {&crl_empty, &crl_revokes_inter}) {
+      GCERT_Crl c;
+      EXPECT_EQ(gcert_crl_parse(b->data(), b->size(), nullptr, &c), GCERT_OK);
+      latest = std::max(latest, c.this_update);
+    }
+    return latest + 3600;
+  }
+};
+
+template <class P>
+void store_decides(bool message) {
+  Fixtures f;
+  std::unique_ptr<Cred> cred = f.cred();
+  revb::Store store;
+  int64_t now = f.now();
+  store.ocsp(f.leaf_good, now);
+  store.crl(f.crl_empty, now);
+  P p(*cred);
+  p.now = now;
+  p.ccfg.revocation_store = store.store;
+  p.ccfg.revocation_mode = GTLS_REVOCATION_HARD;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected()) << result_name(gtls_conn_failure(p.c.conn));
+  GTLS_RevocationReport r = report_of(p.c.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED) << message;
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STORE);
+}
+
+TEST(Revocation13Stream, OpenSslsEvidenceInTheStoreChecksThePathUnderHardFail) {
+  store_decides<Pair>(false);
+}
+
+TEST(Revocation13Stream, TheMessageInterfaceAgainstTheRealServerToo) {
+  store_decides<MessagePair>(true);
+}
+
+TEST(Revocation13Stream, OpenSslsRevokedResponseInTheStoreRefuses) {
+  Fixtures f;
+  std::unique_ptr<Cred> cred = f.cred();
+  revb::Store store;
+  int64_t now = f.now();
+  store.ocsp(f.leaf_revoked, now);
+  Pair p(*cred);
+  p.now = now;
+  p.ccfg.revocation_store = store.store;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  expect_failed(p.c.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  EXPECT_EQ(gtls_conn_peer_alert(p.s.conn), GTLS_ALERT_CERTIFICATE_REVOKED) << "the server was told";
+  GTLS_RevocationReport r = report_of(p.c.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].reason_code, 1) << "keyCompromise";
+}
+
+TEST(Revocation13Stream, LeafScopeLeavesTheRevokedIntermediateNotCheckedAndPathScopeRefuses) {
+  Fixtures f;
+  std::unique_ptr<Cred> cred = f.cred();
+  for (GTLS_RevocationScope scope : {GTLS_REVOCATION_SCOPE_LEAF, GTLS_REVOCATION_SCOPE_PATH}) {
+    revb::Store store;
+    int64_t now = f.now();
+    store.ocsp(f.leaf_good, now);
+    store.crl(f.crl_revokes_inter, now);
+    Pair p(*cred);
+    p.now = now;
+    p.ccfg.revocation_store = store.store;
+    p.ccfg.revocation_scope = scope;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    GTLS_RevocationReport r = report_of(p.c.conn);
+    ASSERT_EQ(r.count, 3u);
+    if (scope == GTLS_REVOCATION_SCOPE_LEAF) {
+      ASSERT_TRUE(p.connected()) << result_name(gtls_conn_failure(p.c.conn));
+      EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_NOT_CHECKED);
+    } else {
+      expect_failed(p.c.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_REVOKED);
+    }
+  }
+}
+
+/* This library's server staples nothing yet, so a must-staple leaf from it
+ * is refused whatever the store says. */
+TEST(Revocation13Stream, AMustStapleLeafFromAServerThatStaplesNothingIsRefused) {
+  Fixtures f;
+  std::unique_ptr<Cred> cred = f.cred("staple-leaf");
+  revb::Store store;
+  int64_t now = f.now();
+  store.ocsp(f.staple_leaf_good, now);
+  store.crl(f.crl_empty, now);
+  Pair p(*cred);
+  p.now = now;
+  p.ccfg.revocation_store = store.store;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  expect_failed(p.c.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+  EXPECT_EQ(report_of(p.c.conn).must_staple, 1);
+}
+
+TEST(Revocation13Stream, AResumedConnectionReportsResumedAndChecksNothing) {
+  for (int message = 0; message < 2; message++) {
+    std::unique_ptr<Cred> cred = ed_cred();
+    std::unique_ptr<Pair> p(message ? new MessagePair(*cred) : new Pair(*cred));
+    p->keys = {tkey(1)};
+    p->ccfg.revocation_mode = GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(p->build(), GTLS_OK);
+    if (message) {
+      static_cast<MessagePair *>(p.get())->run();
+    } else {
+      p->run();
+    }
+    ASSERT_TRUE(p->connected());
+    EXPECT_EQ(report_of(p->c.conn).summary, GTLS_REVOCATION_PARTLY);
+    ASSERT_GE(gtls_conn_session_count(p->c.conn), 1u);
+    GTLS_Session * s = nullptr;
+    ASSERT_EQ(gtls_conn_session(p->c.conn, 0, &s), GTLS_OK);
+    ASSERT_EQ(p->again(s), GTLS_OK);
+    if (message) {
+      static_cast<MessagePair *>(p.get())->run();
+    } else {
+      p->run();
+    }
+    gtls_session_free(s);
+    ASSERT_TRUE(p->connected());
+    ASSERT_EQ(gtls_conn_resumed(p->c.conn), 1);
+    GTLS_RevocationReport r = report_of(p->c.conn);
+    EXPECT_EQ(r.summary, GTLS_REVOCATION_RESUMED) << message;
+    EXPECT_EQ(r.count, 0u);
+    GTLS_PeerChain chain;
+    ASSERT_EQ(gtls_conn_peer_chain(p->c.conn, &chain), GTLS_OK);
+    EXPECT_EQ(chain.revocation, nullptr);
+  }
+}
+
+/* ------------------------------------------------------------- TLS 1.2 */
+
+/** A TLS 1.2 client and the scripted 1.2 server presenting OpenSSL's chain. */
+struct Rev12 {
+  Fixtures f;
+  std::unique_ptr<Cred> cred;
+  Client12 c;
+  Sim12Options o;
+  revb::Store store;
+  std::unique_ptr<Sim12Server> server;
+  explicit Rev12(const std::string & leaf = "leaf") : cred(f.cred(leaf)), c(cred->root, cred->name) {
+    o.chain = cred->chain;
+    o.key = cred->key;
+    o.suite = 0xC02B;
+    o.scheme = 0x0403;
+    c.now = f.now();
+  }
+  void echo() { o.sh_extras = {SimServer::ext(GTLS_EXT_STATUS_REQUEST, Bytes())}; }
+  void staple(const Bytes & response) {
+    o.status_body = Bytes{1};
+    SimServer::put24(o.status_body, response.size());
+    o.status_body.insert(o.status_body.end(), response.begin(), response.end());
+  }
+  GTLS_Result go(bool use_store = false) {
+    if (use_store) {
+      c.cfg.revocation_store = store.store;
+    }
+    GTLS_Result r = c.build();
+    if (r != GTLS_OK) return r;
+    server.reset(new Sim12Server(o));
+    return c.handshake(*server);
+  }
+};
+
+TEST(Revocation12, AnEchoAndAGoodCertificateStatusConnect) {
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_good);
+  t.store.crl(t.f.crl_empty, t.c.now);
+  ASSERT_EQ(t.go(true), GTLS_OK) << result_name(gtls_conn_failure(t.c.conn));
+  GTLS_RevocationReport r = report_of(t.c.conn);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+  EXPECT_EQ(r.outcome[0].stapled, 1);
+  EXPECT_EQ(r.outcome[1].source, GCERT_SOURCE_STORE);
+}
+
+TEST(Revocation12, ARevokedCertificateStatusIsCertificateRevoked) {
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_revoked);
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_REVOKED);
+  expect_failed(t.c.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+}
+
+/* A staple read before its thisUpdate (beyond the skew) is as
+ * unsatisfactory as a stale one: the fixtures' responses outlive their
+ * certificates, so the clock is set before them rather than after. */
+TEST(Revocation12, ACertificateStatusNotYetValidIsBadCertificateStatusInEveryMode) {
+  for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+    Rev12 t;
+    t.c.cfg.revocation_mode = mode;
+    t.echo();
+    t.staple(t.f.leaf_good);
+    t.c.now = t.f.now() - 2 * kDay;
+    EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS) << mode;
+    expect_failed(t.c.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+    GTLS_RevocationReport r = report_of(t.c.conn);
+    ASSERT_EQ(r.count, 3u);
+    EXPECT_EQ(r.outcome[0].bad_staple, 1);
+    EXPECT_EQ(r.outcome[0].staple_reason, GCERT_REVOCATION_NOT_YET_VALID);
+  }
+}
+
+TEST(Revocation12, AnEchoWithNoStatusAndNoStoreIsUncheckedUnderSoftAndRefusedUnderHard) {
+  for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+    Rev12 t;
+    t.c.cfg.revocation_mode = mode;
+    t.echo();
+    GTLS_Result r = t.go();
+    GTLS_RevocationReport rep = report_of(t.c.conn);
+    ASSERT_EQ(rep.count, 3u);
+    EXPECT_EQ(rep.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+    if (mode == GTLS_REVOCATION_SOFT) {
+      EXPECT_EQ(r, GTLS_OK);
+      EXPECT_EQ(rep.summary, GTLS_REVOCATION_PARTLY);
+    } else {
+      EXPECT_EQ(r, GTLS_ERR_CERT_UNCHECKED);
+      expect_failed(t.c.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    }
+  }
+}
+
+TEST(Revocation12, ACertificateStatusWithoutAnEchoIsUnexpected) {
+  Rev12 t;
+  t.staple(t.f.leaf_good);
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  expect_failed(t.c.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Revocation12, ACertificateStatusAfterTheServerKeyExchangeIsUnexpected) {
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_good);
+  t.o.status_at = 2;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  expect_failed(t.c.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Revocation12, ACertificateStatusBeforeTheCertificateIsUnexpected) {
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_good);
+  t.o.status_at = 3;
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  expect_failed(t.c.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Revocation12, ASecondCertificateStatusIsUnexpected) {
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_good);
+  t.o.mut_cert = [&t](Bytes & m) {
+    /* The Certificate, then a CertificateStatus inside the same message slot. */
+    Bytes extra = SimServer::wrap(GTLS_HS_CERTIFICATE_STATUS, t.o.status_body);
+    m.insert(m.end(), extra.begin(), extra.end());
+  };
+  EXPECT_EQ(t.go(), GTLS_ERR_PROTOCOL);
+  expect_failed(t.c.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+TEST(Revocation12, AMalformedCertificateStatusIsADecodeError) {
+  Rev12 t;
+  t.echo();
+  t.o.status_body = Bytes{2, 0, 0, 1, 0x30};
+  EXPECT_EQ(t.go(), GTLS_ERR_CORRUPT);
+  expect_failed(t.c.conn, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR);
+}
+
+TEST(Revocation12, AMustStapleLeafWithoutAStatusIsRefusedEvenWithAGoodStore) {
+  Rev12 t("staple-leaf");
+  t.echo();
+  t.store.ocsp(t.f.staple_leaf_good, t.c.now);
+  t.store.crl(t.f.crl_empty, t.c.now);
+  EXPECT_EQ(t.go(true), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.c.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+
+  Rev12 u("staple-leaf");
+  u.echo();
+  u.staple(u.f.staple_leaf_good);
+  ASSERT_EQ(u.go(), GTLS_OK) << result_name(gtls_conn_failure(u.c.conn));
+  EXPECT_EQ(report_of(u.c.conn).must_staple, 1);
+}
+
+TEST(Revocation12, ThePolicyCallbackSeesTheOutcomeAtTheServerHelloDone) {
+  Policy policy;
+  Rev12 t;
+  t.echo();
+  t.staple(t.f.leaf_good);
+  t.c.cfg.peer_policy = Policy::fn;
+  t.c.cfg.peer_policy_user = &policy;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(policy.calls, 1);
+  ASSERT_NE(policy.seen.revocation, nullptr);
+  EXPECT_EQ(policy.seen.revocation->outcome[0].source, GCERT_SOURCE_STAPLE);
+}
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

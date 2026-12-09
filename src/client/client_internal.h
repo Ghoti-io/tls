@@ -145,6 +145,15 @@ struct GTLS_Context {
   void * select_identity_user;
   GTLS_PeerPolicyFn peer_policy;
   void * peer_policy_user;
+  /* A client's revocation check of the server's path (context.h). The store
+   * and the responders are borrowed; the policy is a copy, its soft_fail
+   * set from the mode when the check runs. */
+  GTLS_RevocationMode revocation_mode;
+  GTLS_RevocationScope revocation_scope;
+  GCERT_RevocationPolicy revocation_policy;
+  GCERT_RevocationStore * revocation_store;
+  const GCERT_OcspLocalResponder * revocation_responders;
+  size_t revocation_responder_count;
   /* A server with a mode: the fingerprint its tickets with a client's
    * identity are bound to (the anchors, sig_algs, sig_algs_cert and the
    * required policies, as they were when the context was made). */
@@ -446,6 +455,16 @@ struct GTLS_Conn {
   GCERT_PolicySet peer_policies;
   int peer_from_ticket;             /* server: @p peer is a resumed identity, the leaf then the policy OIDs, with no path */
   int64_t peer_not_after;           /* server: the earliest notAfter on the client's validated path, or the ticket's */
+  /* Client: the OCSP responses the server stapled, back to back, by the
+   * index of the certificate each came with in @p peer (1.3: each entry's;
+   * 1.2: the CertificateStatus, for the leaf), and the revocation check's
+   * report once it has run (NULL before, and when none runs). */
+  unsigned char * staples;
+  size_t staples_len;
+  size_t staple_len[GTLS_CERT_MAX]; /* 0: none for that certificate */
+  int status_echoed;                /* 1.2: the ServerHello acknowledged status_request */
+  int status_seen;                  /* 1.2: a CertificateStatus was received */
+  GTLS_RevocationReport * revocation;
   int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2) for max_ticket_bytes */
 
   /* The handshake messages as sent and received, for a TLS 1.2
@@ -597,6 +616,24 @@ void gtls_conn_fill_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out);
  * refusal fails the connection with ::GTLS_ERR_POLICY and `access_denied`.
  */
 GTLS_Result gtls_conn_run_peer_policy(GTLS_Conn * c);
+
+/**
+ * Keep the staples of a received chain: @p staples[i] with @p staple_lens[i]
+ * bytes (NULL with 0 for none) came with the certificate at index i of the
+ * kept chain, @p count of them. Called once per connection; failure fails it.
+ */
+GTLS_Result gtls_conn_keep_staples(GTLS_Conn * c, const unsigned char * const * staples,
+    const size_t * staple_lens, size_t count);
+
+/**
+ * A client's revocation check of the server's validated path (context.h),
+ * at @p now, once the server has proven possession of its key and before the
+ * policy callback: the report is kept for ::gtls_conn_revocation and the
+ * callback, and a refusal fails the connection with its result and alert. It
+ * does nothing on a server, without a received chain (a resumption), or
+ * without a validated path (the test seam's verdict).
+ */
+GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now);
 /**
  * 1 when the peer's identity may be reported before the handshake ends: a
  * server whose client is AUTHENTICATED, which a TLS 1.3 resumption makes so

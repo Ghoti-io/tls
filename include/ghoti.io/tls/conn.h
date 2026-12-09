@@ -431,6 +431,32 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
  */
 GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain * out);
 
+/**
+ * @brief What a client's revocation check of the server's path found.
+ *
+ * The check runs once per full handshake, after the server has proven
+ * possession of its key and before ::GTLS_ContextConfig::peer_policy (see
+ * ::GTLS_ContextConfig::revocation_mode). Once the handshake has completed,
+ * @p out has an outcome for every certificate of the validated path, in the
+ * order of ::GTLS_PeerChain::path and then the anchor, the summary
+ * (::GTLS_REVOCATION_CHECKED, or ::GTLS_REVOCATION_PARTLY when a certificate
+ * in scope was left unchecked under ::GTLS_REVOCATION_SOFT), and whether the
+ * leaf required a staple (must-staple). A resumed connection reports
+ * ::GTLS_REVOCATION_RESUMED: it received no chain, and checked nothing.
+ * Before the handshake completes, on a server's connection (a server checks
+ * no client's revocation yet), and when a test's verdict stood in for the
+ * chain check, it reports ::GTLS_REVOCATION_NOT_RUN with no outcomes.
+ *
+ * On a failed connection it reports what the check found, if it ran: the
+ * outcome that refused the handshake (::GTLS_RevocationReport::result is the
+ * connection's failure), or what it had passed before something later
+ * failed. Like a failed connection's chain, that is for diagnosis.
+ *
+ * @param out Receives the report. Not NULL; written on ::GTLS_OK only.
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
+ */
+GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_RevocationReport * out);
+
 /** @brief The outcome of client authentication, as one end sees it. */
 typedef enum GTLS_ClientAuthStatus {
   GTLS_CLIENT_AUTH_NOT_REQUESTED = 0,        ///< No CertificateRequest was sent (a server in mode none, a resumed handshake of a session whose client was not authenticated) or received, or none has been yet.
