@@ -58,6 +58,9 @@ _Static_assert(GTLS_TICKET_PLAIN12_MAX <= GTLS_TICKET_PLAIN13_MAX && GTLS_TICKET
 _Static_assert(1u + 2u + 2u + GTLS_TLS12_MASTER_LEN + 1u + 8u + 4u + 1u + 255u + 1u + 255u <=
         GTLS_TICKET_PLAIN_MAX + 256u, "a 1.2 decode never reads past the work area");
 
+/* An identifier is sealed as its octets, which are all its bytes. */
+_Static_assert(sizeof(GCERT_RevocationId) == GTLS_REV_ID_LEN, "an identifier is its octets, with no padding");
+
 static size_t build_aad(unsigned char * aad, const unsigned char * name,
     const unsigned char * nonce) {
   size_t n = sizeof ticket_label - 1u;
@@ -118,13 +121,16 @@ static void put16(unsigned char * p, size_t v) {
   p[1] = (unsigned char)v;
 }
 
-/** The bytes of @p p's identity after the fixed part: each policy with its length, then the leaf. */
+/** The bytes of @p p's identity: the fixed part, each policy with its length, the revocation, then the leaf. */
 static size_t identity_len(const GTLS_TicketPlain * p) {
   size_t n = GTLS_TICKET_ID_FIXED + p->leaf_len;
   size_t i;
 
   for (i = 0; i < p->policies.count && i < GCERT_X509_POLICY_SET_MAX; i++) {
     n += 2u + p->policies.oid_len[i];
+  }
+  if (p->rev) {
+    n += 8u + 1u + (p->rev_id_count <= GTLS_REV_IDS_MAX ? p->rev_id_count : 0u) * GTLS_REV_ID_LEN;
   }
   return n;
 }
@@ -147,13 +153,30 @@ size_t gtls_ticket_sealed_len(const GTLS_TicketPlain * p) {
   return GTLS_TICKET_KEY_NAME_LEN + GTLS_TICKET_NONCE_LEN + state_len(p) + GTLS_TICKET_TAG_LEN;
 }
 
-/** 1 when @p p's identity can be encoded: a certificate, and a policy set as RFC 5280 makes one. */
+/** 1 for an identifier ::gcert_revocation_id could have made: a serial of 1 to 20 octets. */
+static int rev_id_ok(const GCERT_RevocationId * id) {
+  return id->serial_len >= 1u && id->serial_len <= GCERT_REVOCATION_ID_SERIAL_MAX;
+}
+
+/**
+ * 1 when @p p's identity can be encoded: a certificate, a policy set as RFC
+ * 5280 makes one, and with a revocation, 1 to GTLS_REV_IDS_MAX identifiers.
+ */
 static int identity_ok(const GTLS_TicketPlain * p) {
   size_t i;
 
   if (p->leaf == NULL || p->leaf_len == 0 || p->policies.count > GCERT_X509_POLICY_SET_MAX ||
       (p->policies.any_policy && p->policies.count != 0)) {
     return 0;
+  }
+  if (p->rev && (p->rev_ids == NULL || p->rev_id_count == 0 ||
+          p->rev_id_count > GTLS_REV_IDS_MAX)) {
+    return 0;
+  }
+  for (i = 0; p->rev && i < p->rev_id_count; i++) {
+    if (!rev_id_ok(&p->rev_ids[i])) {
+      return 0;
+    }
   }
   for (i = 0; i < p->policies.count; i++) {
     if (p->policies.oid[i] == NULL || p->policies.oid_len[i] == 0 ||
@@ -170,8 +193,8 @@ static void encode_state(const GTLS_TicketPlain * p, unsigned char * plain) {
   size_t i;
 
   if (p->version == 0x0303u) {
-    plain[n++] = (unsigned char)(p->identity ? GTLS_TICKET_STATE_VERSION_ID12
-                                             : GTLS_TICKET_STATE_VERSION_TLS12);
+    plain[n++] = (unsigned char)(!p->identity ? GTLS_TICKET_STATE_VERSION_TLS12
+        : p->rev ? GTLS_TICKET_STATE_VERSION_REV12 : GTLS_TICKET_STATE_VERSION_ID12);
     plain[n++] = 0x03;
     plain[n++] = 0x03;
     plain[n++] = (unsigned char)(p->suite >> 8);
@@ -184,7 +207,8 @@ static void encode_state(const GTLS_TicketPlain * p, unsigned char * plain) {
     put32(plain + n, p->lifetime);
     n += 4;
   } else {
-    plain[n++] = (unsigned char)(p->identity ? GTLS_TICKET_STATE_VERSION_ID13
+    plain[n++] = (unsigned char)(p->identity
+            ? (p->rev ? GTLS_TICKET_STATE_VERSION_REV13 : GTLS_TICKET_STATE_VERSION_ID13)
         : p->max_early_data != 0 ? GTLS_TICKET_STATE_VERSION_EARLY : GTLS_TICKET_STATE_VERSION);
     plain[n++] = (unsigned char)(p->suite >> 8);
     plain[n++] = (unsigned char)p->suite;
@@ -223,6 +247,13 @@ static void encode_state(const GTLS_TicketPlain * p, unsigned char * plain) {
     n += 2;
     memcpy(plain + n, p->policies.oid[i], p->policies.oid_len[i]);
     n += p->policies.oid_len[i];
+  }
+  if (p->rev) {
+    put64(plain + n, p->rev_bound);
+    n += 8;
+    plain[n++] = (unsigned char)p->rev_id_count;
+    memcpy(plain + n, p->rev_ids, p->rev_id_count * GTLS_REV_ID_LEN);
+    n += p->rev_id_count * GTLS_REV_ID_LEN;
   }
   memcpy(plain + n, p->leaf, p->leaf_len);
 }
@@ -283,19 +314,22 @@ static uint16_t get16(const unsigned char * p) {
 }
 
 /**
- * Decode the identity that follows the name in a state of version 4 or 5:
- * @p plain has @p n bytes and the identity starts at @p at. Every read is
- * checked against @p n, since a certificate and up to 64 policies run far
- * past any slack. The leaf and the policies are copied into one block from
+ * Decode the identity that follows the name in a state of version 4 to 7
+ * (@p rev for 6 and 7, which carry a revocation): @p plain has @p n bytes
+ * and the identity starts at @p at. Every read is checked against @p n,
+ * since a certificate and up to 64 policies run far past any slack. The
+ * leaf, the policies and the identifiers are copied into one block from
  * @p allocator, which @p t then owns.
  *
  * @return GTLS_OK; GTLS_ERR_MISMATCH for an identity that does not decode;
  *   GTLS_ERR_OOM.
  */
 static GTLS_Result decode_identity(const unsigned char * plain, size_t n, size_t at,
-    GTLS_TicketPlain * t, const GTLS_Allocator * allocator) {
+    int rev, GTLS_TicketPlain * t, const GTLS_Allocator * allocator) {
   size_t first;
   size_t policy_bytes = 0;
+  size_t rev_at = 0;
+  size_t id_bytes = 0;
   size_t off;
   unsigned flags;
   size_t i;
@@ -331,12 +365,36 @@ static GTLS_Result decode_identity(const unsigned char * plain, size_t n, size_t
     at += len;
     policy_bytes += len;
   }
+  if (rev) {
+    if (n - at < 8u + 1u) {
+      return GTLS_ERR_MISMATCH;
+    }
+    t->rev_bound = get64(plain + at);
+    at += 8;
+    t->rev_id_count = plain[at++];
+    if (t->rev_id_count == 0 || t->rev_id_count > GTLS_REV_IDS_MAX ||
+        n - at < t->rev_id_count * GTLS_REV_ID_LEN) {
+      return GTLS_ERR_MISMATCH;
+    }
+    rev_at = at;
+    id_bytes = t->rev_id_count * GTLS_REV_ID_LEN;
+    for (i = 0; i < t->rev_id_count; i++) {
+      GCERT_RevocationId id;
+
+      memcpy(&id, plain + at, GTLS_REV_ID_LEN);
+      if (!rev_id_ok(&id)) {
+        return GTLS_ERR_MISMATCH;
+      }
+      at += GTLS_REV_ID_LEN;
+    }
+    t->rev = 1;
+  }
   /* The certificate is the rest of the state, and there is one. */
   if (n == at) {
     return GTLS_ERR_MISMATCH;
   }
   t->leaf_len = n - at;
-  t->id_block = gcu_allocator_malloc(allocator, t->leaf_len + policy_bytes);
+  t->id_block = gcu_allocator_malloc(allocator, t->leaf_len + policy_bytes + id_bytes);
   if (t->id_block == NULL) {
     return GTLS_ERR_OOM;
   }
@@ -352,6 +410,11 @@ static GTLS_Result decode_identity(const unsigned char * plain, size_t n, size_t
     t->policies.oid_len[i] = len;
     off += len;
     at += 2u + len;
+  }
+  if (rev) {
+    /* An identifier is octets only, so any offset holds one. */
+    memcpy(t->id_block + off, plain + rev_at, id_bytes);
+    t->rev_ids = (const GCERT_RevocationId *)(const void *)(t->id_block + off);
   }
   t->identity = 1;
   return GTLS_OK;
@@ -377,6 +440,7 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
   size_t aad_len;
   unsigned version;
   int with_identity;
+  int with_rev;
   GSEC_Result opened;
   GTLS_Result result = GTLS_ERR_MISMATCH;
 
@@ -430,9 +494,12 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
    * 5, and is read with every bound checked (decode_identity). */
   memset(t, 0, sizeof *t);
   version = plain[at++];
-  with_identity = version == GTLS_TICKET_STATE_VERSION_ID12 ||
+  with_rev = version == GTLS_TICKET_STATE_VERSION_REV12 ||
+      version == GTLS_TICKET_STATE_VERSION_REV13;
+  with_identity = with_rev || version == GTLS_TICKET_STATE_VERSION_ID12 ||
       version == GTLS_TICKET_STATE_VERSION_ID13;
-  if (version == GTLS_TICKET_STATE_VERSION_TLS12 || version == GTLS_TICKET_STATE_VERSION_ID12) {
+  if (version == GTLS_TICKET_STATE_VERSION_TLS12 || version == GTLS_TICKET_STATE_VERSION_ID12 ||
+      version == GTLS_TICKET_STATE_VERSION_REV12) {
     /* A 1.2 state is opened only where a 1.2 ticket is expected. */
     if (want != 0x0303u || plain[at] != 0x03u || plain[at + 1u] != 0x03u) {
       goto done;
@@ -458,7 +525,7 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
     /* And a 1.3 one only where a 1.3 PSK is. */
     if (want != 0x0304u ||
         (version != GTLS_TICKET_STATE_VERSION && version != GTLS_TICKET_STATE_VERSION_EARLY &&
-         version != GTLS_TICKET_STATE_VERSION_ID13)) {
+         version != GTLS_TICKET_STATE_VERSION_ID13 && version != GTLS_TICKET_STATE_VERSION_REV13)) {
       goto done;
     }
     t->version = 0x0304u;
@@ -499,7 +566,7 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
      * start past the end, so a name that claims more than is left is
      * refused there. It allocates its block last, after every check, so a
      * refusal leaves nothing to release. */
-    result = decode_identity(plain, n, at + t->sni_len, t, allocator);
+    result = decode_identity(plain, n, at + t->sni_len, with_rev, t, allocator);
     if (result != GTLS_OK) {
       goto done;
     }
@@ -528,6 +595,10 @@ void gtls_ticket_plain_release(const GTLS_Allocator * allocator, GTLS_TicketPlai
   p->leaf_len = 0;
   memset(&p->policies, 0, sizeof p->policies);
   p->identity = 0;
+  p->rev = 0;
+  p->rev_bound = 0;
+  p->rev_ids = NULL;
+  p->rev_id_count = 0;
 }
 
 int gtls_ticket_fresh(const GTLS_TicketPlain * p, int64_t now,

@@ -807,7 +807,10 @@ TEST(Pha, AContextThatIsNotTheRequests) {
  * for (RFC 8446 section 4.4.2): unsupported_extension, before the chain is
  * even judged. The same staple with an extension the request did not ask
  * for and without one is the control. */
-TEST(Pha, AStapleTheRequestDidNotAskFor) {
+/* The request asks for staples (status_request, empty), as the handshake's
+ * does: a staple with the chain is taken with it, and judged once the
+ * answer's Finished is in; here a CertificateVerify is due next either way. */
+TEST(Pha, TheRequestAsksForStaplesAndTheAnswerMayCarryThem) {
   const Bytes staple{1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x01};
   for (int with_staple = 0; with_staple < 2; with_staple++) {
     SCOPED_TRACE(with_staple);
@@ -823,7 +826,7 @@ TEST(Pha, AStapleTheRequestDidNotAskFor) {
       unsigned alert = 0;
       ASSERT_EQ(gtls_msg_parse_certificate_request(cr.data() + 4, cr.size() - 4, &lim, &parsed, &alert),
           GTLS_OK);
-      EXPECT_EQ(parsed.has_status_request, 0) << "the request asks for no staple";
+      EXPECT_EQ(parsed.has_status_request, 1) << "the request asks for staples";
     }
     Bytes entries;
     for (const Bytes & c : t.id->chain) {
@@ -838,14 +841,9 @@ TEST(Pha, AStapleTheRequestDidNotAskFor) {
     body.insert(body.end(), entries.begin(), entries.end());
     std::unique_ptr<Dir> cdir = t.client_writes(0);
     const GTLS_Result r = give(t.S(), cdir->seal(GTLS_CT_HANDSHAKE, hs(GTLS_HS_CERTIFICATE, body)));
-    if (with_staple) {
-      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
-      expect_failed(t.S(), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
-      EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_REFUSED);
-    } else {
-      EXPECT_EQ(r, GTLS_OK) << t.why();
-      EXPECT_EQ(gtls_conn_failure(t.S()), GTLS_OK) << "the chain was taken; a CertificateVerify is due";
-    }
+    EXPECT_EQ(r, GTLS_OK) << t.why();
+    EXPECT_EQ(gtls_conn_failure(t.S()), GTLS_OK) << "the chain was taken; a CertificateVerify is due";
+    EXPECT_EQ(t.S()->staples != nullptr, with_staple != 0) << "the staple is kept for the check";
   }
 }
 

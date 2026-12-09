@@ -187,13 +187,14 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
     return gtls_conn_fail(c, result, alert_for_chain(c, result));
   }
   /* The path is reported only for a chain every check here passed, so that
-   * after a later failure one is still told from a refused chain. A server
-   * keeps where the path's validity ends, for the tickets that carry the
-   * client's identity; without it (the test seam's verdict) none is sealed.
+   * after a later failure one is still told from a refused chain. Either
+   * end keeps where the path's validity ends: a server for the tickets that
+   * carry the client's identity (without it, the test seam's verdict, none
+   * is sealed), a client for its sessions, which are not offered past it.
    * Not knowing it never unknows the path: the revocation check runs on the
    * path whatever its notAfter. */
   c->peer_has_path = pathed;
-  c->peer_not_after_known = pathed && c->role == GTLS_ROLE_SERVER && !c->seam_no_not_after &&
+  c->peer_not_after_known = pathed && !c->seam_no_not_after &&
       path_not_after(c, &kept, &c->peer_path, &c->peer_not_after);
   c->leaf = gcu_allocator_malloc(c->allocator, kept.der_len[0]);
   if (c->leaf == NULL) {
@@ -274,11 +275,11 @@ GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * c, GTLS_PeerChain * out) {
     return GTLS_OK;
   }
   if ((c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) ||
-      gtls_conn_pha_answer_open(c)) {
+      gtls_conn_pha_unreported(c)) {
     /* Nothing yet; and a chain answering a post-handshake request only once
-     * its CertificateVerify, Finished and the policy have passed: until then
-     * what was reported before the request (a server that has an identity
-     * asks for none). */
+     * its CertificateVerify, Finished, revocation check and the policy have
+     * passed: until then what was reported before the request (a server
+     * that has an identity asks for none). */
     memset(out, 0, sizeof *out);
     out->resumed = c->resumed != 0;
     return GTLS_OK;
@@ -306,11 +307,46 @@ int gtls_server_identity_resumable(const GTLS_Conn * c, const GTLS_TicketPlain *
   }
   /* Past the path's earliest notAfter the identity no longer validates
    * (RFC 5280 section 4.1.2.5: the notAfter itself is inside), and a server
-   * whose trust, lists or required policies changed may no longer accept it.
-   * A server that checks no client has no fingerprint (it stays all zero),
-   * which no sealed digest equals, so it keeps no identity either. */
-  return now <= t->not_after &&
-      gsec_equal(t->fingerprint, x->cauth_fp, sizeof x->cauth_fp) == GSEC_OK;
+   * whose trust, lists, required policies or revocation settings changed
+   * may no longer accept it. A server that checks no client has no
+   * fingerprint (it stays all zero), which no sealed digest equals, so it
+   * keeps no identity either. */
+  if (now > t->not_after ||
+      gsec_equal(t->fingerprint, x->cauth_fp, sizeof x->cauth_fp) != GSEC_OK) {
+    return 0;
+  }
+  return gtls_revocation_resumable(x, t->rev, t->rev_bound, t->rev_ids, t->rev_id_count, now);
+}
+
+int gtls_revocation_resumable(const GTLS_Context * x, int rev, int64_t bound,
+    const GCERT_RevocationId * ids, size_t count, int64_t now) {
+  size_t i;
+
+  /* A context whose check is configured resumes only what sealed a
+   * revocation under it (the fingerprints say which configuration), and one
+   * whose check is not, only what sealed none. */
+  if (rev != x->rev_configured) {
+    return 0;
+  }
+  if (!rev) {
+    return 1;
+  }
+  /* Past the bound the evidence is stale, or the soft verdict due again: a
+   * full handshake checks once more (the bound itself is inside). */
+  if (now > bound || count == 0 || count > GTLS_REV_IDS_MAX) {
+    return 0;
+  }
+  /* Evidence of a revocation the store took after the session was made,
+   * whatever has checked it yet: the full handshake that follows judges it. */
+  for (i = 0; i < count && x->revocation_store != NULL; i++) {
+    int hit = 1;
+
+    if (gcert_revstore_may_be_revoked(x->revocation_store, &ids[i], now, &hit) != GCERT_OK ||
+        hit) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t) {
@@ -334,8 +370,18 @@ GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t) {
   c->peer_policies = t->policies;
   c->peer_from_ticket = 1;
   c->peer_not_after = t->not_after;
+  /* What tickets issued on this connection seal again: the same bound and
+   * identifiers, since nothing was checked anew. */
+  c->rev_ready = 1;
+  c->rev_unidentified = 0;
+  c->rev_bound = t->rev ? t->rev_bound : INT64_MAX;
+  c->rev_id_count = t->rev && t->rev_id_count <= GTLS_REV_IDS_MAX ? t->rev_id_count : 0u;
+  if (c->rev_id_count != 0) {
+    memcpy(c->rev_ids, t->rev_ids, c->rev_id_count * sizeof c->rev_ids[0]);
+  }
   t->id_block = NULL;
   t->leaf = NULL;
+  t->rev_ids = NULL;
   return GTLS_OK;
 }
 
@@ -1267,6 +1313,10 @@ int gtls_conn_pha_answer_open(const GTLS_Conn * c) {
       (c->pha_state == GTLS_PHA_WAIT_CV || c->pha_state == GTLS_PHA_WAIT_FIN);
 }
 
+int gtls_conn_pha_unreported(const GTLS_Conn * c) {
+  return gtls_conn_pha_answer_open(c) || c->pha_state == GTLS_PHA_WAIT_REVOCATION;
+}
+
 int gtls_conn_alpn_is_h2(const GTLS_Conn * c) {
   return c->alpn_selected_len == 2u && c->alpn_selected[0] == 'h' && c->alpn_selected[1] == '2';
 }
@@ -1309,9 +1359,9 @@ GTLS_Result gtls_conn_request_client_auth(GTLS_Conn * c, GTLS_ClientAuthMode mod
   if (c->pha_count >= c->limits.max_post_handshake_auth) {
     return GTLS_ERR_LIMIT;
   }
-  /* The request made with the context for after the handshake (without
-   * status_request), with a context of its own: the header, the context's
-   * length byte, then its extensions. */
+  /* The request made with the context for after the handshake, with a
+   * context of its own: the header, the context's length byte, then its
+   * extensions (status_request among them). */
   if (x->pha_cr_msg == NULL || x->pha_cr_len < 7u || x->pha_cr_msg[4] != 0) {
     return GTLS_ERR_INTERNAL;
   }
@@ -1360,7 +1410,7 @@ GTLS_Result gtls_conn_request_client_auth(GTLS_Conn * c, GTLS_ClientAuthMode mod
     return result;
   }
   c->pha_state = GTLS_PHA_WAIT_CERT;
-  c->cr_status_asked = 0; /* this request asks for no staple */
+  c->cr_status_asked = 1; /* this request asks for staples, as the handshake's does */
   c->pha_mode = mode;
   c->pha_count++;
   c->cauth = GTLS_CLIENT_AUTH_PENDING;
@@ -1395,6 +1445,28 @@ static GTLS_Result on_pha_finished_inner(GTLS_Conn * c, const unsigned char * ms
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
   gtls_transcript_wipe(&c->sec.pha_transcript);
+  if (c->cauth_next == GTLS_CLIENT_AUTH_AUTHENTICATED) {
+    /* The chain's revocation, as the handshake's is checked: now that its
+     * CertificateVerify and Finished have verified, and before the policy
+     * sees the outcome or the identity is reported. A refusal is the
+     * certificate's. With fetching on it may wait for evidence the caller
+     * fetches, while the connection carries on: the answer is whole, and
+     * the rest runs when the caller resumes the check. */
+    result = gtls_conn_check_revocation(c, now, GTLS_REV_SERVER_PHA, NULL, 0);
+    if (result != GTLS_OK) {
+      return refused(c, result);
+    }
+    if (c->rev_wait != NULL) {
+      c->pha_state = GTLS_PHA_WAIT_REVOCATION;
+      return GTLS_OK;
+    }
+  }
+  return gtls_server_pha_after_revocation(c, now);
+}
+
+GTLS_Result gtls_server_pha_after_revocation(GTLS_Conn * c, int64_t now) {
+  GTLS_Result result;
+
   if (c->cauth_next == GTLS_CLIENT_AUTH_AUTHENTICATED) {
     result = gtls_conn_run_peer_policy(c);
     if (result != GTLS_OK) {
@@ -1447,6 +1519,7 @@ GTLS_Result gtls_server_on_pha_message(GTLS_Conn * c, const unsigned char * msg,
       result = on_pha_finished_inner(c, msg, msg_len, now);
       (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
       return result;
+    case GTLS_PHA_WAIT_REVOCATION:
     case GTLS_PHA_NONE:
       break;
   }
@@ -1455,9 +1528,12 @@ GTLS_Result gtls_server_on_pha_message(GTLS_Conn * c, const unsigned char * msg,
   return gtls_conn_unexpected(c);
 }
 
-/** A client's answer: Certificate, CertificateVerify with a chain, and Finished. */
+/**
+ * A client's answer: Certificate (with its staples, when the request asked,
+ * fresh at @p now), CertificateVerify with a chain, and Finished.
+ */
 static GTLS_Result send_pha_answer(GTLS_Conn * c, const unsigned char * msg, size_t msg_len,
-    const GTLS_CertRequest * cr, unsigned char * sig) {
+    const GTLS_CertRequest * cr, unsigned char * sig, int64_t now) {
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
   size_t hlen = gtls_hash_len(hash);
   GTLS_Result result;
@@ -1468,7 +1544,7 @@ static GTLS_Result send_pha_answer(GTLS_Conn * c, const unsigned char * msg, siz
   result = gtls_transcript_update(&c->sec.pha_transcript, msg, msg_len);
   if (result == GTLS_OK) {
     result = send_answer_inner(c, &c->sec.pha_transcript, cr->context, cr->context_len,
-        GTLS_EPOCH_APPLICATION, hash, hlen, sig, 0, 0);
+        GTLS_EPOCH_APPLICATION, hash, hlen, sig, 1, now);
     if (result != GTLS_OK && c->state == GTLS_STATE_FAILED) {
       return result;
     }
@@ -1497,7 +1573,7 @@ static GTLS_Result send_pha_answer(GTLS_Conn * c, const unsigned char * msg, siz
 }
 
 GTLS_Result gtls_client_on_pha_request(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len) {
+    size_t msg_len, int64_t now) {
   GTLS_CertRequest cr;
   unsigned char sig[GCERT_SIG_MAX];
   unsigned alert = GTLS_ALERT_DECODE_ERROR;
@@ -1528,7 +1604,10 @@ GTLS_Result gtls_client_on_pha_request(GTLS_Conn * c, const unsigned char * msg,
   if (result != GTLS_OK) {
     return result; /* the connection has been failed */
   }
-  result = send_pha_answer(c, msg, msg_len, &cr, sig);
+  /* Section 4.4.2.1: a request that asked for staples has them with the
+   * chain, as in the handshake's answer. */
+  c->status_asked = cr.has_status_request;
+  result = send_pha_answer(c, msg, msg_len, &cr, sig, now);
   gtls_transcript_wipe(&c->sec.pha_transcript);
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
   (void)gsec_wipe(c->scratch.content, sizeof c->scratch.content);
@@ -1539,6 +1618,8 @@ GTLS_Result gtls_client_on_pha_request(GTLS_Conn * c, const unsigned char * msg,
     return c->state == GTLS_STATE_FAILED ? result
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  /* The answer is queued whole: what it stapled is this end's report now. */
+  gtls_staples_commit(c, &c->staple_pending);
   c->cauth = c->cauth_next;
   c->cauth_identity = c->cauth_next_identity;
   return GTLS_OK;

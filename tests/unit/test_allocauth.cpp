@@ -6,7 +6,10 @@
  * interface, under require and request, with an identity ticket issued or
  * withheld; and a post-handshake authentication, from the server's request
  * through the client's answer, the tickets issued after it and data both
- * ways, with and without a KeyUpdate before the answer. Each failure is
+ * ways, with and without a KeyUpdate before the answer; and each again
+ * with a revocation check whose store finds the client's path good, so
+ * that the check runs, and its bound and identifiers are sealed into the
+ * tickets (the handshake's and those after the answer). Each failure is
  * reported as out-of-memory by the call that met it or by the end that
  * failed, the end that failed holds no secret, nothing leaks, and one past
  * the last allocation the run completes. (TLS 1.2 client authentication and
@@ -16,6 +19,7 @@
  */
 
 #include "clientauth.h"
+#include "revocation_build.h"
 
 #include <cstdio>
 #include <memory>
@@ -39,6 +43,14 @@ void look_at_failures(GTLS_Conn * c, GTLS_Conn * s, long n, SweepRun & out) {
       EXPECT_SCRATCH_WIPED(x);
     }
   }
+}
+
+/** A store whose CRLs find every certificate of @p ca's chain good. */
+std::unique_ptr<revb::Store> good_store(const ClientCa & ca) {
+  std::unique_ptr<revb::Store> s(new revb::Store);
+  s->crl(revb::crl(ca.name + " inter", static_cast<unsigned char>(ca.base + 1), {}));
+  s->crl(revb::crl(ca.name + " root", ca.base, {}));
+  return s;
 }
 
 /** The sweep: N from the first allocation to one past the last, the count stable from run to run. */
@@ -92,6 +104,7 @@ struct HandshakeCase {
   bool message;                 /* the message interface, else the record stream */
   GTLS_ClientAuthMode mode;
   bool withhold;                /* the server's ticket bound is below the identity ticket */
+  bool revocation = false;      /* the server checks the client's path against a store */
 };
 
 const HandshakeCase kHandshakes[] = {
@@ -99,6 +112,9 @@ const HandshakeCase kHandshakes[] = {
     {"StreamRequest", false, GTLS_CLIENT_AUTH_REQUEST, false},
     {"StreamWithheld", false, GTLS_CLIENT_AUTH_REQUIRE, true},
     {"MessageRequire", true, GTLS_CLIENT_AUTH_REQUIRE, false},
+    {"StreamRevocation", false, GTLS_CLIENT_AUTH_REQUIRE, false, true},
+    {"StreamRevocationWithheld", false, GTLS_CLIENT_AUTH_REQUIRE, true, true},
+    {"MessageRevocation", true, GTLS_CLIENT_AUTH_REQUIRE, false, true},
 };
 
 template <class P>
@@ -106,11 +122,15 @@ SweepRun handshake_at(long n, TestAlloc & alloc, const HandshakeCase & k, const 
   SweepRun out;
   alloc.count = 0;
   alloc.fail_at = -1;
+  std::unique_ptr<revb::Store> store = good_store(ca);
   Mtls<P> m(k.mode, {ca.root});
   Policy pol;
   m.identities({&id});
   m.p.scfg.peer_policy = &Policy::fn;
   m.p.scfg.peer_policy_user = &pol;
+  if (k.revocation) {
+    m.p.scfg.revocation_store = store->store;
+  }
   m.p.keys = {tkey(2)};
   m.p.allocator = &alloc.a;
   alloc.fail_at = n;
@@ -128,6 +148,11 @@ SweepRun handshake_at(long n, TestAlloc & alloc, const HandshakeCase & k, const 
   (void)gtls_conn_client_auth(m.p.s.conn, &ss, nullptr);
   bool good = m.p.connected() && cs == GTLS_CLIENT_AUTH_AUTHENTICATED && ss == GTLS_CLIENT_AUTH_AUTHENTICATED &&
       pol.calls == 1 && m.p.c.feed_result == GTLS_OK && m.p.s.feed_result == GTLS_OK;
+  if (k.revocation) {
+    GTLS_RevocationReport rep;
+    good = good && gtls_conn_revocation(m.p.s.conn, &rep) == GTLS_OK && rep.summary == GTLS_REVOCATION_CHECKED &&
+        m.p.s.conn->rev_id_count == 2u;
+  }
   if (k.withhold) {
     good = good && gtls_conn_ticket_withheld(m.p.s.conn) == 1 && gtls_conn_session_count(m.p.c.conn) == 0;
   } else {
@@ -167,11 +192,16 @@ INSTANTIATE_TEST_SUITE_P(Cases, AllocAuthHandshake, ::testing::ValuesIn(kHandsha
  * starts at the request. @p key_update: the client sends a KeyUpdate asking
  * for one back between the request and its answer.
  */
-SweepRun pha_at(long n, TestAlloc & alloc, const ClientCa & ca, const Cred & id, bool key_update, long * base) {
+SweepRun pha_at(long n, TestAlloc & alloc, const ClientCa & ca, const Cred & id, bool key_update, long * base,
+    bool revocation = false) {
   SweepRun out;
   alloc.count = 0;
   alloc.fail_at = -1;
+  std::unique_ptr<revb::Store> store = good_store(ca);
   Mtls<Pair> m(GTLS_CLIENT_AUTH_NONE, {ca.root});
+  if (revocation) {
+    m.p.scfg.revocation_store = store->store;
+  }
   Policy pol;
   m.identities({&id});
   m.p.ccfg.post_handshake_auth = 1;
@@ -223,6 +253,11 @@ SweepRun pha_at(long n, TestAlloc & alloc, const ClientCa & ca, const Cred & id,
   good = good && m.p.connected() && cs == GTLS_CLIENT_AUTH_AUTHENTICATED && ss == GTLS_CLIENT_AUTH_AUTHENTICATED &&
       pol.calls == 1 && gtls_conn_session_count(m.p.c.conn) == 4u && m.p.c.feed_result == GTLS_OK &&
       m.p.s.feed_result == GTLS_OK;
+  if (revocation) {
+    GTLS_RevocationReport rep;
+    good = good && gtls_conn_revocation(m.p.s.conn, &rep) == GTLS_OK && rep.summary == GTLS_REVOCATION_CHECKED &&
+        m.p.s.conn->rev_id_count == 2u;
+  }
   if (good) {
     const Bytes up = pattern(3000, 8), down = pattern(900, 9);
     good = write_and_run(m.p, m.p.c, up, out) && write_and_run(m.p, m.p.s, down, out) && m.p.s.got == up &&
@@ -238,17 +273,20 @@ SweepRun pha_at(long n, TestAlloc & alloc, const ClientCa & ca, const Cred & id,
 TEST(AllocAuthPha, FailingEachAllocationOfAPostHandshakeAuthenticationIsReportedAndLeaksNothing) {
   ClientCa ca("pha-sweep", 0x48);
   std::unique_ptr<Cred> id = ca.leaf();
-  for (bool key_update : {false, true}) {
-    SCOPED_TRACE(key_update ? "a KeyUpdate before the answer" : "the answer at once");
+  for (int variant = 0; variant < 3; variant++) {
+    const bool key_update = variant == 1;
+    const bool revocation = variant == 2;
+    SCOPED_TRACE(key_update ? "a KeyUpdate before the answer" : revocation ? "the answer checked for revocation"
+                                                                           : "the answer at once");
     long base = 0;
     TestAlloc probe;
-    SweepRun clean = pha_at(-1, probe, ca, *id, key_update, &base);
+    SweepRun clean = pha_at(-1, probe, ca, *id, key_update, &base, revocation);
     ASSERT_TRUE(clean.clean) << "the control: with every allocation, the client is authenticated after the handshake";
     EXPECT_EQ(probe.live, 0);
     const long total = probe.count - base;
     TestAlloc again;
     long base2 = 0;
-    ASSERT_TRUE(pha_at(-1, again, ca, *id, key_update, &base2).clean);
+    ASSERT_TRUE(pha_at(-1, again, ca, *id, key_update, &base2, revocation).clean);
     ASSERT_EQ(again.count - base2, total) << "the allocations after the handshake are not the same from run to run";
     ASSERT_EQ(base2, base);
     ASSERT_GT(total, 20) << "a sweep over too few allocations measures nothing";
@@ -257,14 +295,14 @@ TEST(AllocAuthPha, FailingEachAllocationOfAPostHandshakeAuthenticationIsReported
     for (long n = 0; n < total; n++) {
       TestAlloc alloc;
       long b = 0;
-      SweepRun r = pha_at(n, alloc, ca, *id, key_update, &b);
+      SweepRun r = pha_at(n, alloc, ca, *id, key_update, &b, revocation);
       EXPECT_EQ(alloc.live, 0) << "allocation " << n << " of " << total << " leaked";
       EXPECT_FALSE(r.clean) << "allocation " << n << " of " << total << " failed and nothing noticed";
       EXPECT_TRUE(r.any_oom) << "allocation " << n << " of " << total << " failed and nothing reported out-of-memory";
     }
     TestAlloc past;
     long b = 0;
-    EXPECT_TRUE(pha_at(total, past, ca, *id, key_update, &b).clean) << "one past the last allocation fails nothing";
+    EXPECT_TRUE(pha_at(total, past, ca, *id, key_update, &b, revocation).clean) << "one past the last allocation fails nothing";
     EXPECT_EQ(past.live, 0);
   }
 }

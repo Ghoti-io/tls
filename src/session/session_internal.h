@@ -39,6 +39,7 @@
 
 #include "../schedule/schedule_internal.h"
 
+#include <ghoti.io/certificate/revocation.h>
 #include <ghoti.io/certificate/x509.h>
 
 #include <stddef.h>
@@ -66,12 +67,31 @@
  * length and its content octets, and last the client's certificate, which is
  * the rest of the state and never empty. States 1 to 3 carry no identity:
  * they are what a session whose client was not authenticated seals.
+ *
+ * 6 and 7 are 4 and 5 sealed by a server whose revocation check is
+ * configured (context.h): after the policies and before the certificate,
+ * the revocation bound (i64, the last second the session may resume
+ * without a full handshake checking again), the number of identifiers (u8,
+ * 1 to GTLS_REV_IDS_MAX) and each identifier (GCERT_RevocationId, its 105
+ * octets as they are), one for each certificate of the path but the anchor,
+ * the client's own first. 4 and 5 are what a server without that
+ * configuration seals, and what one with it passes over.
  */
 #define GTLS_TICKET_STATE_VERSION 1u
 #define GTLS_TICKET_STATE_VERSION_EARLY 2u
 #define GTLS_TICKET_STATE_VERSION_TLS12 3u
 #define GTLS_TICKET_STATE_VERSION_ID13 4u
 #define GTLS_TICKET_STATE_VERSION_ID12 5u
+#define GTLS_TICKET_STATE_VERSION_REV13 6u
+#define GTLS_TICKET_STATE_VERSION_REV12 7u
+/**
+ * The most certificate identifiers a ticket or a session carries: one for
+ * each certificate of a validated path but the anchor, the leaf and at most
+ * GCERT_X509_CHAIN_MAX intermediates.
+ */
+#define GTLS_REV_IDS_MAX (GCERT_X509_CHAIN_MAX + 1u)
+/** The bytes of one identifier as a ticket or a session carries it. */
+#define GTLS_REV_ID_LEN 105u
 /** The identity's flags byte. */
 #define GTLS_TICKET_POLICY_ANY 0x01u
 #define GTLS_TICKET_POLICY_EXPLICIT 0x02u
@@ -131,7 +151,12 @@ typedef struct GTLS_TicketPlain {
   GCERT_PolicySet policies;         /* the valid policy set; its OIDs point into @p id_block once opened */
   const unsigned char * leaf;       /* the client's certificate: borrowed to seal, into @p id_block once opened */
   size_t leaf_len;
-  unsigned char * id_block;         /* opened: the leaf, then each policy OID, owned (gtls_ticket_plain_release) */
+  /* Its revocation (states 6 and 7); all zero when @p rev is 0. */
+  int rev;                          /* 1: sealed by a server whose revocation check is configured */
+  int64_t rev_bound;                /* the last second it resumes without a full handshake */
+  const GCERT_RevocationId * rev_ids; /* the path's identifiers but the anchor's: borrowed to seal, into @p id_block once opened */
+  size_t rev_id_count;              /* 1 to GTLS_REV_IDS_MAX with @p rev */
+  unsigned char * id_block;         /* opened: the leaf, each policy OID, then the identifiers, owned (gtls_ticket_plain_release) */
 } GTLS_TicketPlain;
 
 /**
@@ -168,12 +193,18 @@ size_t gtls_ticket_sealed_len(const GTLS_TicketPlain * p);
  * encrypted where it lies, so nothing of it is left in the clear on any path.
  * @p p->version says which state is written: 0x0304 a 1.3 one (the PSK,
  * age_add and allowance), 0x0303 a 1.2 one (the master secret and the EMS
- * flag); with @p p->identity, the client's identity follows (states 4 and 5).
+ * flag); with @p p->identity, the client's identity follows (states 4 and 5),
+ * and with @p p->rev also the revocation bound and identifiers, between the
+ * policies and the certificate (states 6 and 7; @p p->rev is not read
+ * without @p p->identity). The identifiers count
+ * toward @p cap and ::GTLS_TICKET_WIRE_MAX like the rest: a state they do
+ * not fit is refused whole, never sealed without them.
  *
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID without a key or for a state that
  *   cannot be encoded (an identity with no certificate, more than
  *   GCERT_X509_POLICY_SET_MAX policies, a policy with no OID or with one
- *   beside any-policy); ::GTLS_ERR_LIMIT when @p cap is too small or the
+ *   beside any-policy, or with @p p->rev no identifiers, more than
+ *   GTLS_REV_IDS_MAX, or one with a serial of no octets or more than 20); ::GTLS_ERR_LIMIT when @p cap is too small or the
  *   ticket would be longer than ::GTLS_TICKET_WIRE_MAX.
  */
 GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,
@@ -241,6 +272,13 @@ struct GTLS_Session {
   size_t ticket_len;
   int client_auth;                  /* 1: the handshake it came from authenticated this client */
   unsigned char client_leaf[32];    /* SHA-256 of the certificate it sent; zero without client_auth */
+  /* What the handshake it came from found of the server's path. */
+  int64_t server_not_after;         /* the earliest notAfter on the path; INT64_MAX when not known (a test's verdict) */
+  unsigned char rev_fp[GTLS_TICKET_FP_LEN]; /* the client's revocation configuration (GTLS_Context::rev_fp) */
+  int rev;                          /* 1: the check was configured, and @p rev_bound and the identifiers hold */
+  int64_t rev_bound;                /* the last second it is offered without a full handshake */
+  GCERT_RevocationId rev_ids[GTLS_REV_IDS_MAX]; /* the path's but the anchor's, the leaf's first */
+  size_t rev_id_count;
 };
 
 /** A zeroed session with room for a ticket of @p ticket_len bytes, or NULL. */

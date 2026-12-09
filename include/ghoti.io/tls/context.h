@@ -348,6 +348,9 @@ typedef enum GTLS_FetchOutcome {
   GTLS_FETCH_UNAVAILABLE   ///< The caller marked it unavailable (::gtls_conn_revocation_unavailable), or handed in an answer over its bound, which counts as unavailable.
 } GTLS_FetchOutcome;
 
+/** The interval ::GTLS_ContextConfig::revocation_recheck of 0 stands for: an hour. */
+#define GTLS_REVOCATION_RECHECK_DEFAULT 3600u
+
 /** The most locally trusted OCSP responders a context takes (::GTLS_ContextConfig::revocation_responders). */
 #define GTLS_REVOCATION_RESPONDERS_MAX 16u
 /** Room in ::GTLS_RevocationReport for a whole path: every certificate a chain can hold, and the anchor. */
@@ -817,7 +820,7 @@ typedef struct GTLS_ContextConfig {
    * on its delegated responder's status or the budget cut it short). A
    * certificate with no usable evidence is what ::revocation_mode decides.
    * ::gtls_conn_revocation reports the outcome. A resumed handshake receives
-   * no chain and checks nothing.
+   * no chain, and is checked by what its session sealed (below).
    *
    * **A server** that asks for client certificates (::client_auth) checks
    * the path of a chain the client sends in the handshake the same way,
@@ -834,9 +837,35 @@ typedef struct GTLS_ContextConfig {
    * ::GTLS_CLIENT_AUTH_REQUEST as under ::GTLS_CLIENT_AUTH_REQUIRE: a chain
    * that was sent and fails is never treated as no chain. A client leaf's
    * must-staple is reported (GTLS_RevocationReport::must_staple), not
-   * enforced. A chain sent in answer to a post-handshake request is not
-   * checked for revocation yet, so a server with ::post_handshake_auth that
-   * sets any of these is ::GTLS_ERR_UNSUPPORTED.
+   * enforced. A chain sent in answer to a post-handshake request
+   * (::post_handshake_auth) is checked the same way, with the same
+   * settings, once that answer's Finished has verified and before
+   * ::peer_policy sees it: its CertificateRequest carries `status_request`
+   * as the handshake's does, and with ::revocation_fetch on the check may
+   * wait for the caller's fetch while the connection carries on (conn.h).
+   * A refusal there fails the connection with the same results and alerts.
+   *
+   * **Resumption, both roles and both versions.** What a full handshake (or
+   * a post-handshake authentication) checked is sealed with the session it
+   * makes: a server's ticket carrying its client's identity, and a client's
+   * session. Each holds the identifier (::GCERT_RevocationId) of every
+   * certificate of the peer's path but the anchor, and a revocation bound:
+   * the earliest time the evidence that decided the path stops being fresh
+   * (GTLS_RevocationOutcome::expires), and, when a certificate was left
+   * unchecked under ::GTLS_REVOCATION_SOFT, no later than the handshake's
+   * time plus ::revocation_recheck. A client's session also holds the
+   * earliest notAfter of the server's path. The ticket or session is bound
+   * to these settings too (mode, scope, policy, local responders, limits,
+   * fetching and ::revocation_recheck): one made under other settings, past
+   * its bound or its notAfter, or with a certificate that ::revocation_store
+   * now holds evidence of revocation for (::gcert_revstore_may_be_revoked),
+   * is passed over quietly, and the handshake is a full one, which checks
+   * again (and refuses a revoked certificate). A server passes over such a
+   * ticket when it is presented; a client does not offer such a session
+   * (::gtls_conn_set_session). A path certificate that cannot be identified
+   * (a serial longer than 20 octets, RFC 5280 section 4.1.2.2) leaves the
+   * connection with nothing to resume: no ticket carries the identity
+   * (::gtls_conn_ticket_withheld), and a client keeps no session.
    * @{ */
   GTLS_RevocationMode revocation_mode; ///< ::GTLS_REVOCATION_SOFT (0, the default) or ::GTLS_REVOCATION_HARD; anything else is ::GTLS_ERR_INVALID. There is no mode that skips the check.
   GTLS_RevocationScope revocation_scope; ///< ::GTLS_REVOCATION_SCOPE_PATH (0, the default) or ::GTLS_REVOCATION_SCOPE_LEAF, which does not meet NIST SP 800-52r2 3.5.1 or 4.5.1; anything else is ::GTLS_ERR_INVALID.
@@ -891,6 +920,18 @@ typedef struct GTLS_ContextConfig {
    * takes from the caller (::GTLS_RevocationWant::max_crl_bytes).
    */
   const GCERT_Limits * revocation_limits;
+  /**
+   * Seconds a session stays resumable after a handshake that left a
+   * certificate in scope unchecked under ::GTLS_REVOCATION_SOFT: the
+   * revocation bound it seals is no later than the handshake's time plus
+   * this, after which a resumption is passed over and the full handshake
+   * checks again. 0, the default, is ::GTLS_REVOCATION_RECHECK_DEFAULT (an
+   * hour). At most ::GTLS_TICKET_LIFETIME_MAX (::GTLS_ERR_INVALID above
+   * it); a server's is also held to its own ticket lifetime
+   * (::ticket_lifetime): a longer interval is clamped to it, which changes
+   * nothing, since no ticket outlives its lifetime.
+   */
+  uint32_t revocation_recheck;
   /** @} */
   /**
    * OCSP responses this end staples for its own certificates (status.h).
@@ -960,12 +1001,9 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   mode or scope, a revocation policy that sets ::GCERT_RevocationPolicy::soft_fail
  *   or a negative skew or age, or a responder list that is NULL with a
  *   count, longer than ::GTLS_REVOCATION_RESPONDERS_MAX or holds a NULL
- *   responder;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or for a server with
- *   ::GTLS_ContextConfig::post_handshake_auth that sets a revocation
- *   setting, whatever its ::GTLS_ContextConfig::client_auth (a chain sent
- *   after the handshake is not checked for revocation yet; refused before
- *   the values are judged);
+ *   responder, or a ::GTLS_ContextConfig::revocation_recheck above
+ *   ::GTLS_TICKET_LIFETIME_MAX;
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field;
  *   ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the

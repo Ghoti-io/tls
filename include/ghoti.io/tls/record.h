@@ -299,13 +299,17 @@ GTLS_API GTLS_Result gtls_conn_key_update(GTLS_Conn * conn, int request_peer);
  *
  * Queues a CertificateRequest with a fresh random 32-byte context and the
  * lists and hints of the handshake's request (context.h, client
- * authentication). The connection carries on: application data and
+ * authentication), `status_request` among them, so that a client may staple
+ * its chain's OCSP responses. The connection carries on: application data and
  * KeyUpdates may come before the client's answer, and the answer may take
  * any time (a client may prompt its user). ::gtls_conn_client_auth reports
  * ::GTLS_CLIENT_AUTH_PENDING until it is in, then:
  *
- * - a chain, its CertificateVerify, Finished and ::GTLS_ContextConfig::peer_policy
- *   all passing: ::GTLS_CLIENT_AUTH_AUTHENTICATED, the chain reported by
+ * - a chain, its CertificateVerify, Finished, its revocation check (conn.h,
+ *   ::gtls_conn_revocation: with fetching on it may wait for the caller's
+ *   fetch while the connection carries on) and
+ *   ::GTLS_ContextConfig::peer_policy all passing:
+ *   ::GTLS_CLIENT_AUTH_AUTHENTICATED, the chain reported by
  *   ::gtls_conn_peer_certificate and ::gtls_conn_peer_chain (with
  *   ::GTLS_PeerChain::post_handshake set) from then on, and tickets issued
  *   after it carry the identity (::GTLS_ContextConfig::ticket_count more
@@ -314,8 +318,8 @@ GTLS_API GTLS_Result gtls_conn_key_update(GTLS_Conn * conn, int request_peer);
  *   ::GTLS_CLIENT_AUTH_DECLINED and the connection goes on; under
  *   ::GTLS_CLIENT_AUTH_REQUIRE the connection fails with
  *   ::GTLS_ERR_CERT_REQUIRED and `certificate_required`;
- * - a refused chain, CertificateVerify, policy or context: the connection
- *   fails with the handshake's results and alerts, and
+ * - a refused chain, CertificateVerify, revocation check, policy or context:
+ *   the connection fails with the handshake's results and alerts, and
  *   ::GTLS_CLIENT_AUTH_REFUSED;
  * - a Finished that does not verify: the connection fails with
  *   ::GTLS_ERR_FINISHED and `decrypt_error`, and the status stays

@@ -182,9 +182,22 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   and no usable evidence under hard mode `certificate_unknown`, under
   request mode as under require. Its TLS 1.3 CertificateRequest asks for
   staples. A client leaf's must-staple is reported, not enforced. A chain
-  sent after the handshake is not checked for revocation yet, so a server
-  context with `post_handshake_auth` refuses the revocation settings
-  (`GTLS_ERR_UNSUPPORTED`).
+  sent after the handshake (post-handshake authentication) is checked the
+  same way before it is reported: its request asks for staples and a client
+  of this library staples, and with `revocation_fetch` the check waits for
+  the caller's fetch while the connection carries on, application data
+  flowing both ways.
+- **Revocation across resumption** (both roles, both versions): a client's
+  session and a server's identity ticket seal the check's bound (the
+  earliest expiry of the evidence that found the path good, and no later
+  than the handshake plus `revocation_recheck` when a certificate was left
+  unchecked) and the `GCERT_RevocationId` of each certificate of the path
+  but the anchor, under a fingerprint of the revocation settings. Past the
+  bound, with an identifier the `revocation_store` now shows revoked, or
+  under other revocation settings, the session is passed over and a full
+  handshake checks the path again; a client also offers no session past the
+  earliest notAfter of the server's path. A ticket the identifiers do not
+  fit is withheld whole.
 - **OCSP stapling from this end** (`status.h`): a thread-safe
   `GTLS_StatusStore` holds an OCSP response for each certificate of this
   end's identities. `gtls_status_store_set` checks a response against the
@@ -405,9 +418,13 @@ of its client's path.
 **Built (2026-12-09):** fetching revocation evidence by suspending the
 handshake, in both roles, both versions and both interfaces.
 
+**Built (2026-12-09):** revocation across resumption in both roles and both
+versions (the bound and the identifiers sealed in sessions and identity
+tickets, the session blob at version 4), and the revocation check of a chain
+sent after the handshake, with staples and fetching.
+
 **Not built, in the order they are planned:** the `http`
-adapter; the rest of revocation in the handshake (checking a chain sent
-after the handshake); QUIC
+adapter; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

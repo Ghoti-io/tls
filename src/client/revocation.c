@@ -385,6 +385,71 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
   return *result == GTLS_OK ? REV_GO_ON : REV_REFUSE;
 }
 
+/* ------------------------------------------------------ what is sealed */
+
+_Static_assert(REV_PATH_MAX - 1u == GTLS_REV_IDS_MAX, "every certificate of a path but the anchor has its identifier");
+
+/** @p now plus @p seconds, saturating. */
+static int64_t rev_later(int64_t now, uint32_t seconds) {
+  return now > INT64_MAX - (int64_t)seconds ? INT64_MAX : now + (int64_t)seconds;
+}
+
+/**
+ * Once the check has let the path through at @p now: what a ticket or a
+ * session made on this connection seals of it (GTLS_Conn::rev_ready). For a
+ * context whose check is not configured, no bound and no identifiers (a
+ * session resumes as before revocation was sealed). For one whose check is,
+ * the identifier of each certificate but the anchor, and the bound: the
+ * earliest time the evidence that found a certificate good stops being
+ * fresh, and, when a certificate in scope was left unchecked (soft fail),
+ * no later than @p now plus the recheck interval. A certificate
+ * ::gcert_revocation_id cannot identify leaves the connection nothing
+ * resumable to make (GTLS_Conn::rev_unidentified); a failure of the call
+ * for want of memory does too, since nothing about the path changes if it
+ * is tried again.
+ */
+static void rev_seal(GTLS_Conn * c, const RevPath * p, const GTLS_RevocationReport * report,
+    int64_t now) {
+  const GTLS_Context * x = c->context;
+  const int64_t recheck = rev_later(now, x->rev_recheck);
+  int64_t bound = INT64_MAX;
+  int contributed = 0;
+  size_t i;
+
+  c->rev_ready = 1;
+  c->rev_unidentified = 0;
+  c->rev_id_count = 0;
+  memset(c->rev_ids, 0, sizeof c->rev_ids);
+  c->rev_bound = INT64_MAX;
+  if (!x->rev_configured) {
+    return;
+  }
+  if (p->n < 2u || p->n - 1u > GTLS_REV_IDS_MAX) {
+    c->rev_unidentified = 1; /* a path is at least a leaf and an anchor */
+    return;
+  }
+  for (i = 0; i + 1u < p->n; i++) {
+    if (gcert_revocation_id(&p->path[i], &p->path[i + 1u], &c->rev_ids[i]) != GCERT_OK) {
+      c->rev_unidentified = 1;
+    }
+  }
+  c->rev_id_count = p->n - 1u;
+  for (i = 0; i + 1u < p->n && i < report->count; i++) {
+    const GTLS_RevocationOutcome * o = &report->outcome[i];
+    int64_t until;
+
+    if (o->status == GCERT_OUTCOME_NOT_CHECKED) {
+      continue; /* outside the check's scope */
+    }
+    until = o->status == GCERT_OUTCOME_GOOD && o->expires != 0 ? o->expires : recheck;
+    if (until < bound) {
+      bound = until;
+    }
+    contributed = 1;
+  }
+  c->rev_bound = contributed ? bound : recheck;
+}
+
 /** Fail the connection on a refusal; a failure of the check itself reports nothing it found. */
 static GTLS_Result rev_refuse(GTLS_Conn * c, GTLS_Result result, unsigned alert) {
   if (alert == GTLS_ALERT_NONE) {
@@ -469,7 +534,9 @@ void gtls_conn_revocation_drop(GTLS_Conn * c) {
 }
 
 int gtls_conn_suspended(const GTLS_Conn * c) {
-  return c->rev_wait != NULL;
+  /* A post-handshake check's wait suspends no handshake: the connection is
+   * connected, and what comes meanwhile is processed as it comes. */
+  return c->rev_wait != NULL && c->rev_wait->cont != GTLS_REV_SERVER_PHA;
 }
 
 size_t gtls_conn_hold_bound(const GTLS_Conn * c) {
@@ -747,6 +814,9 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont
       alert = GTLS_ALERT_NONE;
     }
   }
+  if (decided == REV_GO_ON) {
+    rev_seal(c, &p, c->revocation, now);
+  }
   gcert_revocation_result_free(r);
   rev_path_free(c, &p);
   if (result != GTLS_OK) {
@@ -846,6 +916,8 @@ static GTLS_Result rev_continue(GTLS_Conn * c, unsigned cont, const unsigned cha
       return gtls_server13_after_revocation(c, now);
     case GTLS_REV_SERVER12:
       return gtls_server12_after_revocation(c, now);
+    case GTLS_REV_SERVER_PHA:
+      return gtls_server_pha_after_revocation(c, now);
     default:
       return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
   }
@@ -923,7 +995,9 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
   if (result == GTLS_OK) {
     report = c->revocation;
     memset(report, 0, sizeof *report);
-    (void)rev_judge(c, &p, r, 0, &result, &alert);
+    if (rev_judge(c, &p, r, 0, &result, &alert) == REV_GO_ON) {
+      rev_seal(c, &p, report, now);
+    }
     report->checks = w->first_checks + r->checks;
     for (i = 0; i < w->count; i++) {
       GTLS_RevocationOutcome * o = &report->outcome[w->want[i].position];
@@ -982,7 +1056,11 @@ GTLS_Result gtls_conn_revocation(const GTLS_Conn * c, GTLS_RevocationReport * ou
   if (c->state != GTLS_STATE_CONNECTED) {
     return GTLS_OK;
   }
-  if (c->revocation != NULL) {
+  /* A chain answering a post-handshake request is reported with its
+   * outcome once its check and the policy have passed: until then, what
+   * was reported before the request (which no chain of the handshake
+   * made, since a server with an identity asks for none). */
+  if (c->revocation != NULL && !gtls_conn_pha_unreported(c)) {
     *out = *c->revocation;
   } else if (c->resumed) {
     out->summary = GTLS_REVOCATION_RESUMED;

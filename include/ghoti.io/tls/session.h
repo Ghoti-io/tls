@@ -45,8 +45,12 @@
  * ::gtls_session_free wipes.
  *
  * A session is for the host name and the hash of the cipher suite it was
- * issued for, and a connection refuses it for any other. **It is bound to
- * nothing else.** In particular it is not bound to the trust store or the
+ * issued for, and a connection refuses it for any other. It also carries
+ * what the handshake learned of the server's path: the earliest notAfter on
+ * it, and, under a revocation check (::GTLS_ContextConfig::revocation_mode),
+ * when the check is due again and the identifier of each certificate but the
+ * anchor (below). **It is bound to nothing else.** In particular it is not
+ * bound to the trust store or the
  * verification hook that authenticated the connection it came from: a resumed
  * connection sends no certificate and runs no chain check, so a session
  * carried to a connection with a different (or looser) trust configuration
@@ -72,6 +76,26 @@
  * ::gtls_conn_resumed says which happened. A ticket whose *binder* is wrong is
  * an error, and fatal (RFC 8446 section 4.2.11.2): whoever sent it did not know
  * the PSK.
+ *
+ * **Revocation across resumption.** A resumed handshake has no chain to
+ * check, so what the full handshake's check found is sealed for it: by a
+ * client into its session, by a server into a ticket that carries its
+ * client's identity (context.h). That is the bound (the earliest time the
+ * evidence that found a certificate good stops being fresh, and no later
+ * than the handshake's time plus ::GTLS_ContextConfig::revocation_recheck
+ * when a certificate was left unchecked) and each certificate's
+ * GCERT_RevocationId, with a fingerprint of the revocation configuration.
+ * Past the bound, with an identifier the context's
+ * ::GTLS_ContextConfig::revocation_store now holds evidence of revocation
+ * for (::gcert_revstore_may_be_revoked: a hit is not a verdict, only a
+ * reason to check), or under another revocation configuration, the session
+ * is passed over without an error and the handshake is a full one, which
+ * checks the path anew: a client does not offer it (::gtls_conn_set_session
+ * returns ::GTLS_OK and offers nothing), a server does not accept it. A
+ * client also offers no session past the earliest notAfter of the server's
+ * path, with a revocation check or without. A context with no revocation
+ * setting seals none of this but the notAfter, and resumes what it made
+ * before.
  *
  * Early data (0-RTT) rides on a ticket whose state carries an allowance:
  * ::GTLS_ContextConfig::max_early_data, and for a server the replay decision
@@ -201,10 +225,12 @@ GTLS_API GTLS_Result gtls_session_info(const GTLS_Session * session,
 /**
  * @brief Write the session as bytes a later process can hand to ::gtls_session_parse.
  *
- * Version 3: a version byte, the fields (the protocol version among them),
+ * Version 4: a version byte, the fields (the protocol version among them),
  * the secret (a TLS 1.3 session's PSK, a TLS 1.2 session's master secret), a
  * TLS 1.2 session's id, the ticket, whether the session authenticated the
- * client and the SHA-256 of the certificate it sent, and a SHA-256 digest of all of it that
+ * client and the SHA-256 of the certificate it sent, the earliest notAfter
+ * of the server's path, the revocation configuration's fingerprint, the
+ * revocation bound and identifiers (none without a check), and a SHA-256 digest of all of it that
  * catches damage (it is not a MAC: whoever can write the blob can write the
  * digest, and whoever can read it has the secret). The caller protects the
  * blob.
@@ -234,10 +260,14 @@ GTLS_API GTLS_Result gtls_session_serialize(const GTLS_Session * session,
  *   a secret of the wrong size for the suite, a TLS 1.2 session with both a
  *   ticket and a session id or neither, a received time so late that adding
  *   the lifetime would overflow, a client-authentication flag other than 0
- *   or 1, or a certificate digest without it); ::GTLS_ERR_UNSUPPORTED (a blob version
+ *   or 1, or a certificate digest without it, a revocation flag other than 0
+ *   or 1, a bound or an identifier without it, none or more than a path has
+ *   with it, or an identifier whose serial is not 1 to 20 octets);
+ *   ::GTLS_ERR_UNSUPPORTED (a blob version
  *   this library does not read, checked before the length: version 1, the
  *   layout before TLS 1.2 sessions; version 2, the layout before a session
- *   recorded its client's identity; or one it never wrote); ::GTLS_ERR_LIMIT;
+ *   recorded its client's identity; version 3, the layout before it recorded
+ *   the server's path; or one it never wrote); ::GTLS_ERR_LIMIT;
  *   ::GTLS_ERR_INVALID (@p data or @p out NULL); ::GTLS_ERR_OOM.
  */
 GTLS_API GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,

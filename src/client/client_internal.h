@@ -168,6 +168,15 @@ struct GTLS_Context {
   GCERT_RevocationStore * revocation_store;
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count;
+  /* Resumption (context.h): whether any revocation setting is not its
+   * default, which is what makes tickets and sessions carry a revocation
+   * bound and the path's identifiers; the interval a soft verdict that left
+   * a certificate unchecked stays resumable for (a server's held to its
+   * ticket lifetime); and the fingerprint of every revocation setting, which
+   * a client's sessions carry and a server's identity fingerprint covers. */
+  int rev_configured;
+  uint32_t rev_recheck;
+  unsigned char rev_fp[GTLS_TICKET_FP_LEN];
   /* What this end staples for its own certificates (status.h); borrowed. */
   GTLS_StatusStore * status_store;
   /* A server with a mode: the fingerprint its tickets with a client's
@@ -364,7 +373,8 @@ typedef enum GTLS_PhaState {
   GTLS_PHA_NONE = 0,      /* no request outstanding */
   GTLS_PHA_WAIT_CERT,     /* request sent; wants the client's Certificate */
   GTLS_PHA_WAIT_CV,       /* a chain came; wants its CertificateVerify */
-  GTLS_PHA_WAIT_FIN       /* wants the client's Finished */
+  GTLS_PHA_WAIT_FIN,      /* wants the client's Finished */
+  GTLS_PHA_WAIT_REVOCATION /* the answer is whole; its chain's revocation check is suspended for evidence the caller fetches */
 } GTLS_PhaState;
 
 /** Which interface a connection is driven through; the first call decides. */
@@ -499,8 +509,20 @@ struct GTLS_Conn {
   int peer_has_path;
   GCERT_PolicySet peer_policies;
   int peer_from_ticket;             /* server: @p peer is a resumed identity, the leaf then the policy OIDs, with no path */
-  int64_t peer_not_after;           /* server: the earliest notAfter on the client's validated path, or the ticket's */
-  int peer_not_after_known;         /* server: @p peer_not_after was read from the validated path (tickets need it; revocation does not) */
+  int64_t peer_not_after;           /* the earliest notAfter on the peer's validated path, or the resumed ticket's or session's */
+  int peer_not_after_known;         /* @p peer_not_after was read from the validated path, or came with the ticket or session resumed (tickets and sessions need it; revocation does not) */
+  /* What a ticket (a server's, carrying its client's identity) or a session
+   * (a client's) made on this connection seals of the peer's revocation
+   * (revocation.c): set once the check has let the path through, or from
+   * the ticket or session resumed. Without @p rev_ready a context whose
+   * check is configured makes nothing resumable, nor with
+   * @p rev_unidentified (a path certificate ::gcert_revocation_id could not
+   * identify). */
+  int rev_ready;
+  int rev_unidentified;
+  int64_t rev_bound;                /* INT64_MAX for a context whose check is not configured */
+  GCERT_RevocationId rev_ids[GTLS_REV_IDS_MAX]; /* the path's but the anchor's, the leaf's first */
+  size_t rev_id_count;
   /* The OCSP responses the peer stapled, back to back, by the index of the
    * certificate each came with in @p peer (1.3: each entry's; 1.2, a
    * client's only: the CertificateStatus, for the leaf), and the revocation
@@ -535,7 +557,7 @@ struct GTLS_Conn {
   GTLS_StapleReport staple_pending; /* client: its answer's, made the report once its Finished is queued */
   int status_asked;
   int cr_status_asked;              /* server: the outstanding request asked the client for staples */
-  int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2) for max_ticket_bytes */
+  int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2), for max_ticket_bytes or an identity that could not be sealed; client: a session was not kept, for a server path that could not be identified */
 
   /* The handshake messages as sent and received, for a TLS 1.2
    * CertificateVerify (RFC 5246 section 7.4.8), held only while one may be
@@ -717,6 +739,10 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont
 #define GTLS_REV_CLIENT12 2u
 #define GTLS_REV_SERVER13 3u
 #define GTLS_REV_SERVER12 4u
+/* A server's check of the chain answering its post-handshake request
+ * (TLS 1.3): the connection is connected, and records keep being processed
+ * while it waits (::gtls_conn_suspended is 0 for it). */
+#define GTLS_REV_SERVER_PHA 5u
 
 /**
  * The rest of each handler after the revocation check, run by
@@ -729,6 +755,20 @@ GTLS_Result gtls_client13_after_revocation(GTLS_Conn * c, const unsigned char * 
 GTLS_Result gtls_client12_after_revocation(GTLS_Conn * c, int64_t now);
 GTLS_Result gtls_server13_after_revocation(GTLS_Conn * c, int64_t now);
 GTLS_Result gtls_server12_after_revocation(GTLS_Conn * c, int64_t now);
+GTLS_Result gtls_server_pha_after_revocation(GTLS_Conn * c, int64_t now);
+
+/**
+ * Take what a resumed client session sealed of the server's path (its
+ * notAfter, revocation bound and identifiers) into the connection, for the
+ * sessions the resumed handshake makes (client.c, at the resumption).
+ */
+void gtls_client_resumed_revocation(GTLS_Conn * c);
+
+/**
+ * 1 when the post-handshake answer's chain is not yet reported: its
+ * messages are still coming, or its revocation check waits.
+ */
+int gtls_conn_pha_unreported(const GTLS_Conn * c);
 
 /**
  * A server's acceptance of its client's chain once the revocation check has
@@ -740,7 +780,8 @@ GTLS_Result gtls_server_accept_client(GTLS_Conn * c);
 GTLS_Result gtls_server_client_refused(GTLS_Conn * c, GTLS_Result result);
 
 /**
- * 1 when the handshake is suspended for revocation evidence. While it is,
+ * 1 when the handshake is suspended for revocation evidence (not a post-
+ * handshake check's suspension, under which records keep flowing). While it is,
  * ::gtls_conn_hold keeps what is fed (@p epoch is the message interface's,
  * or GTLS_EPOCH_COUNT for the stream's bytes), counting each message
  * feed's bytes and each record's payload, never less than
@@ -821,11 +862,21 @@ int gtls_conn_identity_known(const GTLS_Conn * c);
  * Whether an opened ticket's session may resume as far as the client's
  * identity goes: under ::GTLS_CLIENT_AUTH_REQUIRE only one with an identity;
  * one with an identity only on a server with a mode, until the earliest
- * notAfter on its path, and under the configuration fingerprint it was
- * sealed with.
+ * notAfter on its path, under the configuration fingerprint it was sealed
+ * with, and as far as its revocation goes (gtls_revocation_resumable).
  */
 int gtls_server_identity_resumable(const GTLS_Conn * c, const GTLS_TicketPlain * t,
     int64_t now);
+/**
+ * Whether a session that sealed revocation @p rev (a bound and @p count
+ * identifiers) may resume under context @p x at @p now, either role: only a
+ * session that sealed one under a context whose check is configured, and
+ * none otherwise; until the bound; and while @p x's store holds no evidence
+ * that one of the certificates may be revoked
+ * (::gcert_revstore_may_be_revoked). 0 passes it over for a full handshake.
+ */
+int gtls_revocation_resumable(const GTLS_Context * x, int rev, int64_t bound,
+    const GCERT_RevocationId * ids, size_t count, int64_t now);
 /**
  * Take the identity of an opened ticket that resumes as the peer's: its
  * block moves to the connection (the leaf, then the policies), with no path.
@@ -871,7 +922,7 @@ void gtls_conn_raw_drop(GTLS_Conn * c);
 GTLS_Result gtls_server_on_pha_message(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now);
 GTLS_Result gtls_client_on_pha_request(GTLS_Conn * c, const unsigned char * msg,
-    size_t msg_len);
+    size_t msg_len, int64_t now);
 /** 1 for a server between the client's Certificate and its Finished, where nothing else may come. */
 int gtls_conn_pha_answer_open(const GTLS_Conn * c);
 /** 1 when ALPN selected HTTP/2, under which RFC 8740 section 3 forbids post-handshake authentication. */

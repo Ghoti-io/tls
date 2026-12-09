@@ -386,9 +386,10 @@ GTLS_API int gtls_conn_extended_master_secret(const GTLS_Conn * conn);
  *
  * On a server that asked for a certificate after the handshake
  * (::gtls_conn_request_client_auth), the chain the client answers with is
- * reported the same way: only once its CertificateVerify, Finished and the
- * policy callback have passed; while the answer is half-read, this reports
- * what it did before the request.
+ * reported the same way: only once its CertificateVerify, Finished, its
+ * revocation check and the policy callback have passed; while the answer
+ * is half-read, or its check waits for evidence the caller fetches, this
+ * reports what it did before the request.
  *
  * A resumed connection had no Certificate. On a client its length is 0. On a
  * server that resumed a session whose client was authenticated, it is the
@@ -454,9 +455,20 @@ GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain
  * under TLS 1.3 after the server's Finished, and a server's after the
  * client's Finished, all before the handshake completes. A
  * ::GTLS_PeerPolicyFn, which runs in between, sees the same report through
- * ::GTLS_PeerChain::revocation. A chain a client sends in answer to a
- * post-handshake request is not checked for revocation yet: the report
- * stays what the handshake left.
+ * ::GTLS_PeerChain::revocation. A resumed handshake is bounded by what the
+ * full handshake's check sealed into its session or ticket instead (see
+ * session.h, revocation across resumption).
+ *
+ * A chain a client sends in answer to a post-handshake request
+ * (::gtls_conn_request_client_auth) is checked the same way, once its
+ * CertificateVerify and Finished have verified and before the policy
+ * callback: its staples (the request asks for them), the store, the local
+ * responders, and with fetching on the evidence the caller fetches (below).
+ * A revoked chain fails the connection with `certificate_revoked`, one left
+ * unchecked under ::GTLS_REVOCATION_HARD with `certificate_unknown`, and an
+ * unsatisfactory staple with `bad_certificate`. The report is that check's
+ * from when the chain is reported (::gtls_conn_peer_certificate), and what
+ * it was before the request until then.
  *
  * On a failed connection it reports what the check found, if it ran: the
  * outcome that refused the handshake (::GTLS_RevocationReport::result is the
@@ -539,6 +551,18 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  * new bytes are taken until the caller has read below that bound again. A
  * close_notify that was held is read then, so ::gtls_conn_stream_eof
  * afterwards finds the closure.
+ *
+ * **After the handshake** a server's check of a chain answering its
+ * post-handshake request (TLS 1.3 over the record stream only) waits the
+ * same way, with the same wants, answers and resume, but the connection is
+ * connected and carries on: records keep being read and processed as they
+ * come, application data flows both ways, KeyUpdates are answered,
+ * ::gtls_conn_close closes it, and a second request is refused as while any
+ * request is outstanding. ::gtls_conn_client_auth reports
+ * ::GTLS_CLIENT_AUTH_PENDING, and the new chain, its outcome and the
+ * identity stay unreported until the resume's verdict; tickets that carry
+ * the identity follow it. A refusal on resume fails the connection as it
+ * would have at once.
  *
  * The message interface is the one a QUIC stack drives, and suspends the
  * same way: the CRYPTO data it hands to ::gtls_conn_feed is held, and no
@@ -773,6 +797,14 @@ GTLS_API GTLS_Result gtls_conn_client_auth(const GTLS_Conn * conn,
  * `session_ticket` extension as the first did (RFC 8446 section 4.1.2 lets it
  * change nothing else), which a TLS 1.3 server ignores.
  *
+ * A session that is good otherwise is **passed over**, with ::GTLS_OK and
+ * nothing offered, so that the handshake is a full one that checks the
+ * server's path anew: past the earliest notAfter of that path (the notAfter
+ * itself is inside); made under another revocation configuration than this
+ * context's; or, under a revocation check, past the bound its check sealed
+ * or with an identifier this context's ::GTLS_ContextConfig::revocation_store
+ * now holds evidence of revocation for (session.h).
+ *
  * @param session The session, from ::gtls_conn_session or ::gtls_session_parse.
  * @param unix_time Seconds since 1970-01-01 UTC, now.
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a server connection, one already
@@ -801,16 +833,21 @@ GTLS_API int gtls_conn_resumed(const GTLS_Conn * conn);
 /**
  * @brief 1 when a server issued no ticket on this connection (TLS 1.3), or
  * sent the one it promised empty (TLS 1.2, RFC 5077 section 3.3), because it
- * could not carry the client's identity.
+ * could not carry the client's identity; or when a client kept no session
+ * because it could not carry what its revocation check sealed.
  *
  * A ticket of a session whose client was authenticated carries the client's
- * certificate (context.h, client authentication), and one longer than
+ * certificate (context.h, client authentication), and under a revocation
+ * check also its bound and the identifier of each certificate of the path
+ * but the anchor (105 octets each, session.h); one longer than
  * ::GTLS_Limits::max_ticket_bytes (or than the 65535 bytes a NewSessionTicket
- * holds) is withheld rather than issued without the identity, which would
- * resume the client as anonymous. The handshake completes either way; the
- * client gets a full handshake next time. Raise ::GTLS_Limits::max_ticket_bytes
- * or issue smaller client certificates to resume them. 0 otherwise, and on a
- * client.
+ * holds) is withheld whole rather than issued without them, which would
+ * resume the client as anonymous or unchecked. The handshake completes
+ * either way; the client gets a full handshake next time. Raise
+ * ::GTLS_Limits::max_ticket_bytes or issue smaller client certificates to
+ * resume them. A path with a certificate GCERT_RevocationId cannot identify
+ * leaves either end nothing resumable to make, and says so here too. 0
+ * otherwise.
  */
 GTLS_API int gtls_conn_ticket_withheld(const GTLS_Conn * conn);
 

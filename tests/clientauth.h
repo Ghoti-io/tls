@@ -226,11 +226,13 @@ struct Policy {
   int verdict = 1;
   GTLS_PeerChain seen;
   std::vector<Bytes> chain;
+  GTLS_RevocationSummary revocation_summary = GTLS_REVOCATION_NOT_RUN;   /* what peer->revocation said, if anything */
   static int fn(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
     Policy * self = static_cast<Policy *>(user);
     (void)conn;
     self->calls++;
     self->seen = *peer;
+    self->revocation_summary = peer->revocation != nullptr ? peer->revocation->summary : GTLS_REVOCATION_NOT_RUN;
     self->chain.clear();
     for (size_t i = 0; i < peer->count; i++) {
       self->chain.emplace_back(peer->der[i], peer->der[i] + peer->der_len[i]);

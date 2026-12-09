@@ -40,10 +40,12 @@
 
 #include <string.h>
 
-/* The blob's layout version. 1 was the layout before TLS 1.2 sessions and 2
- * the layout before a session recorded its client's identity; each is
- * refused as GTLS_ERR_UNSUPPORTED, never read as this one. */
-#define SESSION_VERSION 3u
+/* The blob's layout version. 1 was the layout before TLS 1.2 sessions, 2
+ * the layout before a session recorded its client's identity, and 3 the
+ * layout before it recorded the server's path (its notAfter and its
+ * revocation); each is refused as GTLS_ERR_UNSUPPORTED, never read as this
+ * one. */
+#define SESSION_VERSION 4u
 
 GTLS_Session * gtls_session_alloc(const GTLS_Allocator * allocator, size_t ticket_len) {
   GTLS_Session * s = gcu_allocator_calloc(allocator, 1, sizeof *s);
@@ -52,6 +54,7 @@ GTLS_Session * gtls_session_alloc(const GTLS_Allocator * allocator, size_t ticke
     return NULL;
   }
   s->allocator = allocator;
+  s->server_not_after = INT64_MAX; /* unknown until a handshake says */
   s->ticket = gcu_allocator_malloc(allocator, ticket_len == 0 ? 1u : ticket_len);
   if (s->ticket == NULL) {
     gcu_allocator_free(allocator, s);
@@ -103,6 +106,12 @@ GTLS_Session * gtls_session_copy(const GTLS_Allocator * allocator, const GTLS_Se
   memcpy(s->ticket, from->ticket, from->ticket_len);
   s->client_auth = from->client_auth;
   memcpy(s->client_leaf, from->client_leaf, sizeof s->client_leaf);
+  s->server_not_after = from->server_not_after;
+  memcpy(s->rev_fp, from->rev_fp, sizeof s->rev_fp);
+  s->rev = from->rev;
+  s->rev_bound = from->rev_bound;
+  s->rev_id_count = from->rev_id_count <= GTLS_REV_IDS_MAX ? from->rev_id_count : 0u;
+  memcpy(s->rev_ids, from->rev_ids, s->rev_id_count * sizeof s->rev_ids[0]);
   return s;
 }
 
@@ -128,13 +137,18 @@ GTLS_Result gtls_session_info(const GTLS_Session * s, GTLS_SessionInfo * info) {
 
 /* ------------------------------------------------------------ serialising */
 
-/* version 3: u8 version, u16 protocol version, u16 suite, u32 lifetime,
+/* version 4: u8 version, u16 protocol version, u16 suite, u32 lifetime,
  * u32 age_add, u32 max_early_data, i64 received, u8 ems, u8 host_len, host,
  * u8 alpn_len, alpn, u8 secret_len, secret (the PSK of a 1.3 session, the
  * master secret of a 1.2 one), u8 sid_len, sid, u16 ticket_len, ticket, u8
  * client_auth (0 or 1), the 32-byte SHA-256 of the client's certificate (zero
- * without client_auth), then the SHA-256 of everything before it. */
+ * without client_auth), i64 the server path's earliest notAfter, the 32-byte
+ * revocation fingerprint, u8 rev (0 or 1), i64 the revocation bound, u8 the
+ * number of identifiers (0 without rev, else 1 to GTLS_REV_IDS_MAX) and each
+ * identifier's 105 octets (both zero without rev), then the SHA-256 of
+ * everything before it. */
 #define IDENTITY_LEN (1u + 32u)
+#define REV_FIXED (8u + GTLS_TICKET_FP_LEN + 1u + 8u + 1u)
 #define FIXED_PREFIX (1u + 2u + 2u + 4u + 4u + 4u + 8u + 1u)
 #define AT_LIFETIME 5u
 #define AT_AGE_ADD 9u
@@ -152,12 +166,38 @@ static const unsigned char * secret_of(const GTLS_Session * s, size_t * len) {
   return s->psk;
 }
 
+/** The identifiers a blob of @p s carries: none without a revocation. */
+static size_t rev_count(const GTLS_Session * s) {
+  return s->rev && s->rev_id_count <= GTLS_REV_IDS_MAX ? s->rev_id_count : 0u;
+}
+
 static size_t blob_len(const GTLS_Session * s) {
   size_t secret_len;
 
   (void)secret_of(s, &secret_len);
   return FIXED_PREFIX + 1u + s->host_len + 1u + s->alpn_len + 1u + secret_len +
-      1u + s->sid_len + 2u + s->ticket_len + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN;
+      1u + s->sid_len + 2u + s->ticket_len + IDENTITY_LEN + REV_FIXED +
+      rev_count(s) * GTLS_REV_ID_LEN + GSEC_SHA256_DIGEST_LEN;
+}
+
+static unsigned char * w64(unsigned char * p, int64_t v) {
+  uint64_t u = (uint64_t)v;
+  unsigned i;
+
+  for (i = 0; i < 8u; i++) {
+    p[i] = (unsigned char)(u >> (56u - 8u * i));
+  }
+  return p + 8;
+}
+
+static int64_t r64(const unsigned char * p) {
+  uint64_t u = 0;
+  unsigned i;
+
+  for (i = 0; i < 8u; i++) {
+    u = (u << 8) | p[i];
+  }
+  return (int64_t)u;
 }
 
 static unsigned char * w32(unsigned char * p, uint32_t v) {
@@ -220,6 +260,14 @@ GTLS_Result gtls_session_serialize(const GTLS_Session * s, void * out, size_t ca
   *q++ = (unsigned char)(s->client_auth != 0);
   memcpy(q, s->client_leaf, sizeof s->client_leaf);
   q += sizeof s->client_leaf;
+  q = w64(q, s->server_not_after);
+  memcpy(q, s->rev_fp, sizeof s->rev_fp);
+  q += sizeof s->rev_fp;
+  *q++ = (unsigned char)(rev_count(s) != 0);
+  q = w64(q, rev_count(s) != 0 ? s->rev_bound : 0);
+  *q++ = (unsigned char)rev_count(s);
+  memcpy(q, s->rev_ids, rev_count(s) * GTLS_REV_ID_LEN);
+  q += rev_count(s) * GTLS_REV_ID_LEN;
   if (gsec_sha256(p, (size_t)(q - p), q) != GSEC_OK) {
     (void)gsec_wipe(p, total);
     return GTLS_ERR_INTERNAL;
@@ -276,6 +324,32 @@ static int identity_ok(const unsigned char * p) {
   return p[0] == 1u || any == 0;
 }
 
+/**
+ * 1 when a blob's revocation (@p p, REV_FIXED bytes, then @p count
+ * identifiers) is one a session could hold: none, with a zero bound; or one
+ * with 1 to GTLS_REV_IDS_MAX identifiers, each with a serial of 1 to 20
+ * octets.
+ */
+static int rev_ok(const unsigned char * p, size_t count) {
+  const unsigned char * rev = p + 8u + GTLS_TICKET_FP_LEN;
+  size_t i;
+
+  if (rev[0] == 0u) {
+    return count == 0 && r64(rev + 1u) == 0;
+  }
+  if (rev[0] != 1u || count == 0 || count > GTLS_REV_IDS_MAX) {
+    return 0;
+  }
+  for (i = 0; i < count; i++) {
+    unsigned serial_len = p[REV_FIXED + i * GTLS_REV_ID_LEN + GTLS_REV_ID_LEN - 1u];
+
+    if (serial_len < 1u || serial_len > GCERT_REVOCATION_ID_SERIAL_MAX) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
 GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
     const GTLS_Limits * limits, const void * data, size_t len, GTLS_Session ** out) {
   const unsigned char * p = data;
@@ -287,6 +361,8 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
   size_t secret_len;
   size_t sid_len;
   size_t ticket_len;
+  size_t rev_at;
+  size_t id_count;
   size_t at;
   uint64_t r = 0;
   unsigned i;
@@ -309,10 +385,12 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
    * counts. */
   if (len > FIXED_PREFIX + 1u + 255u + 1u + 255u + 1u + GTLS_HASH_MAX + 1u + 2u +
           (l.max_ticket_bytes > 32u ? (size_t)l.max_ticket_bytes : 32u) +
-          IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
+          IDENTITY_LEN + REV_FIXED + GTLS_REV_IDS_MAX * GTLS_REV_ID_LEN +
+          GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_LIMIT;
   }
-  if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
+  if (len < FIXED_PREFIX + 1u + 1u + 1u + 1u + 2u + IDENTITY_LEN + REV_FIXED +
+          GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_CORRUPT;
   }
   at = FIXED_PREFIX;
@@ -341,16 +419,22 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
   if (ticket_len > l.max_ticket_bytes) {
     return GTLS_ERR_LIMIT;
   }
-  if (len - at != ticket_len + IDENTITY_LEN + GSEC_SHA256_DIGEST_LEN) {
+  if (len - at < ticket_len + IDENTITY_LEN + REV_FIXED + GSEC_SHA256_DIGEST_LEN) {
     return GTLS_ERR_CORRUPT;
   }
-  if (gsec_sha256(p, at + ticket_len + IDENTITY_LEN, digest) != GSEC_OK) {
+  rev_at = at + ticket_len + IDENTITY_LEN;
+  id_count = p[rev_at + REV_FIXED - 1u];
+  if (len - at != ticket_len + IDENTITY_LEN + REV_FIXED + id_count * GTLS_REV_ID_LEN +
+          GSEC_SHA256_DIGEST_LEN) {
+    return GTLS_ERR_CORRUPT;
+  }
+  if (gsec_sha256(p, len - GSEC_SHA256_DIGEST_LEN, digest) != GSEC_OK) {
     return GTLS_ERR_INTERNAL;
   }
-  if (gsec_equal(digest, p + at + ticket_len + IDENTITY_LEN, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {
+  if (gsec_equal(digest, p + len - GSEC_SHA256_DIGEST_LEN, GSEC_SHA256_DIGEST_LEN) != GSEC_OK) {
     return GTLS_ERR_CORRUPT;
   }
-  if (!identity_ok(p + at + ticket_len)) {
+  if (!identity_ok(p + at + ticket_len) || !rev_ok(p + rev_at, id_count)) {
     return GTLS_ERR_CORRUPT;
   }
   for (i = 0; i < 8u; i++) {
@@ -394,6 +478,16 @@ GTLS_Result gtls_session_parse(const GTLS_Allocator * allocator,
   at += ticket_len;
   s->client_auth = p[at];
   memcpy(s->client_leaf, p + at + 1u, sizeof s->client_leaf);
+  at = rev_at;
+  s->server_not_after = r64(p + at);
+  at += 8u;
+  memcpy(s->rev_fp, p + at, sizeof s->rev_fp);
+  at += sizeof s->rev_fp;
+  s->rev = p[at];
+  s->rev_bound = r64(p + at + 1u);
+  at += 1u + 8u + 1u;
+  s->rev_id_count = id_count;
+  memcpy(s->rev_ids, p + at, id_count * GTLS_REV_ID_LEN);
   *out = s;
   return GTLS_OK;
 }
@@ -526,6 +620,20 @@ GTLS_Result gtls_conn_set_session(GTLS_Conn * c, const GTLS_Session * session,
    * both. */
   if ((uint64_t)unix_time - (uint64_t)session->received >= session->lifetime) {
     return GTLS_ERR_INVALID;
+  }
+  /* What the session knows of the server's path: past the path's earliest
+   * notAfter its certificates no longer validate (RFC 5280 section 4.1.2.5;
+   * the notAfter itself is inside), a session made under another
+   * revocation configuration was not checked as this one checks, and past
+   * the revocation bound, or with a certificate this context's store now
+   * holds evidence of revocation for, the check is due again. Such a
+   * session is passed over: nothing is offered, and the handshake is a full
+   * one, which checks the path anew. */
+  if (unix_time > session->server_not_after ||
+      gsec_equal(session->rev_fp, c->context->rev_fp, sizeof session->rev_fp) != GSEC_OK ||
+      !gtls_revocation_resumable(c->context, session->rev, session->rev_bound,
+          session->rev_ids, session->rev_id_count, unix_time)) {
+    return GTLS_OK;
   }
   c->offer = gtls_session_copy(c->allocator, session);
   if (c->offer == NULL) {

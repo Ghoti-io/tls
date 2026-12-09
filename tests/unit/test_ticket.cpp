@@ -1303,6 +1303,22 @@ GTLS_Session * make_session(size_t ticket_len = 130, uint32_t suite = 0x1302) {
   return s;
 }
 
+/** @p s with a revocation: a bound and @p n identifiers, each with a serial of @p serial_len octets. */
+GTLS_Session * with_ids(GTLS_Session * s, size_t n, unsigned serial_len = 20) {
+  s->rev = 1;
+  s->rev_bound = 1700003600;
+  s->rev_id_count = n;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char * id = reinterpret_cast<unsigned char *>(&s->rev_ids[i]);
+    for (size_t k = 0; k < GTLS_REV_ID_LEN - 1; k++) {
+      id[k] = static_cast<unsigned char>(i * 31 + k + 1);
+    }
+    std::memset(s->rev_ids[i].serial + serial_len, 0, sizeof s->rev_ids[i].serial - serial_len);
+    s->rev_ids[i].serial_len = static_cast<unsigned char>(serial_len);
+  }
+  return s;
+}
+
 Bytes blob_of(const GTLS_Session * s) {
   size_t n = 0;
   EXPECT_EQ(gtls_session_serialize(s, nullptr, 0, &n), GTLS_ERR_LIMIT);
@@ -1331,10 +1347,36 @@ TEST(SessionBlob, ARoundTripKeepsEveryField) {
     EXPECT_EQ(back->received, s->received);
     EXPECT_EQ(Bytes(back->host, back->host + back->host_len), Bytes(s->host, s->host + s->host_len));
     EXPECT_EQ(Bytes(back->alpn, back->alpn + back->alpn_len), Bytes(s->alpn, s->alpn + s->alpn_len));
+    EXPECT_EQ(back->server_not_after, INT64_MAX) << "a session made by hand knows no notAfter";
+    EXPECT_EQ(back->rev, 0);
+    EXPECT_EQ(back->rev_id_count, 0u);
     EXPECT_EQ(blob_of(back), b) << "and it serialises to the same bytes";
     GTLS_SessionInfo info;
     ASSERT_EQ(gtls_session_info(back, &info), GTLS_OK);
     EXPECT_EQ(info.expires, 1700000123 + 7200);
+    gtls_session_free(back);
+    gtls_session_free(s);
+  }
+  /* The server's path: its notAfter, the revocation fingerprint, the bound
+   * and every identifier, from one to the most a path has. */
+  for (size_t n : {static_cast<size_t>(1), static_cast<size_t>(GTLS_REV_IDS_MAX)}) {
+    GTLS_Session * s = with_ids(make_session(130, 0x1301), n, n == 1 ? 1u : 20u);
+    s->server_not_after = 1700086400;
+    std::memset(s->rev_fp, 0xa5, sizeof s->rev_fp);
+    const Bytes b = blob_of(s);
+    GTLS_Session * back = nullptr;
+    ASSERT_EQ(gtls_session_parse(nullptr, nullptr, b.data(), b.size(), &back), GTLS_OK);
+    EXPECT_EQ(back->server_not_after, 1700086400);
+    EXPECT_EQ(Bytes(back->rev_fp, back->rev_fp + 32), Bytes(32, 0xa5));
+    EXPECT_EQ(back->rev, 1);
+    EXPECT_EQ(back->rev_bound, 1700003600);
+    ASSERT_EQ(back->rev_id_count, n);
+    EXPECT_EQ(std::memcmp(back->rev_ids, s->rev_ids, n * GTLS_REV_ID_LEN), 0);
+    EXPECT_EQ(blob_of(back), b);
+    GTLS_Session * copy = gtls_session_copy(gtls_allocator_default(), back);
+    ASSERT_NE(copy, nullptr);
+    EXPECT_EQ(blob_of(copy), b) << "a copy keeps them too";
+    gtls_session_free(copy);
     gtls_session_free(back);
     gtls_session_free(s);
   }
@@ -1364,9 +1406,12 @@ TEST(SessionBlob, AnyByteChangedAnyTruncationAndAnyExtensionIsRefused) {
   doubled.insert(doubled.end(), b.begin(), b.end());
   EXPECT_NE(gtls_session_parse(nullptr, nullptr, doubled.data(), doubled.size(), &out), GTLS_OK);
   Bytes version = b;
-  version[0] = 4;
+  version[0] = 5;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
       << "a blob version this library never wrote";
+  version[0] = 3;
+  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
+      << "the layout before a session recorded the server's path is a version this library no longer reads";
   version[0] = 2;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, version.data(), version.size(), &out), GTLS_ERR_UNSUPPORTED)
       << "the layout before a session recorded the client's identity is a version this library no longer reads";
@@ -1428,7 +1473,7 @@ TEST(SessionBlob, TheIdentityAndTheLengthsAreCheckedUnderAValidDigest) {
   auto resign = [](Bytes & x) {
     ASSERT_EQ(gsec_sha256(x.data(), x.size() - 32, x.data() + x.size() - 32), GSEC_OK);
   };
-  const size_t flag = b.size() - 32 - 33;
+  const size_t flag = b.size() - 32 - 50 - 33;   /* the identity, then the server's path (no revocation) */
   ASSERT_EQ(b[flag], 0u) << "the session is not an authenticated one";
   GTLS_Session * out = nullptr;
   struct Case {
@@ -1493,6 +1538,89 @@ GTLS_Result parse_exact(const Bytes & blob, const GTLS_Limits * l = nullptr, GTL
 
 }  // namespace
 
+/* The revocation block under a valid digest: a flag of 0 or 1, no bound and
+ * no identifiers without one, 1 to GTLS_REV_IDS_MAX identifiers with one,
+ * and each identifier's serial 1 to 20 octets. */
+TEST(SessionBlob, TheRevocationIsCheckedUnderAValidDigest) {
+  auto parse = [](GTLS_Session * s) {
+    GTLS_Session * out = nullptr;
+    const Bytes b = blob_of(s);
+    GTLS_Result r = gtls_session_parse(nullptr, nullptr, b.data(), b.size(), &out);
+    gtls_session_free(out);
+    gtls_session_free(s);
+    return r;
+  };
+  EXPECT_EQ(parse(with_ids(make_session(), 2)), GTLS_OK);
+  EXPECT_EQ(parse(with_ids(make_session(), 2, 1)), GTLS_OK);
+  EXPECT_EQ(parse(with_ids(make_session(), 2, 0)), GTLS_ERR_CORRUPT) << "a serial of no octets";
+  {
+    GTLS_Session * s = with_ids(make_session(), 2);
+    s->rev_ids[1].serial_len = 21;
+    EXPECT_EQ(parse(s), GTLS_ERR_CORRUPT) << "a serial longer than an identifier holds";
+  }
+  /* A revocation with no identifiers is written without one (and so parses as none). */
+  {
+    GTLS_Session * s = with_ids(make_session(), 0);
+    GTLS_Session * out = nullptr;
+    const Bytes b = blob_of(s);
+    ASSERT_EQ(gtls_session_parse(nullptr, nullptr, b.data(), b.size(), &out), GTLS_OK);
+    EXPECT_EQ(out->rev, 0);
+    gtls_session_free(out);
+    gtls_session_free(s);
+  }
+  /* Field by field, each re-digested. */
+  GTLS_Session * s = with_ids(make_session(16), 1);
+  const Bytes good = blob_of(s);
+  const size_t rev_at = good.size() - 32 - GTLS_REV_ID_LEN - 50;
+  const size_t flag = rev_at + 8 + 32;
+  struct Case {
+    const char * what;
+    std::function<void(Bytes &)> edit;
+    GTLS_Result result;
+  };
+  const std::vector<Case> cases = {
+      {"as written", [](Bytes &) {}, GTLS_OK},
+      {"any notAfter", [rev_at](Bytes & x) { x[rev_at] ^= 0x40; }, GTLS_OK},
+      {"any fingerprint", [rev_at](Bytes & x) { x[rev_at + 8] ^= 1; }, GTLS_OK},
+      {"a flag of 2", [flag](Bytes & x) { x[flag] = 2; }, GTLS_ERR_CORRUPT},
+      {"no revocation, an identifier", [flag](Bytes & x) { x[flag] = 0; x[flag + 1] = 0; x[flag + 2] = 0; x[flag + 3] = 0; x[flag + 4] = 0; x[flag + 5] = 0; x[flag + 6] = 0; x[flag + 7] = 0; x[flag + 8] = 0; }, GTLS_ERR_CORRUPT},
+      {"a count past the blob", [flag](Bytes & x) { x[flag + 9] = 2; }, GTLS_ERR_CORRUPT},
+      {"a count of none", [flag](Bytes & x) { x[flag + 9] = 0; }, GTLS_ERR_CORRUPT},
+  };
+  for (const Case & k : cases) {
+    SCOPED_TRACE(k.what);
+    Bytes x(good.begin(), good.end() - 32);
+    k.edit(x);
+    EXPECT_EQ(parse_exact(signed_blob(x)), k.result);
+  }
+  /* No revocation and a bound: refused. */
+  {
+    GTLS_Session * none = make_session(16);
+    Bytes x = blob_of(none);
+    x.resize(x.size() - 32);
+    x[x.size() - 2] = 1;   /* the bound's last octet */
+    EXPECT_EQ(parse_exact(signed_blob(x)), GTLS_ERR_CORRUPT);
+    x[x.size() - 2] = 0;
+    EXPECT_EQ(parse_exact(signed_blob(x)), GTLS_OK) << "the control";
+    gtls_session_free(none);
+  }
+  /* The most identifiers a path has, and one more (each written as the writer would). */
+  {
+    GTLS_Session * most = with_ids(make_session(16), GTLS_REV_IDS_MAX);
+    Bytes x = blob_of(most);
+    x.resize(x.size() - 32);
+    EXPECT_EQ(parse_exact(signed_blob(x)), GTLS_OK);
+    const size_t count_at = x.size() - GTLS_REV_IDS_MAX * GTLS_REV_ID_LEN - 1;
+    ASSERT_EQ(x[count_at], GTLS_REV_IDS_MAX);
+    x[count_at] = GTLS_REV_IDS_MAX + 1;
+    Bytes extra(x.end() - GTLS_REV_ID_LEN, x.end());
+    x.insert(x.end(), extra.begin(), extra.end());
+    EXPECT_EQ(parse_exact(signed_blob(x)), GTLS_ERR_CORRUPT);
+    gtls_session_free(most);
+  }
+  gtls_session_free(s);
+}
+
 TEST(SessionBlob, EveryPrefixOfAGoodBlobWithAValidDigestIsRefused) {
   /* The digest is whatever the writer says it is; the structure has to stand on its own. */
   GTLS_Session * s = make_session(130, 0x1302);
@@ -1507,6 +1635,13 @@ TEST(SessionBlob, EveryPrefixOfAGoodBlobWithAValidDigestIsRefused) {
   /* And the blob itself cut at every length, in a buffer of exactly that length. */
   for (size_t n = 0; n < good.size(); n++) {
     ASSERT_NE(parse_exact(Bytes(good.begin(), good.begin() + static_cast<long>(n))), GTLS_OK) << n;
+  }
+  /* Nor does anything follow the last field: every field reads where it did,
+   * so only the length as a whole can refuse these. */
+  for (size_t extra : {static_cast<size_t>(1), static_cast<size_t>(GTLS_REV_ID_LEN), static_cast<size_t>(1000)}) {
+    Bytes longer = body;
+    longer.resize(body.size() + extra, 0);
+    EXPECT_EQ(parse_exact(signed_blob(longer)), GTLS_ERR_CORRUPT) << extra << " bytes more";
   }
   gtls_session_free(s);
 }
@@ -1585,7 +1720,7 @@ TEST(SessionBlob, TheLargestBlobALimitAllowsParsesAndOneByteMoreIsALimit) {
   gtls_limits_default(&l);
   l.max_ticket_bytes = 300;
 
-  GTLS_Session * s = make_session(300, 0x1302);
+  GTLS_Session * s = with_ids(make_session(300, 0x1302), GTLS_REV_IDS_MAX);
   s->host_len = 255;
   std::memset(s->host, 'h', 255);
   s->alpn_len = 255;
@@ -1601,7 +1736,7 @@ TEST(SessionBlob, TheLargestBlobALimitAllowsParsesAndOneByteMoreIsALimit) {
   gtls_session_free(s);
 
   /* A shorter blob, just under: not a limit. */
-  GTLS_Session * t = make_session(299, 0x1302);
+  GTLS_Session * t = with_ids(make_session(299, 0x1302), GTLS_REV_IDS_MAX);
   t->host_len = 255;
   std::memset(t->host, 'h', 255);
   t->alpn_len = 255;
@@ -1665,7 +1800,7 @@ TEST(SessionBlob, TheLimitOnATicketIsHonouredBeforeAnythingIsAllocated) {
   EXPECT_EQ(gtls_session_parse(nullptr, &l, b.data(), b.size(), &out), GTLS_ERR_LIMIT);
   /* A blob far larger than any limit allows is refused by its length alone. */
   Bytes huge(200000, 7);
-  huge[0] = 3;  /* the current version, so that the length is what refuses it */
+  huge[0] = 4;  /* the current version, so that the length is what refuses it */
   l.max_ticket_bytes = 16384;
   EXPECT_EQ(gtls_session_parse(nullptr, &l, huge.data(), huge.size(), &out), GTLS_ERR_LIMIT);
   gtls_session_free(s);
@@ -2021,7 +2156,7 @@ TEST(SessionBlob12, EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest) {
     GTLS_Limits l;
     gtls_limits_default(&l);
     l.max_ticket_bytes = 1;
-    GTLS_Session * s = make_session12(0, 32);
+    GTLS_Session * s = with_ids(make_session12(0, 32), GTLS_REV_IDS_MAX);
     s->host_len = 255;
     std::memset(s->host, 'h', 255);
     s->alpn_len = 255;
@@ -2534,6 +2669,170 @@ TEST(TicketIdentity, OpeningFailsCleanlyWhenItsBlocksCannotBeHad) {
       EXPECT_EQ(alloc.live, 0) << at;
       EXPECT_EQ(alloc.count, std::min(at + 1, blocks)) << "the allocations asked for";
     }
+  }
+}
+
+/* ------------------------------ identity tickets that carry a revocation */
+
+namespace {
+
+/** @p n identifiers, each with a serial of @p serial_len octets and every other octet set. */
+std::vector<GCERT_RevocationId> rev_ids(size_t n, unsigned serial_len = 20) {
+  std::vector<GCERT_RevocationId> ids(n);
+  for (size_t i = 0; i < n; i++) {
+    unsigned char * b = reinterpret_cast<unsigned char *>(&ids[i]);
+    for (size_t k = 0; k < GTLS_REV_ID_LEN - 1; k++) {
+      b[k] = static_cast<unsigned char>(i * 7 + k * 3 + 1);
+    }
+    std::memset(ids[i].serial + serial_len, 0, sizeof ids[i].serial - serial_len);
+    ids[i].serial_len = static_cast<unsigned char>(serial_len);
+  }
+  return ids;
+}
+
+void with_rev(GTLS_TicketPlain & p, const std::vector<GCERT_RevocationId> & ids, int64_t bound = 1700001800) {
+  p.rev = 1;
+  p.rev_bound = bound;
+  p.rev_ids = ids.data();
+  p.rev_id_count = ids.size();
+}
+
+/** The revocation part of a state as the sealer writes it: the bound, the count, the identifiers. */
+Bytes rev_part(const std::vector<GCERT_RevocationId> & ids, long count = -1, int64_t bound = 1700001800) {
+  Bytes b;
+  for (int i = 7; i >= 0; i--) b.push_back(static_cast<unsigned char>(static_cast<uint64_t>(bound) >> (8 * i)));
+  b.push_back(static_cast<unsigned char>(count < 0 ? ids.size() : static_cast<size_t>(count)));
+  const unsigned char * p = reinterpret_cast<const unsigned char *>(ids.data());
+  b.insert(b.end(), p, p + ids.size() * GTLS_REV_ID_LEN);
+  return b;
+}
+
+}  // namespace
+
+/* States 6 (1.3) and 7 (1.2): the identity with the revocation bound and
+ * the identifier of every certificate of the path but the anchor, between
+ * the policies and the leaf. Each comes back exactly, only in its own
+ * version, and costs exactly its octets. */
+TEST(TicketRevocation, TheBoundAndEveryIdentifierComeBackInEitherVersionAndOnlyInItsOwn) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  for (int v12 = 0; v12 < 2; v12++) {
+    for (size_t n : {static_cast<size_t>(1), static_cast<size_t>(2), static_cast<size_t>(GTLS_REV_IDS_MAX)}) {
+      SCOPED_TRACE(::testing::Message() << "v12 " << v12 << " ids " << n);
+      Ident id;
+      const std::vector<GCERT_RevocationId> ids = rev_ids(n, n == 2 ? 1u : 20u);
+      GTLS_TicketPlain p = v12 ? plain12_for(0xc02b) : plain_for(0x1301);
+      id.into(p);
+      GTLS_TicketPlain without = p;
+      with_rev(p, ids);
+      const Bytes t = seal_identity(key, p);
+      EXPECT_EQ(t.size(), gtls_ticket_sealed_len(&without) + 8u + 1u + n * GTLS_REV_ID_LEN)
+          << "the bound, the count and each identifier's 105 octets";
+      GTLS_TicketPlain back;
+      ASSERT_EQ(open_any(key, t, v12 ? 0x0303 : 0x0304, &back), GTLS_OK);
+      expect_identity(back, id, 1, 0);
+      EXPECT_EQ(back.rev, 1);
+      EXPECT_EQ(back.rev_bound, 1700001800);
+      ASSERT_EQ(back.rev_id_count, n);
+      ASSERT_NE(back.rev_ids, nullptr);
+      EXPECT_EQ(std::memcmp(back.rev_ids, ids.data(), n * GTLS_REV_ID_LEN), 0);
+      EXPECT_GE(reinterpret_cast<const unsigned char *>(back.rev_ids), back.id_block) << "in the block the state owns";
+      gtls_ticket_plain_release(gtls_allocator_default(), &back);
+      EXPECT_EQ(back.rev, 0);
+      EXPECT_EQ(back.rev_ids, nullptr);
+      EXPECT_EQ(back.rev_id_count, 0u);
+      EXPECT_EQ(open_any(key, t, v12 ? 0x0304 : 0x0303), GTLS_ERR_MISMATCH) << "not as the other version";
+      /* Without the revocation, the state is the one before it. */
+      GTLS_TicketPlain old;
+      ASSERT_EQ(open_any(key, seal_identity(key, without), v12 ? 0x0303 : 0x0304, &old), GTLS_OK);
+      EXPECT_EQ(old.rev, 0);
+      EXPECT_EQ(old.rev_id_count, 0u);
+      gtls_ticket_plain_release(gtls_allocator_default(), &old);
+    }
+  }
+}
+
+TEST(TicketRevocation, SealingRefusesARevocationItCouldNotHaveMade) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  std::vector<unsigned char> out(GTLS_TICKET_WIRE_MAX + 1);
+  size_t n = 0;
+  auto seal = [&](const GTLS_TicketPlain & p) {
+    return t_ticket_seal(&key, 1, 500, nonce12(4).data(), &p, out.data(), out.size(), &n);
+  };
+  Ident id;
+  const std::vector<GCERT_RevocationId> ids = rev_ids(GTLS_REV_IDS_MAX + 1);
+  for (int v12 = 0; v12 < 2; v12++) {
+    SCOPED_TRACE(v12);
+    GTLS_TicketPlain p = v12 ? plain12_for(0xc02b) : plain_for(0x1301);
+    id.into(p);
+    with_rev(p, ids);
+    p.rev_id_count = 2;
+    ASSERT_EQ(seal(p), GTLS_OK) << "the control";
+    GTLS_TicketPlain q = p;
+    q.rev_id_count = 0;
+    EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "never sealed without its identifiers";
+    q = p;
+    q.rev_ids = nullptr;
+    EXPECT_EQ(seal(q), GTLS_ERR_INVALID);
+    q = p;
+    q.rev_id_count = GTLS_REV_IDS_MAX;
+    EXPECT_EQ(seal(q), GTLS_OK) << "every certificate of the longest path";
+    q.rev_id_count = GTLS_REV_IDS_MAX + 1;
+    EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "more than a path has";
+    for (unsigned len : {0u, 21u, 255u}) {
+      std::vector<GCERT_RevocationId> bad = rev_ids(2);
+      bad[1].serial_len = static_cast<unsigned char>(len);
+      q = p;
+      q.rev_ids = bad.data();
+      EXPECT_EQ(seal(q), GTLS_ERR_INVALID) << "a serial of " << len << " octets";
+    }
+  }
+}
+
+/* An authentic state 6 or 7 the sealer would not have written: a count of
+ * none or past the longest path, identifiers that run into the leaf or past
+ * the end, and a serial an identifier cannot hold. */
+TEST(TicketRevocation, AnAuthenticRevocationThatDoesNotDecodeIsRefusedAndHandsBackNothing) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  const Bytes leaf = pattern(200, 9);
+  const std::vector<Bytes> oids = {kPolA};
+  const std::vector<GCERT_RevocationId> two = rev_ids(2);
+  for (int v12 = 0; v12 < 2; v12++) {
+    SCOPED_TRACE(v12);
+    const uint16_t want = v12 ? 0x0303 : 0x0304;
+    auto make = [&](const Bytes & rev, const Bytes & l) {
+      Bytes tail = identity_tail(Bytes(), oids);
+      tail.insert(tail.end(), rev.begin(), rev.end());
+      tail.insert(tail.end(), l.begin(), l.end());
+      Bytes s = v12 ? state5(tail) : state4(tail);
+      s[0] = v12 ? 7 : 6;
+      return forge(key, s);
+    };
+    GTLS_TicketPlain back;
+    ASSERT_EQ(open_any(key, make(rev_part(two), leaf), want, &back), GTLS_OK) << "the control";
+    EXPECT_EQ(back.rev_id_count, 2u);
+    EXPECT_EQ(Bytes(back.leaf, back.leaf + back.leaf_len), leaf);
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
+    EXPECT_EQ(open_any(key, make(rev_part(two, 0), leaf), want), GTLS_ERR_MISMATCH) << "a count of none";
+    EXPECT_EQ(open_any(key, make(rev_part(rev_ids(GTLS_REV_IDS_MAX + 1)), leaf), want), GTLS_ERR_MISMATCH)
+        << "more identifiers than a path has";
+    EXPECT_EQ(open_any(key, make(rev_part(two), Bytes()), want), GTLS_ERR_MISMATCH) << "no leaf after them";
+    Bytes cut = rev_part(two);
+    cut.resize(cut.size() - 1);
+    EXPECT_EQ(open_any(key, make(cut, Bytes()), want), GTLS_ERR_MISMATCH) << "identifiers past the end";
+    EXPECT_EQ(open_any(key, make(Bytes(5, 0), Bytes()), want), GTLS_ERR_MISMATCH) << "a bound past the end";
+    for (unsigned len : {0u, 21u}) {
+      std::vector<GCERT_RevocationId> bad = rev_ids(2);
+      bad[0].serial_len = static_cast<unsigned char>(len);
+      EXPECT_EQ(open_any(key, make(rev_part(bad), leaf), want), GTLS_ERR_MISMATCH) << "a serial of " << len;
+    }
+    /* Version 4 or 5 with a revocation in it reads it as the leaf: no revocation. */
+    Bytes tail = identity_tail(Bytes(), oids);
+    const Bytes rp = rev_part(two);
+    tail.insert(tail.end(), rp.begin(), rp.end());
+    tail.insert(tail.end(), leaf.begin(), leaf.end());
+    ASSERT_EQ(open_any(key, forge(key, v12 ? state5(tail) : state4(tail)), want, &back), GTLS_OK);
+    EXPECT_EQ(back.rev, 0);
+    gtls_ticket_plain_release(gtls_allocator_default(), &back);
   }
 }
 

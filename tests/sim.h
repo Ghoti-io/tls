@@ -113,6 +113,7 @@ struct CertSpec {
   bool eku_client = false;
   Bytes key_usage;  /* a keyUsage extension's BIT STRING contents; empty for none */
   unsigned serial = 1;
+  Bytes serial_octets;  /* when set, the serial INTEGER's content octets as given, in place of @p serial */
   bool corrupt_signature = false;
   std::vector<Bytes> policies;  /* certificatePolicies, as OID content octets; empty for none */
   std::vector<Bytes> extra_exts;  /* whole Extension TLVs, appended as given */
@@ -163,7 +164,8 @@ inline Bytes make_cert(const CertSpec & s) {
   Bytes spki_bits{0x00};
   append(spki_bits, pub.begin(), pub.end());
   Bytes serial{static_cast<unsigned char>(s.serial >> 8), static_cast<unsigned char>(s.serial)};
-  serial = tlv(0x02, Bytes{0x01, static_cast<unsigned char>(s.serial)});
+  serial = tlv(0x02, s.serial_octets.empty() ? Bytes{0x01, static_cast<unsigned char>(s.serial)}
+                                              : s.serial_octets);
   Bytes tbs = seq({Bytes{0xa0, 0x03, 0x02, 0x01, 0x02}, serial, ed_alg, cn_name(s.issuer),
       seq({der_time(s.not_before), der_time(s.not_after)}), cn_name(s.subject),
       seq({ed_alg, tlv(0x03, spki_bits)}), seq({seq(exts)}, 0xa3)});
@@ -812,6 +814,8 @@ struct Sim12Options {
   bool ticket_after_ccs = false;    /* the NewSessionTicket after the ChangeCipherSpec, sealed */
   Bytes resume_master;              /* when set, an abbreviated handshake under this master
                                        secret that echoes the client's session id */
+  bool status_on_resume = false;    /* resuming, a CertificateStatus of status_body right
+                                       after the ServerHello, where none belongs */
 };
 
 /** A plaintext or protected record, as the stream carries it. */
@@ -1173,6 +1177,11 @@ class Sim12Server {
   void abbreviated_flight() {
     master = o.resume_master;
     std::vector<Bytes> msgs = {sh_msg};
+    if (o.status_on_resume) {
+      status_msg = SimServer::wrap(GTLS_HS_CERTIFICATE_STATUS, o.status_body);
+      msgs.push_back(status_msg);
+      absorb(status_msg);
+    }
     if (o.send_ticket) {
       msgs.push_back(nst_msg);
       absorb(nst_msg);

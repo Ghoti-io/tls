@@ -810,12 +810,11 @@ TEST(RevocationConfig, WhatAClientContextAcceptsAndRefuses) {
 }
 
 /* A server checks the chain its client presents, so it takes the settings
- * when it asks for one; without asking they have nothing to apply to
- * (INVALID, as every client-auth-only setting is), and with post-handshake
- * authentication, alone or beside a handshake request, they would apply to
- * a chain that is not checked yet (UNSUPPORTED, before any value is
- * judged). Values a client
- * is refused are refused a server that asks too. */
+ * when it asks for one, in the handshake or after it, or both; without
+ * asking they have nothing to apply to (INVALID, as every client-auth-only
+ * setting is). Values a client is refused are refused a server that asks
+ * too, whichever way it asks. revocation_recheck is a setting like the
+ * rest, up to the longest ticket lifetime. */
 TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClientCertificate) {
   std::unique_ptr<Cred> cred = ed_cred();
   revb::Store store;
@@ -837,7 +836,7 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
   soft.soft_fail = 1;
   Trust trust({cred->root});
   for (int asks = 0; asks < 3; asks++)
-  for (int which = 0; which < 10; which++) {
+  for (int which = 0; which < 13; which++) {
     GTLS_ContextConfig c = base;
     switch (which) {
       case 0: c.revocation_mode = GTLS_REVOCATION_HARD; break;
@@ -852,8 +851,12 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
       case 6: c.revocation_scope = static_cast<GTLS_RevocationScope>(7); break;
       case 7: c.revocation_policy = &soft; break;
       case 8: c.revocation_responders = &local; break;
-      default: c.revocation_responder_count = 1; break;
+      case 9: c.revocation_responder_count = 1; break;
+      case 10: c.revocation_recheck = GTLS_TICKET_LIFETIME_MAX + 1u; break;
+      case 11: c.revocation_recheck = 0xffffffffu; break;
+      default: c.revocation_recheck = 1; break;
     }
+    const bool good = which < 5 || which == 12;
     if (asks == 0) {
       EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "no client certificate asked for: " << which;
       continue;
@@ -861,18 +864,16 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
     if (asks == 1) {
       c.post_handshake_auth = 1;
       c.trust = trust.store;
-      EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << "only after the handshake, values unjudged: " << which;
+      EXPECT_EQ(make_context(c), good ? GTLS_OK : GTLS_ERR_INVALID) << "only after the handshake: " << which;
       continue;
     }
     c.client_auth = GTLS_CLIENT_AUTH_REQUEST;
     c.trust = trust.store;
-    EXPECT_EQ(make_context(c), which < 5 ? GTLS_OK : GTLS_ERR_INVALID) << which;
-    /* Asking in the handshake too does not lift it: the chain sent after
-     * the handshake would still go unchecked. */
+    EXPECT_EQ(make_context(c), good ? GTLS_OK : GTLS_ERR_INVALID) << which;
     for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUEST, GTLS_CLIENT_AUTH_REQUIRE}) {
       c.client_auth = mode;
       c.post_handshake_auth = 1;
-      EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << "handshake and after: " << which;
+      EXPECT_EQ(make_context(c), good ? GTLS_OK : GTLS_ERR_INVALID) << "handshake and after: " << which;
       c.post_handshake_auth = 0;
     }
   }

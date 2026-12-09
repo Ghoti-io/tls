@@ -645,13 +645,14 @@ TEST(ServerResume12Loopback, ASessionThroughItsBlobResumesAndTheOldBlobVersionIs
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, blob.data(), blob.size(), &old), GTLS_ERR_UNSUPPORTED)
       << "a version this library no longer reads";
   EXPECT_EQ(old, nullptr);
-  /* The version is judged before the length: a version 1 or 2 blob longer than any version 3 blob may be. */
+  /* The version is judged before the length: a version 1, 2 or 3 blob longer than any version 4 blob may be. */
   Bytes long_old(70000, 0x00);
-  long_old[0] = 1;
-  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_UNSUPPORTED);
-  long_old[0] = 2;
-  EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_UNSUPPORTED);
-  long_old[0] = 3;
+  for (unsigned char v : {1, 2, 3}) {
+    long_old[0] = v;
+    EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_UNSUPPORTED)
+        << unsigned(v);
+  }
+  long_old[0] = 4;
   EXPECT_EQ(gtls_session_parse(nullptr, nullptr, long_old.data(), long_old.size(), &old), GTLS_ERR_LIMIT)
       << "the control: the current version's length bound";
   EXPECT_EQ(old, nullptr);

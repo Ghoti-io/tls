@@ -31,6 +31,7 @@
 
 #include "clientauth.h"
 
+#include "fetch_pki.h"
 #include "fetcher.h"
 #include "loop.h"
 #include "revocation_build.h"
@@ -42,89 +43,6 @@
 using namespace gtlstest;
 
 namespace {
-
-/* ------------------------------------------------------------ the PKI */
-
-const std::string kOcspUrl = "http://ocsp.test/inter";
-const std::string kInterCrl = "http://crl.test/inter.crl";
-const std::string kRootCrl = "http://crl.test/root.crl";
-
-/**
- * sim.h's keys and names (root, tag 1; inter, tag 2), with the URLs a
- * public PKI's certificates carry: the intermediate names the root's CRL,
- * and each leaf its issuer's OCSP responder and CRL. The server's leaf is
- * tag 3, the client's tag 4.
- */
-struct FetchPki {
-  Bytes root;
-  Bytes inter;
-  Bytes leaf;
-  Bytes client;
-  std::unique_ptr<Cred> server_cred;
-  std::unique_ptr<Cred> client_cred;
-
-  explicit FetchPki(std::vector<Bytes> leaf_exts = {revb::aia_ext({kOcspUrl}), revb::cdp_ext({kInterCrl})}) {
-    Pki k;
-    root = k.root;
-    CertSpec i;
-    i.subject = "inter";
-    i.issuer = "root";
-    i.key_tag = 2;
-    i.signer_tag = 1;
-    i.ca = true;
-    i.extra_exts = {revb::cdp_ext({kRootCrl})};
-    inter = make_cert(i);
-    CertSpec l;
-    l.subject = "leaf";
-    l.issuer = "inter";
-    l.key_tag = 3;
-    l.signer_tag = 2;
-    l.dns = "example.test";
-    l.has_eku = true;
-    l.eku_server = true;
-    l.serial = 3;
-    l.extra_exts = leaf_exts;
-    leaf = make_cert(l);
-    CertSpec c = l;
-    c.subject = "client";
-    c.key_tag = 4;
-    c.dns.clear();
-    c.eku_server = false;
-    c.eku_client = true;
-    c.serial = 4;
-    client = make_cert(c);
-    server_cred = cred(leaf, 3, "example.test");
-    client_cred = cred(client, 4, "client");
-  }
-
-  std::unique_ptr<Cred> cred(const Bytes & cert, unsigned char tag, const std::string & name) const {
-    std::unique_ptr<Cred> c(new Cred);
-    c->root = root;
-    c->chain = {cert, inter};
-    c->pkcs8 = ed_pkcs8(tag);
-    c->name = name;
-    c->load_key();
-    return c;
-  }
-};
-
-/**
- * The fetcher's fixtures: the intermediate's OCSP responder answers for any
- * certificate it issued with @p status, echoing the request's nonce, and
- * both CRLs list nothing (or the intermediate, when @p inter_revoked).
- */
-void serve(Fetcher & f, const FetchPki & k, unsigned status = GCERT_OCSP_GOOD,
-    bool inter_revoked = false) {
-  Bytes inter = k.inter;
-  f.ocsp[kOcspUrl] = [inter, status](const GTLS_RevocationWant & w) {
-    Bytes nonce = w.nonce != nullptr ? Bytes(w.nonce, w.nonce + w.nonce_len) : Bytes();
-    return revb::ocsp(inter, "inter", 2, Bytes(w.cert, w.cert + w.cert_len), status, kNow - 3600,
-        kNow + kDay, nonce);
-  };
-  f.crl[kInterCrl] = revb::crl("inter", 2, {});
-  f.crl[kRootCrl] = revb::crl("root", 1, inter_revoked ? std::vector<Bytes>{revb::serial_of(k.inter)}
-                                                      : std::vector<Bytes>{});
-}
 
 GTLS_RevocationReport report_of(const GTLS_Conn * conn) {
   GTLS_RevocationReport r;
@@ -238,9 +156,8 @@ struct Fx {
 /* ===================================================== configuration */
 
 /* revocation_fetch takes off, on and on-with-nonces; anything else is
- * invalid. A server takes it only when it asks for client certificates in
- * the handshake, and with post-handshake authentication not at all, as
- * every revocation setting (S3's rule). */
+ * invalid. A server takes it only when it asks for client certificates, in
+ * the handshake or after it, as every revocation setting. */
 TEST(FetchConfig, WhatAContextTakesAndRefuses) {
   FetchPki k;
   Trust trust({k.root});
@@ -272,8 +189,8 @@ TEST(FetchConfig, WhatAContextTakesAndRefuses) {
       {GTLS_CLIENT_AUTH_NONE, 0, GTLS_ERR_INVALID},
       {GTLS_CLIENT_AUTH_REQUEST, 0, GTLS_OK},
       {GTLS_CLIENT_AUTH_REQUIRE, 0, GTLS_OK},
-      {GTLS_CLIENT_AUTH_NONE, 1, GTLS_ERR_UNSUPPORTED},
-      {GTLS_CLIENT_AUTH_REQUIRE, 1, GTLS_ERR_UNSUPPORTED},
+      {GTLS_CLIENT_AUTH_NONE, 1, GTLS_OK},
+      {GTLS_CLIENT_AUTH_REQUIRE, 1, GTLS_OK},
   };
   for (const Row & row : rows) {
     GTLS_ContextConfig cfg;

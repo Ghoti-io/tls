@@ -234,6 +234,42 @@ TEST(Resume12, EachOfferOfATicketHasAFreshSessionId) {
   }
 }
 
+/* An abbreviated handshake has no Certificate, so nothing a CertificateStatus
+ * could vouch for (RFC 6066 section 8 places it after the Certificate): one
+ * after the ServerHello is unexpected_message, whether or not the server
+ * acknowledged status_request, and whatever comes after it. */
+TEST(Resume12, ACertificateStatusInAnAbbreviatedHandshakeIsUnexpected) {
+  Issued is;
+  issue(&is, "ed", true);
+  ASSERT_NE(is.session, nullptr);
+  for (int echo = 0; echo < 2; echo++) {
+    for (int ticket = 0; ticket < 2; ticket++) {
+      for (int status = 0; status < 2; status++) {
+        SCOPED_TRACE(::testing::Message() << "echo " << echo << " ticket " << ticket << " status " << status);
+        Run12 t("ed");
+        t.offer = is.session;
+        t.o.ack_ticket = ticket != 0;
+        t.o.send_ticket = ticket != 0;
+        if (echo) {
+          t.o.sh_extras = {SimServer::ext(GTLS_EXT_STATUS_REQUEST, Bytes())};
+        }
+        t.o.status_body = {1, 0, 0, 1, 0x30};
+        t.o.status_on_resume = status != 0;
+        const GTLS_Result r = t.resume(is.master);
+        if (!status) {
+          ASSERT_EQ(r, GTLS_OK) << "the control: " << gtls_result_string(t.c.result);
+          EXPECT_EQ(gtls_conn_resumed(t.c.conn), 1);
+          continue;
+        }
+        EXPECT_NE(r, GTLS_OK);
+        EXPECT_TRUE(gtls_conn_is_failed(t.c.conn));
+        EXPECT_EQ(gtls_conn_failure(t.c.conn), GTLS_ERR_PROTOCOL) << gtls_result_string(gtls_conn_failure(t.c.conn));
+        EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+      }
+    }
+  }
+}
+
 TEST(Resume12, ASessionIdResumesWithItsIdAndAnEmptySessionTicket) {
   Issued is;
   issue(&is, "ed", false);

@@ -88,8 +88,10 @@ asks for a staple (its sections 3.4.1.5 and 4.4.1.5); a server staples its
 own status and checks the path of a client it authenticates in the
 handshake; and with `revocation_fetch` either end obtains a status nothing
 local decides from the certificate's own responder or distribution point,
-through the caller. See [Revocation](#revocation), which maps each clause.
-A chain a client sends after the handshake is not checked yet.
+through the caller. A server checks a chain its client sends after the
+handshake the same way, and a resumed handshake, in either role, is bounded
+by what the full handshake's check sealed. See [Revocation](#revocation),
+which maps each clause.
 `status_request_v2` (RFC 6961)
 is not read in either role, and a TLS 1.3 server must not act on it (RFC
 8446 section 4.4.2.1).
@@ -518,7 +520,10 @@ sections 4.2.11 and 4.6.1, RFC 5077 section 4; `context.h` has the caller's
 view).
 
 **What is sealed.** Two more states: version 4 is a TLS 1.3 state that always
-carries the early-data allowance, version 5 a TLS 1.2 state; after the server
+carries the early-data allowance, version 5 a TLS 1.2 state (versions 6 and
+7 are the same states sealed under a revocation check, with the bound, an
+identifier count of 1 to 17 and each 105-octet identifier between the
+policies and the certificate; see Revocation, "Across resumption"); after the server
 name both add the earliest notAfter on the path that validated the chain (the
 leaf, each intermediate and the anchor, whose dates the path check also
 holds the chain to), a 32-byte digest of the server's client-authentication
@@ -573,8 +578,9 @@ stood in for the chain check) is withheld the same way.
 
 **The client.** A session records whether its handshake authenticated this
 client and the SHA-256 of the certificate it sent
-(`GTLS_SessionInfo::client_authenticated`; the session blob is version 3,
-and version 2 is refused as unsupported). `gtls_conn_set_session` refuses
+(`GTLS_SessionInfo::client_authenticated`; the session blob is version 4,
+which added the server's path, and versions 2 and 3 are refused as
+unsupported). `gtls_conn_set_session` refuses
 (`GTLS_ERR_INVALID`) such a session on a context that holds no identity with
 that certificate, so a client never resumes as an identity it no longer has,
 and a resumed client reports `GTLS_CLIENT_AUTH_AUTHENTICATED` with the index
@@ -813,7 +819,7 @@ holds the leaf's key would let anyone who replays a chain choose which
 refusal the client reports. A malformed status body is still a
 `decode_error` where it is parsed; a well-formed one, however unsatisfactory,
 is judged only here. A resumed handshake receives no chain and checks
-nothing. The test seam that stands in for the chain check reports no path,
+nothing; what bounds it is below, under "Across resumption". The test seam that stands in for the chain check reports no path,
 and so no check runs.
 
 **The evidence.**
@@ -929,13 +935,11 @@ the same check on the client's validated path, in both versions and both
 interfaces, once the client has proven possession of its key: after its
 CertificateVerify and its Finished have verified, and before
 `peer_policy`, which sees the report through `GTLS_PeerChain::revocation`.
-Every handshake CertificateRequest under TLS 1.3 carries an empty
-`status_request`, so the client may staple entry by entry (RFC 8446
-section 4.4.2.1); TLS 1.2 gives a client no way to staple, so there the
-evidence is the store's. A staple the request did not ask for (any staple
-in answer to a request after the handshake, which carries no
-`status_request`) is `unsupported_extension`, as any entry extension that
-answers nothing. The verdicts differ from a client's in two places: an
+Every CertificateRequest under TLS 1.3, the handshake's and those after it,
+carries an empty `status_request`, so the client may staple entry by entry
+(RFC 8446 section 4.4.2.1); TLS 1.2 gives a client no way to staple, so there
+the evidence is the store's. A staple a request did not ask for is
+`unsupported_extension`, as any entry extension that answers nothing. The verdicts differ from a client's in two places: an
 unsatisfactory staple is `bad_certificate`, because RFC 8446 section 6.2
 defines `bad_certificate_status_response` as an alert clients send; and a
 client leaf's must-staple is reported (`GTLS_RevocationReport::must_staple`)
@@ -953,9 +957,8 @@ was sent and fails its check is never taken for no chain, as with every
 other check of a client's chain. A server context that sets a revocation
 setting without asking for client certificates is `GTLS_ERR_INVALID`, as
 every setting only client authentication reads; one with
-`post_handshake_auth`, whether or not it also asks in the handshake, is
-`GTLS_ERR_UNSUPPORTED`, because a chain sent after the handshake is not
-checked for revocation yet and a revoked client would authenticate there.
+`post_handshake_auth` asks after the handshake, and takes them for the chain
+sent then (below, under "After the handshake").
 
 **Fetching.** `revocation_fetch` (`GTLS_REVOCATION_FETCH_OFF` by default)
 lets the handshake wait while the caller fetches what the check could not
@@ -1090,11 +1093,83 @@ POST, the body bound, a failure moving on to the next URL, and handing in
 without judging. It has no HTTP, so status codes and redirects are not
 shown there; it logs each GET, POST, skip, failure and over-bound body.
 
+**After the handshake.** A chain a client sends in answer to a
+post-handshake CertificateRequest (TLS 1.3, the record stream) is checked as
+the handshake's is, with the same settings, staples and evidence: once its
+CertificateVerify and Finished have verified, and before `peer_policy`, the
+identity being reported, or the tickets that carry it. The verdicts and
+alerts are the table's above. A client of this library staples its own
+identity from its `status_store` when the request asks, as in the
+handshake. With `revocation_fetch` the check may wait for the caller's
+fetch, through the same wants, answers and resume; but the connection is
+connected, so nothing is held. Records are read and processed as they
+come, application data flows both ways, a KeyUpdate is answered, the
+connection may be closed, and a second request is refused as while any
+request is outstanding (one request at a time is the rule already).
+`gtls_conn_client_auth` reports `GTLS_CLIENT_AUTH_PENDING`, and the chain,
+its report and the identity stay what they were before the request until
+the resume's verdict; a refusal then fails the connection as it would have
+at once. Holding the connection still instead, as a handshake does, would
+stall the application on a fetch the peer did not cause and gain nothing:
+the answer is already whole, and nothing that follows it depends on the
+verdict but the identity, which is withheld.
+
+**Across resumption.** A resumed handshake has no chain, so what the full
+handshake's check found is sealed for it, by a client into its session and
+by a server into a ticket that carries its client's identity (both
+versions):
+
+- *The bound.* The earliest `expires` of the outcomes of the certificates
+  in scope (when the evidence that found each good stops being usable,
+  which is a nextUpdate plus the policy's clock skew); a certificate left
+  unchecked under soft fail bounds it at the handshake's time plus
+  `revocation_recheck` (3600 seconds by default, 0 meaning the default, at
+  most the seven days a ticket may live; a server's is also at most its
+  `ticket_lifetime`, beyond which nothing it seals resumes anyway). A
+  resumption up to the bound, the bound itself included, resumes; past it
+  the session is passed over.
+- *The identifiers.* The `GCERT_RevocationId` (issuer name digest, issuer
+  key digests, serial; 105 octets, octets only) of every certificate of
+  the path but the anchor, intermediates included under
+  `GTLS_REVOCATION_SCOPE_LEAF` too. A resumption within the bound looks each
+  up in the context's `revocation_store` (`gcert_revstore_may_be_revoked`,
+  which counts evidence the store took after the session was made, whether
+  or not any check has verified it yet), and a hit passes the session over:
+  the full handshake that follows judges the evidence, and refuses a revoked
+  path with `certificate_revoked`. Looking up intermediates the full
+  handshake would not check costs a full handshake at worst, never a wrong
+  verdict. A path certificate `gcert_revocation_id` cannot identify (a
+  serial past 20 octets, which `certificate` refuses before this; an
+  issuer name that is not well formed) leaves the connection nothing
+  resumable: no ticket, no session, and `gtls_conn_ticket_withheld` says
+  so.
+- *The configuration.* A fingerprint of the revocation settings (mode,
+  scope, fetching, the recheck interval as it applies, every policy field,
+  the certificate limits, the check budget and the local responders by
+  their certificates): all zero for a context that sets none of them.
+  A server's identity digest covers it, and a client's session carries it;
+  a session made under one configuration is passed over under any other,
+  soft under hard in particular.
+
+A context that sets no revocation setting seals none of this and resumes
+what it made before (states 4 and 5, below; a session's fingerprint all
+zero); one that sets any resumes only what was sealed under the same
+settings. Every refusal is quiet: the client offers nothing
+(`gtls_conn_set_session` returns `GTLS_OK`), the server does not accept the
+ticket, and the handshake is a full one. A client also offers no session
+past the earliest notAfter of the server's path (the notAfter is inside),
+with a check or without, since the full handshake would refuse it. The
+identifiers count against `max_ticket_bytes`, and a ticket they do not fit
+is withheld whole, never issued without them. On a TLS 1.2 abbreviated
+handshake nothing is stapled: the server neither echoes `status_request`
+nor sends a CertificateStatus, and a client refuses one there as
+`unexpected_message`, since there is no Certificate for it to follow.
+
 **NIST SP 800-52 Rev. 2, clause by clause.**
 
 | Clause | What it asks | Here |
 | --- | --- | --- |
-| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates in the handshake checks the client's path, the same way. With `revocation_fetch` a status the staples and the store do not decide is obtained from the certificate's own OCSP responder or CRL distribution point, through the caller (above, under "Fetching"), so these clauses are met without the caller loading every answer ahead of time. A chain sent after the handshake is not checked yet, so a server context with `post_handshake_auth` refuses the revocation settings (`GTLS_ERR_UNSUPPORTED`) and does not meet these clauses for that chain |
+| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | met in both roles: a client checks the server's path; a server that asks for client certificates checks the client's path the same way, the chain sent in the handshake and the one sent after it alike. With `revocation_fetch` a status the staples and the store do not decide is obtained from the certificate's own OCSP responder or CRL distribution point, through the caller (above, under "Fetching"), so these clauses are met without the caller loading every answer ahead of time. A resumed handshake rests on a status obtained in the full one, and only until that status's evidence expires (or `revocation_recheck` after a soft-fail handshake) and while the store shows no revocation of it (above, under "Across resumption") |
 | 3.5.1, 4.5.1 | path validation checks every certificate of the path for revocation | `GTLS_REVOCATION_SCOPE_PATH`, the default, checks every certificate but the anchor; `GTLS_REVOCATION_SCOPE_LEAF` checks the leaf alone and does **not** meet these clauses |
 | 3.4.1.5 | a server supports `status_request` (OCSP stapling) | a server with a `status_store` staples each fresh response it holds, under TLS 1.2 the leaf's in a CertificateStatus and under TLS 1.3 every certificate's on its own entry (see OCSP stapling, below); without a store it staples nothing and says so in `gtls_conn_staple_report` |
 | 4.4.1.5 | a client offers `status_request` and uses the staples | every ClientHello offers it and the staples are checked; a server's TLS 1.3 CertificateRequest asks the client for its own |
@@ -3116,9 +3191,7 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
 secret; DTLS; I/O of any kind (revocation evidence is fetched by the
-caller while the handshake waits, under Revocation); a revocation check of
-a chain a client sends after the handshake (a server context with
-`post_handshake_auth` refuses the revocation settings); the `http`
+caller while the handshake waits, under Revocation); the `http`
 adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client
 certificate (a client context's `chain` and `key`, refused today).

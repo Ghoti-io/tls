@@ -1076,6 +1076,7 @@ static GTLS_Result accept_resumption12(GTLS_Conn * c, const GTLS_ServerHello * s
   }
   c->resumed = 1;
   resumed_identity(c);
+  gtls_client_resumed_revocation(c);
   return GTLS_OK;
 }
 
@@ -1322,6 +1323,7 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
     }
     c->resumed = 1;
     resumed_identity(c);
+    gtls_client_resumed_revocation(c);
   } else if (c->early_status == GTLS_EARLY_PENDING) {
     reject_early(c); /* early data rides on the PSK; without it there is none */
   }
@@ -2057,6 +2059,57 @@ static int session_identity(const GTLS_Conn * c, GTLS_Session * s) {
 }
 
 /**
+ * 1 when this connection can make a session: always, but under a
+ * configured revocation check only once the check has let the server's path
+ * through with every certificate identified (or a resumption brought what
+ * its session sealed). A session without them is never made; the
+ * connection says so (::gtls_conn_ticket_withheld).
+ */
+static int session_sealable(GTLS_Conn * c) {
+  if (c->context->rev_configured &&
+      (!c->rev_ready || c->rev_unidentified || c->rev_id_count == 0)) {
+    c->ticket_withheld = 1;
+    return 0;
+  }
+  return 1;
+}
+
+/**
+ * What @p s seals of the server's path: its earliest notAfter (INT64_MAX
+ * when a test's verdict stood in for the path), this context's revocation
+ * fingerprint, and under a configured check its bound and identifiers.
+ */
+static void session_revocation(const GTLS_Conn * c, GTLS_Session * s) {
+  const GTLS_Context * x = c->context;
+
+  s->server_not_after = c->peer_not_after_known ? c->peer_not_after : INT64_MAX;
+  memcpy(s->rev_fp, x->rev_fp, sizeof s->rev_fp);
+  if (x->rev_configured && c->rev_id_count <= GTLS_REV_IDS_MAX) {
+    s->rev = 1;
+    s->rev_bound = c->rev_bound;
+    memcpy(s->rev_ids, c->rev_ids, c->rev_id_count * sizeof c->rev_ids[0]);
+    s->rev_id_count = c->rev_id_count;
+  }
+}
+
+void gtls_client_resumed_revocation(GTLS_Conn * c) {
+  const GTLS_Session * o = c->offer;
+
+  if (o == NULL) {
+    return;
+  }
+  c->peer_not_after = o->server_not_after;
+  c->peer_not_after_known = o->server_not_after != INT64_MAX;
+  c->rev_ready = 1;
+  c->rev_unidentified = 0;
+  c->rev_bound = o->rev ? o->rev_bound : INT64_MAX;
+  c->rev_id_count = o->rev && o->rev_id_count <= GTLS_REV_IDS_MAX ? o->rev_id_count : 0u;
+  if (c->rev_id_count != 0) {
+    memcpy(c->rev_ids, o->rev_ids, c->rev_id_count * sizeof c->rev_ids[0]);
+  }
+}
+
+/**
  * A TLS 1.2 session of this connection: its suite, master secret, name and
  * ALPN protocol, and either @p ticket or (with none) the server's session id.
  * NULL when there is no memory for it.
@@ -2088,6 +2141,7 @@ static GTLS_Session * session12(const GTLS_Conn * c, const unsigned char * ticke
     gtls_session_free(s);
     return NULL;
   }
+  session_revocation(c, s);
   return s;
 }
 
@@ -2113,7 +2167,7 @@ static GTLS_Result on_new_session_ticket12(GTLS_Conn * c, const unsigned char * 
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  if (t.ticket_len != 0) {
+  if (t.ticket_len != 0 && session_sealable(c)) {
     lifetime = t.lifetime_hint == 0 ? GTLS_SESSION12_ID_LIFETIME
         : t.lifetime_hint < GTLS_TICKET_LIFETIME_MAX ? t.lifetime_hint : GTLS_TICKET_LIFETIME_MAX;
     c->pending12 = session12(c, t.ticket, t.ticket_len, lifetime, now);
@@ -2193,7 +2247,7 @@ static GTLS_Result on_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
 
     c->pending12 = NULL;
     result = keep_session(c, s);
-  } else if (!c->resumed && c->sid12_len != 0) {
+  } else if (!c->resumed && c->sid12_len != 0 && session_sealable(c)) {
     GTLS_Session * s = session12(c, NULL, 0, GTLS_SESSION12_ID_LIFETIME, now);
 
     result = s == NULL ? gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR)
@@ -2324,6 +2378,9 @@ static GTLS_Result keep_ticket(GTLS_Conn * c, const GTLS_NewSessionTicket * t, i
     /* Only a finished handshake gets here, and it kept the secret. */
     return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
   }
+  if (!session_sealable(c)) {
+    return GTLS_OK;
+  }
   s = gtls_session_alloc(c->allocator, t->ticket_len);
   if (s == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
@@ -2350,6 +2407,7 @@ static GTLS_Result keep_ticket(GTLS_Conn * c, const GTLS_NewSessionTicket * t, i
     gtls_session_free(s);
     return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
   }
+  session_revocation(c, s);
   return keep_session(c, s);
 }
 
@@ -2367,7 +2425,7 @@ static GTLS_Result on_post_handshake(GTLS_Conn * c, unsigned type,
     return gtls_server_on_pha_message(c, msg, msg_len, now);
   }
   if (type == GTLS_HS_CERTIFICATE_REQUEST && c->role == GTLS_ROLE_CLIENT) {
-    return gtls_client_on_pha_request(c, msg, msg_len);
+    return gtls_client_on_pha_request(c, msg, msg_len, now);
   }
   if (type == GTLS_HS_KEY_UPDATE) {
     if (c->mode == GTLS_MODE_STREAM) {
@@ -2807,9 +2865,10 @@ GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,
    * both passed, or, for a client's identity a TLS 1.3 server resumed, once
    * the binder and the policy callback have (so early data has an owner). */
   if ((c->state != GTLS_STATE_CONNECTED && !gtls_conn_identity_known(c)) ||
-      gtls_conn_pha_answer_open(c)) {
+      gtls_conn_pha_unreported(c)) {
     /* ... and a chain answering a post-handshake request once its
-     * CertificateVerify, Finished and the policy have passed. */
+     * CertificateVerify, Finished, revocation check and the policy have
+     * passed. */
     *der = NULL;
     *len = 0;
     return GTLS_OK;
@@ -2820,7 +2879,7 @@ GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * c,
 }
 
 int gtls_conn_ticket_withheld(const GTLS_Conn * c) {
-  return c != NULL && c->role == GTLS_ROLE_SERVER && c->ticket_withheld;
+  return c != NULL && c->ticket_withheld;
 }
 
 /* ------------------------------------------------------------------- tests */

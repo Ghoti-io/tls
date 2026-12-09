@@ -456,7 +456,8 @@ static int revocation_set(const GTLS_ContextConfig * config) {
       config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
       config->revocation_policy != NULL || config->revocation_store != NULL ||
       config->revocation_responders != NULL || config->revocation_responder_count != 0 ||
-      config->revocation_fetch != GTLS_REVOCATION_FETCH_OFF || config->revocation_limits != NULL;
+      config->revocation_fetch != GTLS_REVOCATION_FETCH_OFF || config->revocation_limits != NULL ||
+      config->revocation_recheck != 0;
 }
 
 /**
@@ -572,14 +573,105 @@ static GTLS_Result fp_schemes(GSEC_Sha256 * h, const GCERT_SigScheme * list, siz
   return result;
 }
 
+/** Feed a 64-bit value, big-endian. */
+static GTLS_Result fp_i64(GSEC_Sha256 * h, int64_t v) {
+  unsigned char b[8];
+  uint64_t u = (uint64_t)v;
+  unsigned i;
+
+  for (i = 0; i < 8u; i++) {
+    b[i] = (unsigned char)(u >> (56u - 8u * i));
+  }
+  return gtls_from_gsec(gsec_sha256_update(h, b, sizeof b));
+}
+
+/** Feed a certificate by its TBSCertificate, its length first; NULL as length 0. */
+static GTLS_Result fp_cert(GSEC_Sha256 * h, const GCERT_X509 * cert) {
+  GTLS_Result result = fp_len(h, cert != NULL ? cert->tbs_len : 0u);
+
+  if (result == GTLS_OK && cert != NULL) {
+    result = gtls_from_gsec(gsec_sha256_update(h, cert->tbs, cert->tbs_len));
+  }
+  return result;
+}
+
+/**
+ * The fingerprint of the revocation configuration (c->rev_fp): all zero for
+ * a context whose every revocation setting is its default (which a session
+ * made before revocation was sealed, or put together by hand, holds too);
+ * otherwise SHA-256 over a label, then the mode, the scope, the fetch setting, the recheck interval as
+ * it applies, every field of the policy (soft_fail is the mode's), the
+ * certificate limits given (each a u32, or none), the check budget, and each
+ * local responder by its certificate and the CA it answers for. That is
+ * everything a verdict depends on but the clock and what the store holds
+ * (which a resumption asks of the store as it is then). A client's sessions
+ * carry it and a server's identity fingerprint covers it, so nothing made
+ * under one revocation configuration resumes under another.
+ */
+static GTLS_Result revocation_fingerprint(GTLS_Context * c) {
+  static const char label[] = "ghoti.io tls revocation v1";
+  const GCERT_RevocationPolicy * p = &c->revocation_policy;
+  const GCERT_Limits * l = &c->revocation_limits;
+  const uint32_t limits[] = {
+    l->max_pbe_iterations, l->max_trust_anchors, l->max_trust_file_bytes, l->max_chain_pool,
+    l->max_chain_attempts, l->max_policy_nodes, l->max_ocsp_singles, l->max_ocsp_certs,
+    l->max_crl_bytes, l->max_crl_entries, l->max_store_bytes, l->max_store_entries,
+  };
+  GSEC_Sha256 h;
+  size_t i;
+  GTLS_Result result;
+
+  memset(c->rev_fp, 0, sizeof c->rev_fp);
+  if (!c->rev_configured) {
+    return GTLS_OK;
+  }
+  result = gtls_from_gsec(gsec_sha256_init(&h));
+  if (result == GTLS_OK) {
+    result = gtls_from_gsec(gsec_sha256_update(&h, label, sizeof label - 1u));
+  }
+  {
+    const int64_t fields[] = {
+      (int64_t)c->revocation_mode, (int64_t)c->revocation_scope, (int64_t)c->revocation_fetch,
+      (int64_t)c->rev_recheck, p->clock_skew, p->max_age, (int64_t)p->require_next_update,
+      (int64_t)p->require_nonce, (int64_t)p->use_deltas, (int64_t)c->has_revocation_limits,
+      (int64_t)c->limits.max_revocation_checks,
+    };
+
+    for (i = 0; i < sizeof fields / sizeof fields[0] && result == GTLS_OK; i++) {
+      result = fp_i64(&h, fields[i]);
+    }
+    for (i = 0; i < sizeof limits / sizeof limits[0] && result == GTLS_OK; i++) {
+      result = fp_len(&h, c->has_revocation_limits ? limits[i] : 0u);
+    }
+    if (result == GTLS_OK) {
+      result = fp_len(&h, c->revocation_responder_count);
+    }
+    for (i = 0; i < c->revocation_responder_count && result == GTLS_OK; i++) {
+      result = fp_cert(&h, c->revocation_responders[i].responder);
+      if (result == GTLS_OK) {
+        result = fp_cert(&h, c->revocation_responders[i].for_ca);
+      }
+    }
+  }
+  if (result == GTLS_OK) {
+    result = gtls_from_gsec(gsec_sha256_final(&h, c->rev_fp));
+  }
+  (void)gsec_wipe(&h, sizeof h);
+  return result;
+}
+
 /**
  * The fingerprint a ticket with a client's identity is bound to: SHA-256
  * over a label, then, each with its count or length first, the trust
  * store's anchors as they are now, sig_algs, sig_algs_cert and the required
- * policies. That is everything a server's configuration brings to the check
- * of a client's chain but the clock and the policy callback, and a ticket
- * resumes only under a context whose fingerprint is the same: the leaf it
- * carries cannot be checked again without its path.
+ * policies, and, for a context whose revocation check is configured, the
+ * revocation fingerprint (revocation_fingerprint). That is everything a
+ * server's configuration brings to the check of a client's chain but the
+ * clock, the store's evidence and the policy callback, and a ticket resumes
+ * only under a context whose fingerprint is the same: the leaf it carries
+ * cannot be checked again without its path. A context whose check is not
+ * configured has the fingerprint it had before revocation was sealed, so
+ * its tickets are as they were.
  */
 static GTLS_Result client_auth_fingerprint(GTLS_Context * c) {
   static const char label[] = "ghoti.io tls client identity v1";
@@ -619,6 +711,9 @@ static GTLS_Result client_auth_fingerprint(GTLS_Context * c) {
     if (result == GTLS_OK) {
       result = gtls_from_gsec(gsec_sha256_update(&h, c->policy_ptr[i], c->policy_len[i]));
     }
+  }
+  if (result == GTLS_OK && c->rev_configured) {
+    result = gtls_from_gsec(gsec_sha256_update(&h, c->rev_fp, sizeof c->rev_fp));
   }
   if (result == GTLS_OK) {
     result = gtls_from_gsec(gsec_sha256_final(&h, c->cauth_fp));
@@ -688,15 +783,15 @@ static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig
       }
     }
   }
-  /* TLS 1.3's handshake request asks for the client's staples (RFC 8446
-   * section 4.4.2.1); the one sent after the handshake does not, yet. */
+  /* TLS 1.3's requests ask for the client's staples (RFC 8446 section
+   * 4.4.2.1), in the handshake and after it alike. */
   if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0 &&
       c->client_auth != GTLS_CLIENT_AUTH_NONE) {
     result = build_one_request(c, 0, 1, names, lens, count, &c->cr_msg, &c->cr_len);
   }
   if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0 &&
       c->post_handshake_auth) {
-    result = build_one_request(c, 0, 0, names, lens, count, &c->pha_cr_msg, &c->pha_cr_len);
+    result = build_one_request(c, 0, 1, names, lens, count, &c->pha_cr_msg, &c->pha_cr_len);
   }
   /* TLS 1.2 asks only in the handshake: post-handshake authentication is
    * TLS 1.3's. */
@@ -772,14 +867,6 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
-  if (config->role == GTLS_ROLE_SERVER && config->post_handshake_auth &&
-      revocation_set(config)) {
-    /* A chain sent after the handshake is not checked for revocation yet,
-     * so a server that may ask then would authenticate a revoked client
-     * there whatever the mode says. Refused rather than ignored, before its
-     * values are judged, whether or not it also asks in the handshake. */
-    return GTLS_ERR_UNSUPPORTED;
-  }
   if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||
       (unsigned)config->revocation_scope > GTLS_REVOCATION_SCOPE_LEAF ||
       (unsigned)config->revocation_fetch > GTLS_REVOCATION_FETCH_NONCE ||
@@ -788,7 +875,8 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
               config->revocation_policy->clock_skew < 0 ||
               config->revocation_policy->max_age < 0)) ||
       (config->revocation_responders == NULL) != (config->revocation_responder_count == 0) ||
-      config->revocation_responder_count > GTLS_REVOCATION_RESPONDERS_MAX) {
+      config->revocation_responder_count > GTLS_REVOCATION_RESPONDERS_MAX ||
+      config->revocation_recheck > GTLS_TICKET_LIFETIME_MAX) {
     /* No mode that skips the check, and soft_fail is the mode's to say. */
     return GTLS_ERR_INVALID;
   }
@@ -923,6 +1011,9 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->revocation_store = config->revocation_store;
   c->revocation_responders = config->revocation_responders;
   c->revocation_responder_count = config->revocation_responder_count;
+  c->rev_configured = revocation_set(config);
+  c->rev_recheck = config->revocation_recheck != 0 ? config->revocation_recheck
+                                                   : GTLS_REVOCATION_RECHECK_DEFAULT;
   c->status_store = config->status_store;
   if (copy_policies(c, config) != GTLS_OK) {
     goto invalid;
@@ -950,6 +1041,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     c->ticket_count = config->ticket_count;
     c->ticket_lifetime = config->ticket_lifetime != 0 ? config->ticket_lifetime
                                                       : GTLS_TICKET_LIFETIME_DEFAULT;
+    /* No ticket outlives its lifetime, so a longer interval is that one. */
+    if (c->rev_recheck > c->ticket_lifetime) {
+      c->rev_recheck = c->ticket_lifetime;
+    }
     c->ticket_age_window = config->ticket_age_window != 0 ? config->ticket_age_window
                                                           : GTLS_TICKET_AGE_WINDOW_DEFAULT;
   }
@@ -1107,6 +1202,14 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
         !identities_can_serve_tls12(c)) {
       gtls_context_free(c);
       return GTLS_ERR_INVALID;
+    }
+  }
+  {
+    GTLS_Result result = revocation_fingerprint(c);
+
+    if (result != GTLS_OK) {
+      gtls_context_free(c);
+      return result;
     }
   }
   if (c->role == GTLS_ROLE_SERVER) {
