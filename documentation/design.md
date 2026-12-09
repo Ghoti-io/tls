@@ -783,6 +783,13 @@ a ServerHello that took no PSK, with another suite or with another ALPN
 protocol than the ticket's is the server's fault (`unsupported_extension` or
 `illegal_parameter`). An acceptance makes the client send `EndOfEarlyData`.
 
+**No half-RTT data.** RFC 8446 lets a server send application data after its
+own Finished and before the client's (section 2.3, "0.5-RTT"). This server
+does not: `gtls_conn_write` is `GTLS_ERR_INVALID` until the connection is
+connected, with early data or without, and nothing asks for it. A peer that waits for such data before it sends its own Finished waits for
+nothing: BoringSSL's test runner does, which is why its server early-data
+tests time out here (`tests/bogo/reasons.txt`).
+
 **Closing in the early window.** The early key carries application data only (section
 2.3), and the server reads nothing else under it. A client that has written early data
 and calls `gtls_conn_close` before the handshake is complete therefore says nothing:
