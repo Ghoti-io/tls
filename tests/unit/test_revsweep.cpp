@@ -483,6 +483,10 @@ TEST(RevSweepWipe, RecordsHeldWhileSuspendedAndTheirDataAreWiped) {
         t.f.fetch(t.S());
         ASSERT_EQ(gtls_conn_revocation_resume(t.S(), t.p->now), GTLS_OK);
         EXPECT_EQ(t.S()->held_rec.data, nullptr) << "the held records were let go at the resume";
+        /* The control for the plaintext scan: opened at the resume, the
+         * data is in a live block until it is read. (Never resumed, the
+         * server never opens it, and only the sealed scan says anything.) */
+        EXPECT_TRUE(live_holds(alloc, plain)) << "the control: the data a held record carried is in a live block";
         drain_reads(t.p->s);
         ASSERT_EQ(t.p->s.got, data);
       }
