@@ -1034,6 +1034,34 @@ def wait_listening(port, proc, seconds=25):
 
 
 STEP_TIMEOUT = 15   # the most one typed line waits for what it waits for
+POLL = 0.1          # how often a wait looks again when no output has come
+
+
+def joined(out, err):
+    """A program's standard output, then its standard error: each whole, never one inside the other."""
+    if out and err and not out.endswith("\n"):
+        out += "\n"
+    return out + err
+
+
+def open_streams(path):
+    """Two files for a process's output: @p path for stdout, @p path.err for
+    stderr. Never one file for both: the container runtime forwards each
+    stream in chunks of its own, so with both in one place a line of one lands
+    inside a line of the other (s_client's "Early data was rejected", cut by
+    its certificate verifier's "depth=1 ..." on stderr, was not found)."""
+    return open(path, "w"), open(path + ".err", "w")
+
+
+def read_streams(path):
+    """What open_streams(@p path) collected, joined."""
+    def read(p):
+        try:
+            with open(p, errors="replace") as f:
+                return f.read()
+        except OSError:
+            return ""
+    return joined(read(path), read(path + ".err"))
 
 
 class Typist:
@@ -1042,19 +1070,26 @@ class Typist:
     for has shown in the output, or the process has ended, or STEP_TIMEOUT has
     passed: never after a fixed delay, which a loaded machine outruns (a
     container that took longer than the delay to start had its input closed
-    before its handshake was done)."""
+    before its handshake was done). Its stdout and stderr are read apart and
+    shown as stdout then stderr (see open_streams), and a wait looks again
+    every POLL seconds as well as when output comes, for a condition outside
+    the output (a file the program writes after the last thing it prints)."""
 
     def __init__(self, cmd):
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT)
-        self.buf = bytearray()
+                                     stderr=subprocess.PIPE)
+        self.out = bytearray()
+        self.err = bytearray()
+        self.open_streams = 2
         self.eof = False
         self.cv = threading.Condition()
-        self.reader = threading.Thread(target=self._read, daemon=True)
-        self.reader.start()
+        self.readers = [threading.Thread(target=self._read, args=(self.proc.stdout, self.out), daemon=True),
+                        threading.Thread(target=self._read, args=(self.proc.stderr, self.err), daemon=True)]
+        for r in self.readers:
+            r.start()
 
-    def _read(self):
-        fd = self.proc.stdout.fileno()
+    def _read(self, pipe, buf):
+        fd = pipe.fileno()
         while True:
             try:
                 b = os.read(fd, 65536)
@@ -1062,27 +1097,31 @@ class Typist:
                 b = b""
             with self.cv:
                 if not b:
-                    self.eof = True
+                    self.open_streams -= 1
+                    self.eof = self.open_streams == 0
                     self.cv.notify_all()
                     return
-                self.buf += b
+                buf += b
                 self.cv.notify_all()
+
+    def _text(self):
+        return joined(self.out.decode("utf-8", "replace"), self.err.decode("utf-8", "replace"))
 
     def text(self):
         with self.cv:
-            return self.buf.decode("utf-8", "replace")
+            return self._text()
 
     def wait_for(self, ready, seconds=STEP_TIMEOUT):
         """True once ready(output) holds; False when the process ended or the time ran out first."""
         end = time.time() + seconds
         with self.cv:
             while True:
-                if ready(self.buf.decode("utf-8", "replace")):
+                if ready(self._text()):
                     return True
                 left = end - time.time()
                 if self.eof or left <= 0:
                     return False
-                self.cv.wait(left)
+                self.cv.wait(min(left, POLL))
 
     def type(self, line):
         try:
@@ -1103,8 +1142,38 @@ class Typist:
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
-        self.reader.join(timeout=10)
+        for r in self.readers:
+            r.join(timeout=10)
         return self.text()
+
+
+def typist_problems():
+    """The two properties of Typist the gates lean on, checked against a local
+    shell (no engine): a line one stream writes in pieces is read whole while
+    the other stream writes between the pieces, and a wait for a file the
+    program writes after its last output ends when the file appears, not at
+    STEP_TIMEOUT."""
+    problems = []
+    t = Typist(["sh", "-c", "printf 'Early data was reje'; sleep 0.2; printf 'depth=1 CN=CA\\n' >&2; "
+                "sleep 0.2; printf 'cted\\n'"])
+    text = t.finish(10)
+    if "Early data was rejected" not in text or "depth=1 CN=CA" not in text:
+        problems.append("Typist: a line written in pieces was not read whole beside the other stream: %r" % text)
+    d = tempfile.mkdtemp(prefix="gtls-typist.")
+    try:
+        flag = os.path.join(d, "saved")
+        t = Typist(["sh", "-c", "echo up; sleep 0.3; touch '%s'; exec sleep 5" % flag])
+        started = time.time()
+        seen = t.wait_for(lambda _: os.path.exists(flag), seconds=4)
+        took = time.time() - started
+        t.proc.kill()
+        t.finish(10)
+        if not seen or took > 2:
+            problems.append("Typist: a wait for a file written after the last output took %.1fs (seen %s)"
+                            % (took, seen))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return problems
 
 
 def line_seen(word):
@@ -1464,8 +1533,9 @@ def run_case(case, echo, pems, tmp):
             typist = Typist(cmd)   # its output is read through the pipe, and written to theirs_out at the end
             proc = typist.proc
         else:
-            with open(theirs_out, "w") as to:
-                proc = subprocess.Popen(cmd, stdout=to, stderr=subprocess.STDOUT, text=True)
+            so, se = open_streams(theirs_out)
+            with so, se:
+                proc = subprocess.Popen(cmd, stdout=so, stderr=se, text=True)
         try:
             if not wait_listening(port, proc):
                 return Outcome(False, "OpenSSL s_server did not start listening")
@@ -1509,10 +1579,7 @@ def run_case(case, echo, pems, tmp):
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        if typist:
-            with open(theirs_out, "w") as to:
-                to.write(typist.text())
-        theirs = open(theirs_out).read()
+        theirs = typist.text() if typist else read_streams(theirs_out)
         ours_text = r.stdout + r.stderr
         if r.returncode == 0:
             ours = parse_ours(r.stdout)
@@ -1651,9 +1718,10 @@ def run_rev_case(case, echo, pems, tmp):
             srv += ["-Verify", "1", "-CAfile", "/pki/rev-ca-crls.pem", "-crl_check_all", "-verify_return_error"]
         srv += case.theirs_extra
         theirs_out = os.path.join(tmp, "theirs.out")
-        with open(theirs_out, "w") as to:
+        so, se = open_streams(theirs_out)
+        with so, se:
             proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE]
-                                    + srv, stdout=to, stderr=subprocess.STDOUT, text=True)
+                                    + srv, stdout=so, stderr=se, text=True)
         try:
             if not wait_listening(port, proc):
                 return Outcome(False, "OpenSSL s_server did not start listening")
@@ -1678,7 +1746,7 @@ def run_rev_case(case, echo, pems, tmp):
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        theirs = open(theirs_out).read()
+        theirs = read_streams(theirs_out)
         ours_text = r.stdout + r.stderr
         if r.returncode == 0:
             return Outcome(True, "", parse_ours(r.stdout), theirs, ours_text)
@@ -1786,9 +1854,10 @@ def run_resume_case(case, echo, pems, tmp):
             srv += theirs_auth_args(case) + case.theirs_extra
             cmd = [ENGINE, "run"] + (["-i"] if case.early else []) + ["--rm", "--name", name, "--network", "host",
                                                                       "-v", mount, IMAGE] + srv
-            with open(out, "w") as to:
-                return subprocess.Popen(cmd, stdin=subprocess.PIPE if case.early else None, stdout=to,
-                                        stderr=subprocess.STDOUT), name
+            so, se = open_streams(out)
+            with so, se:
+                return subprocess.Popen(cmd, stdin=subprocess.PIPE if case.early else None, stdout=so,
+                                        stderr=se), name
         outs = [os.path.join(tmp, "theirs1.out"), os.path.join(tmp, "theirs2.out")]
         names = []
         procs = []
@@ -1843,7 +1912,7 @@ def run_resume_case(case, echo, pems, tmp):
                     pr.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pr.kill()
-        theirs = "".join(open(o).read() for o in outs if os.path.exists(o))
+        theirs = "".join(read_streams(o) for o in outs if os.path.exists(o))
         ours_text = out + err
         if ours_proc.returncode != 0:
             return Outcome(False, ours_text.replace("\n", " ").strip() + " | openssl: " + theirs.replace("\n", " ")[:300],
@@ -1851,7 +1920,7 @@ def run_resume_case(case, echo, pems, tmp):
         o = Outcome(True, "", parse_ours(out, -1), theirs, ours_text)
         o.first = parse_ours(out, 0)
         o.every = [parse_ours(out, i) for i in range(connections)]
-        o.theirs_all = [open(o_).read() for o_ in outs if os.path.exists(o_)]
+        o.theirs_all = [read_streams(o_) for o_ in outs if os.path.exists(o_)]
         return o
 
     # OpenSSL dials twice; this library serves both.
@@ -1950,12 +2019,13 @@ def get_session(case, pems, tmp):
            "openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", "/pki/%s-leaf.pem" % case.kind,
            "-key", "/pki/%s-key.pem" % case.kind, "-naccept", "1", "-early_data", "-ign_eof"]
     out = os.path.join(tmp, "ticket-server.out")
-    with open(out, "w") as to:
+    so, se = open_streams(out)
+    with so, se:
         # stdin stays open: s_server ends the connection when its input does
-        proc = subprocess.Popen(srv, stdin=subprocess.PIPE, stdout=to, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(srv, stdin=subprocess.PIPE, stdout=so, stderr=se)
     try:
         if not wait_listening(port, proc):
-            return "the ticket-issuing s_server did not start: " + open(out).read()[:200].replace("\n", " ")
+            return "the ticket-issuing s_server did not start: " + read_streams(out)[:200].replace("\n", " ")
         cli = [ENGINE, "run", "-i", "--rm", "--name", cname, "--network", "host"] + mounts + [IMAGE,
                "openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
                "-servername", case.server_name, "-verify_return_error", "-no_ign_eof", "-tls1_3",
@@ -2610,7 +2680,7 @@ def main():
                 print("interop: plant %s: its text occurs %d times in %s (stale plant)" % (name, n, rel),
                       file=sys.stderr)
                 bad = 1
-        problems = plant_coverage_problems(population())
+        problems = plant_coverage_problems(population()) + typist_problems()
         for p in problems:
             print("interop: %s" % p, file=sys.stderr)
         if not bad and not problems:
