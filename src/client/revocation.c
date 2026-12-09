@@ -283,10 +283,7 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     staple = r->outcomes[0].staple_status;
     if (staple == GCERT_STAPLE_PENDING) {
       GTLS_RevocationOutcome * leaf = &report->outcome[0];
-      if (leaf->reason != GCERT_REVOCATION_RESPONDER_UNCHECKED &&
-          leaf->reason != GCERT_REVOCATION_SIGNER_UNCHECKED) {
-        leaf->reason = GCERT_REVOCATION_RESPONDER_UNCHECKED;
-      }
+      leaf->reason = r->outcomes[0].staple_reason; /* which status it waits on */
       if (report->summary == GTLS_REVOCATION_CHECKED) {
         report->summary = GTLS_REVOCATION_PARTLY;
       }

@@ -886,10 +886,11 @@ does not satisfy must-staple either, and one that `max_revocation_checks`
 cut short was never judged; neither was found bad, so the handshake is
 refused as `GTLS_ERR_CERT_UNCHECKED` and `certificate_unknown` instead, in
 every mode, and the leaf's outcome gives the reason:
-`GCERT_REVOCATION_LIMIT` for the budget, and the responder's
-(`GCERT_REVOCATION_RESPONDER_UNCHECKED`, or `GCERT_REVOCATION_SIGNER_UNCHECKED`
-when that was already the leaf's reason) for one waiting on it, even when
-another source vouched for the leaf. An intermediate's TLS feature extension constrains the path
+`GCERT_REVOCATION_LIMIT` for the budget, and for one waiting, the status it
+waits on as the path check reports it in `staple_reason`
+(`GCERT_REVOCATION_RESPONDER_UNCHECKED` or
+`GCERT_REVOCATION_SIGNER_UNCHECKED`), even when another source vouched for
+the leaf. An intermediate's TLS feature extension constrains the path
 (`certificate` applies section 4.2.2 at every link) and asks no staple for
 the intermediate itself, since the RFC defines no such requirement.
 

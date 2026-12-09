@@ -345,7 +345,7 @@ typedef enum GTLS_RevocationSummary {
 /** @brief What the revocation check found for one certificate of the server's path. */
 typedef struct GTLS_RevocationOutcome {
   GCERT_OutcomeStatus status;     ///< GOOD, REVOKED, UNCHECKED, BAD_STAPLE, or NOT_CHECKED (the anchor, or an intermediate under ::GTLS_REVOCATION_SCOPE_LEAF).
-  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all. On a must-staple leaf whose staple waits on its delegated responder's status, ::GCERT_REVOCATION_RESPONDER_UNCHECKED (or ::GCERT_REVOCATION_SIGNER_UNCHECKED) even when another source decided it good.
+  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all. On a must-staple leaf whose staple waits on its signer's status, the status it waits on (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED, as @p staple_reason says) even when another source decided it good.
   GCERT_EvidenceSource source;    ///< Where the deciding evidence came from (staple, store, local responder); ::GCERT_SOURCE_NONE when none decided.
   int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
   int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
@@ -353,7 +353,7 @@ typedef struct GTLS_RevocationOutcome {
   int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided.
   int stapled;                    ///< 1 when the server stapled an OCSP response for this certificate.
   int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
-  GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple.
+  GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple; for a staple waiting on its signer's status, which status (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED); ::GCERT_REVOCATION_NONE otherwise.
 } GTLS_RevocationOutcome;
 
 /**

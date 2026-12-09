@@ -396,7 +396,8 @@ TEST(Revocation13, AMustStapleLeafsStapleWaitingOnItsResponderIsUnchecked) {
     ASSERT_EQ(r.count, 3u);
     EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD) << "the store vouched";
     EXPECT_EQ(r.outcome[0].bad_staple, 0) << "pending, not unsatisfactory";
-    EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_RESPONDER_UNCHECKED);
+    EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_RESPONDER_UNCHECKED) << "the status it waits on";
+    EXPECT_EQ(r.outcome[0].staple_reason, GCERT_REVOCATION_RESPONDER_UNCHECKED);
     EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
   }
   /* The same staple without must-staple: the store decides, and it connects. */
