@@ -57,6 +57,12 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   gtls_limits_default(&limits);
   const uint32_t * f = reinterpret_cast<const uint32_t *>(&limits);
   for (size_t i = 0; i < sizeof limits / sizeof *f; i++) {
+    /* Save max_status_responses, whose default is 0: resolved, it is
+     * max_certificates as the caller set it, which no fixed number can be. */
+    if (&f[i] == &limits.max_status_responses) {
+      EXPECT_EQ(f[i], 0u);
+      continue;
+    }
     EXPECT_NE(f[i], 0u) << "field " << i;
   }
   EXPECT_EQ(limits.max_handshake_message, GTLS_HANDSHAKE_MESSAGE_DEFAULT);
@@ -68,7 +74,6 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_oid_filters, 32u);
   EXPECT_EQ(limits.max_post_handshake_auth, 16u);
   EXPECT_EQ(limits.max_status_response_bytes, 16384u);
-  EXPECT_EQ(limits.max_status_responses, limits.max_certificates);
   EXPECT_EQ(limits.max_revocation_checks, 64u);
 }
 
@@ -85,6 +90,12 @@ TEST(Limits, StatusResponsesFollowTheCertificateCapWhenLeftAtZero) {
   EXPECT_EQ(out.max_status_responses, 3u);
   gtls_limits_resolve(nullptr, &out);
   EXPECT_EQ(out.max_status_responses, out.max_certificates);
+  /* A caller who starts from the defaults and raises max_certificates raises
+   * the staple cap with it. */
+  gtls_limits_default(&in);
+  in.max_certificates = 40;
+  gtls_limits_resolve(&in, &out);
+  EXPECT_EQ(out.max_status_responses, 40u);
 }
 
 /* The two alerts revocation needs have RFC 8446's numbers (section 6.2). */
@@ -165,7 +176,11 @@ TEST(Limits, AZeroCapIsWrittenAsTheNamedConstantAndOnlyWhereZeroMeansSomething) 
     GTLS_Limits in, out;
     std::memset(&in, 0, sizeof in);
     gtls_limits_resolve(&in, &out);
-    EXPECT_EQ(out.*f.member, defaults.*f.member) << "0 is the default";
+    /* max_status_responses' default is 0, which resolves to max_certificates. */
+    const uint32_t def = [&](const LimitField & h) {
+      return h.member == &GTLS_Limits::max_status_responses ? defaults.max_certificates : defaults.*h.member;
+    }(f);
+    EXPECT_EQ(out.*f.member, def) << "0 is the default";
     in.*f.member = 7;
     gtls_limits_resolve(&in, &out);
     EXPECT_EQ(out.*f.member, 7u) << "a set value stays";
@@ -179,7 +194,9 @@ TEST(Limits, AZeroCapIsWrittenAsTheNamedConstantAndOnlyWhereZeroMeansSomething) 
        * is max_certificates as resolved. */
       if (&g != &f && !(f.member == &GTLS_Limits::max_certificates &&
                           g.member == &GTLS_Limits::max_status_responses)) {
-        EXPECT_EQ(out.*g.member, defaults.*g.member) << g.name;
+        EXPECT_EQ(out.*g.member,
+            g.member == &GTLS_Limits::max_status_responses ? defaults.max_certificates : defaults.*g.member)
+            << g.name;
       }
     }
   }

@@ -114,6 +114,16 @@ const Case kCases[] = {
           t.c.host = "192.0.2.1";  /* an address: no server_name is sent for one (RFC 6066 section 3) */
           t.o.ack_sni = true;
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION},
+    /* RFC 6066 section 8: a CertificateStatus follows the Certificate only
+     * when the client asked and the ServerHello acknowledged; this client
+     * never asks, so one there is out of order, well formed or not. */
+    {"CertificateStatusNotAsked", "ed", [](Run12 & t) {
+          t.o.mut_cert = [](Bytes & m) {
+            const Bytes status = SimServer::wrap(GTLS_HS_CERTIFICATE_STATUS,
+                Bytes{1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x01});
+            m.insert(m.end(), status.begin(), status.end());
+          };
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE},
     /* RFC 6066 section 8: a server acknowledges status_request only when
      * asked, and this client never asks. */
     {"StatusRequestNotOffered", "ed", [](Run12 & t) {

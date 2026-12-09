@@ -351,18 +351,21 @@ typedef struct GTLS_Limits {
   /**
    * Most stapled OCSP responses accepted in one TLS 1.3 Certificate message
    * (one per CertificateEntry at most). More is ::GTLS_ERR_LIMIT and
-   * `decode_error`. 0 (the default) means the value of
-   * ::GTLS_Limits::max_certificates, so that a full chain may carry a staple
-   * for every certificate. There is no zero.
+   * `decode_error`. 0 (the default, which ::gtls_limits_default leaves in
+   * place) means the value of ::GTLS_Limits::max_certificates as set, so
+   * that a full chain may carry a staple for every certificate, however far
+   * that cap is raised. There is no zero.
    */
   uint32_t max_status_responses;
   /**
    * Most signature verifications that checking revocation may spend in one
    * handshake: stapled responses, entries of a revocation store on their
    * first use, and the certificates of delegated OCSP responders. A hostile
-   * path of 32 certificates, each with a staple from a delegated responder,
-   * would otherwise cost about 96. Default 64. There is no zero. Nothing in
-   * this version checks revocation in the handshake, so nothing spends it yet.
+   * path as long as ::GTLS_Limits::max_certificates allows, each certificate
+   * with a staple from a delegated responder, would otherwise cost about
+   * three verifications per certificate. Default 64. There is no zero. It is
+   * spent by the revocation check in the handshake, which this version does
+   * not make yet, so nothing reads it until that check is built.
    */
   uint32_t max_revocation_checks;
 } GTLS_Limits;

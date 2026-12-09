@@ -494,10 +494,14 @@ GTLS_Result gtls_msg_parse_certificate_status(const void * body, size_t len,
     const GTLS_Limits * limits, const unsigned char ** response,
     size_t * response_len);
 
+/** The longest OCSPResponse a CertificateStatus message can carry: its body (status type, 3-byte length, response) fits a handshake message's 24-bit length. */
+#define GTLS_STATUS_RESPONSE_MAX (0xffffffu - 1u - 3u)
+
 /**
  * A whole TLS 1.2 CertificateStatus message carrying @p response, an
- * OCSPResponse as DER bytes, 1 to 2^24-1 of them. An empty or missing one is
- * ::GTLS_ERR_INVALID; a longer one ::GTLS_ERR_LIMIT.
+ * OCSPResponse as DER bytes, 1 to ::GTLS_STATUS_RESPONSE_MAX of them (the
+ * message's own 24-bit length holds the 4 bytes before it too). An empty or
+ * missing one is ::GTLS_ERR_INVALID; a longer one ::GTLS_ERR_LIMIT.
  */
 GTLS_Result gtls_msg_build_certificate_status(const void * response,
     size_t response_len, GTLS_Buf * out);
@@ -808,7 +812,8 @@ typedef struct GTLS_StatusRequest {
 /**
  * Parse a ClientHello's status_request. For ocsp: responder_id_list<0..2^16-1>
  * of ResponderID<1..2^16-1> and request_extensions<0..2^16-1>, which when not
- * empty is one DER SEQUENCE and nothing after it. An empty body, an empty
+ * empty is one non-empty DER SEQUENCE and nothing after it (RFC 6066 section
+ * 8: none is a zero-length field, never an empty SEQUENCE). An empty body, an empty
  * ResponderID, request_extensions that are not such a SEQUENCE, a length that
  * does not add up or trailing bytes is ::GTLS_ERR_CORRUPT; more than
  * ::GTLS_CH_STATUS_RESPONDERS_MAX responders is ::GTLS_ERR_LIMIT. Both are
@@ -823,7 +828,7 @@ GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
  * (NULL with 0 for none, which is what a client sends) and
  * @p request_extensions (NULL with 0 for none). ::GTLS_ERR_INVALID: a
  * missing argument, an empty or over-long ResponderID, or request extensions
- * that are not one DER SEQUENCE; ::GTLS_ERR_LIMIT: more than
+ * that are not one non-empty DER SEQUENCE; ::GTLS_ERR_LIMIT: more than
  * ::GTLS_CH_STATUS_RESPONDERS_MAX responders (more than the parser reads), or
  * more than a 16-bit length can say.
  */
@@ -1150,9 +1155,10 @@ GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
  * As ::gtls_msg_build_certificate_ctx, with an OCSP response stapled to each
  * entry that has one (RFC 8446 section 4.4.2.1): @p staples[i] with
  * @p staple_lens[i] bytes goes in entry i's status_request, and a NULL entry
- * (or NULL @p staples) staples nothing. A staple is 1 to 65527 bytes, what an
- * entry's 16-bit extension block can hold around it: an empty one is
- * ::GTLS_ERR_INVALID, a longer one ::GTLS_ERR_LIMIT.
+ * with a length of 0 (or NULL @p staples) staples nothing. A staple is 1 to
+ * 65527 bytes, what an entry's 16-bit extension block can hold around it: an
+ * empty one, or a length with a NULL staple, is ::GTLS_ERR_INVALID; a longer
+ * one ::GTLS_ERR_LIMIT.
  */
 GTLS_Result gtls_msg_build_certificate_staples(const unsigned char * context,
     size_t context_len, const unsigned char * const * der,

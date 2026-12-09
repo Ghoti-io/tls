@@ -386,6 +386,44 @@ inline void cr_same(GTLS_Result (*fn)(const void *, size_t, const GTLS_Limits *,
   }
 }
 
+/** The staple cap a parse applies: max_status_responses, or max_certificates where it is 0 (unresolved). */
+inline uint32_t staple_cap(const GTLS_Limits & lim) {
+  return lim.max_status_responses != 0 ? lim.max_status_responses : lim.max_certificates;
+}
+
+/** The growth cap of every GTLS_Buf this file builds into: a rebuild past it is GTLS_ERR_LIMIT, not a defect. */
+constexpr size_t kBuildCap = size_t(1) << 20;
+
+/**
+ * msg_one's limits: the defaults, with the caps a peer controls taken from
+ * bits 4-7 of the options byte. Shared with the unit test of the seeds, so
+ * that a seed's verdict there is the one the fuzzer sees.
+ */
+inline GTLS_Limits msg_limits(unsigned opt) {
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  lim.max_extensions = 1u + ((opt >> 4) & 15u);
+  lim.max_certificates = 1u + ((opt >> 4) & 7u);
+  lim.max_certificate_bytes = 16u << ((opt >> 5) & 7u);
+  lim.max_signature_bytes = 8u << ((opt >> 5) & 7u);
+  lim.max_ticket_bytes = 8u << ((opt >> 4) & 7u);
+  lim.max_cookie_bytes = 4u << ((opt >> 4) & 7u);
+  return lim;
+}
+
+/**
+ * status_one's reading of its first body byte @p sel: bits 0-1 choose the
+ * structure (returned), bits 2-5 the largest response (1 << n bytes), and
+ * bits 6-7 the most staples (1, 2, 3, or 0: unresolved, max_certificates).
+ * No bit of the options byte is read here, so every structure meets every
+ * one of msg_limits' caps.
+ */
+inline unsigned status_limits(unsigned sel, GTLS_Limits & lim) {
+  lim.max_status_response_bytes = 1u << ((sel >> 2) & 15u);
+  lim.max_status_responses = (sel >> 6) & 3u;
+  return sel & 3u;
+}
+
 /**
  * Every parse of a whole TLS 1.3 Certificate whose entries carry nothing but
  * staples (each entry's extensions empty, or exactly one status_request)
@@ -393,7 +431,8 @@ inline void cr_same(GTLS_Result (*fn)(const void *, size_t, const GTLS_Limits *,
  */
 inline void certificate13_round(const uint8_t * body, size_t len, const GTLS_Limits & lim) {
   GTLS_CertificateMsg c;
-  if (gtls_msg_parse_certificate(body, len, &lim, &c) != GTLS_OK || c.has_sct || c.has_unknown_entry_ext) {
+  if (gtls_msg_parse_certificate(body, len, &lim, &c) != GTLS_OK || c.has_sct || c.has_unknown_entry_ext ||
+      len + 4 > kBuildCap) {
     return;
   }
   size_t stapled = 0;
@@ -407,11 +446,11 @@ inline void certificate13_round(const uint8_t * body, size_t len, const GTLS_Lim
       }
     }
   }
-  if (stapled != c.staple_count || stapled > lim.max_status_responses || c.has_entry_extensions != (stapled != 0)) {
+  if (stapled != c.staple_count || stapled > staple_cap(lim) || c.has_entry_extensions != (stapled != 0)) {
     die("the staples counted are not the staples found");
   }
   GTLS_Buf b;
-  gtls_buf_init(&b, nullptr, 1u << 20);
+  gtls_buf_init(&b, nullptr, kBuildCap);
   GTLS_Result r = stapled == 0
       ? gtls_msg_build_certificate_ctx(c.context, c.context_len, c.der, c.der_len, c.count, &b)
       : gtls_msg_build_certificate_staples(c.context, c.context_len, c.der, c.der_len, c.staple, c.staple_len,
@@ -424,9 +463,8 @@ inline void certificate13_round(const uint8_t * body, size_t len, const GTLS_Lim
 
 /**
  * Option 13 of msg_one: the certificate-status codec (RFC 6066 section 8,
- * RFC 8446 section 4.4.2.1). The body's first byte sets the two staple caps
- * (bits 0-3 the largest response, 1 to 32768 bytes; bits 4-6 the most staples,
- * 1 to 8); bits 4-5 of the options byte choose what the rest is read as:
+ * RFC 8446 section 4.4.2.1). The body's first byte chooses what the rest is
+ * read as and sets the two staple caps (status_limits):
  *
  * - 0: a ClientHello's status_request, and the request rebuilt from the view
  *   (the same bytes), then one built from the bytes and parsed back;
@@ -444,15 +482,14 @@ inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Lim
   const unsigned p = data[0];
   const uint8_t * body = data + 1;
   const size_t len = size - 1;
-  lim.max_status_response_bytes = 1u << (p & 15u);
-  lim.max_status_responses = 1u + ((p >> 4) & 7u);
+  const unsigned which = status_limits(p, lim);
   auto inside = [&](const void * q, size_t n) {
     const unsigned char * c = static_cast<const unsigned char *>(q);
     return n == 0 || (c >= body && c + n <= body + len);
   };
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 1u << 20);
-  switch ((opt >> 4) & 3u) {
+  switch (which) {
     case 0: {
       GTLS_Ext e = {GTLS_EXT_STATUS_REQUEST, body, len};
       GTLS_StatusRequest sr;
@@ -482,7 +519,7 @@ inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Lim
       gtls_buf_free(&b);
       gtls_buf_init(&b, nullptr, 1u << 20);
       GTLS_Name names[8];
-      const size_t k = len == 0 ? 0 : 1u + (p >> 5) % 8u;
+      const size_t k = len == 0 ? 0 : 1u + (opt >> 5) % 8u;
       size_t at = 0;
       size_t count = 0;
       bool too_long = false;
@@ -517,6 +554,9 @@ inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Lim
     case 1: {
       const unsigned char * resp = nullptr;
       size_t n = 0;
+      if (len + 8 > kBuildCap) {
+        break; /* past what the builds below may grow to */
+      }
       if (gtls_msg_parse_certificate_status(body, len, &lim, &resp, &n) == GTLS_OK) {
         if (n == 0 || n > lim.max_status_response_bytes || !inside(resp, n) || body[0] != GTLS_STATUS_TYPE_OCSP ||
             n + 4 != len) {
@@ -548,7 +588,7 @@ inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Lim
       certificate13_round(body, len, lim);
       /* Built from the bytes: up to four certificates cut from the body,
        * the even ones stapled with the same bytes. */
-      const size_t k = len == 0 ? 0 : 1u + (p >> 4) % 4u;
+      const size_t k = len == 0 ? 0 : 1u + (opt >> 4) % 4u;
       const unsigned char * der[4] = {};
       size_t dl[4] = {};
       const unsigned char * st[4] = {};
@@ -590,8 +630,8 @@ inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Lim
       GTLS_ServerHello12Params sp;
       std::memset(&sp, 0, sizeof sp);
       sp.suite = 0xc02b;
-      sp.ack_status_request = (p & 1u) != 0;
-      sp.ack_session_ticket = (p & 2u) != 0;
+      sp.ack_status_request = (p & 4u) != 0;
+      sp.ack_session_ticket = (p & 8u) != 0;
       if (gtls_msg_build_server_hello12(&sp, &b) != GTLS_OK) die("a 1.2 ServerHello did not build");
       GTLS_Limits wide = lim;
       wide.max_extensions = GTLS_EXT_MAX;
@@ -797,14 +837,7 @@ inline int msg_one(const uint8_t * data, size_t size) {
   const unsigned opt = data[0];
   const uint8_t * body = data + 1;
   const size_t len = size - 1;
-  GTLS_Limits lim;
-  gtls_limits_default(&lim);
-  lim.max_extensions = 1u + ((opt >> 4) & 15u);
-  lim.max_certificates = 1u + ((opt >> 4) & 7u);
-  lim.max_certificate_bytes = 16u << ((opt >> 5) & 7u);
-  lim.max_signature_bytes = 8u << ((opt >> 5) & 7u);
-  lim.max_ticket_bytes = 8u << ((opt >> 4) & 7u);
-  lim.max_cookie_bytes = 4u << ((opt >> 4) & 7u);
+  GTLS_Limits lim = msg_limits(opt);
 
   auto inside = [&](const void * p, size_t n) {
     const unsigned char * c = static_cast<const unsigned char *>(p);
@@ -848,7 +881,7 @@ inline int msg_one(const uint8_t * data, size_t size) {
             die("a staple view");
           }
         }
-        if (c.staple_count > lim.max_status_responses) die("staples past their cap");
+        if (c.staple_count > staple_cap(lim)) die("staples past their cap");
         certificate13_round(body, len, lim);
       }
       break;

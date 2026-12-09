@@ -9,6 +9,7 @@
  */
 
 #include "test_helpers.h"
+#include "fuzz/fuzz_common.h"
 
 #include <algorithm>
 #include <fstream>
@@ -2399,14 +2400,25 @@ TEST(StatusRequest, RequestExtensionsAreOneDerSequenceOrNothing) {
       Bytes{0x31, 0x00},                 /* a SET */
       Bytes{0x30},                       /* no length */
       Bytes{0x30, 0x01},                 /* a length past the end */
-      Bytes{0x30, 0x00, 0x00},           /* a byte after the SEQUENCE */
+      Bytes{0x30, 0x01, 0x00, 0x00},     /* a byte after the SEQUENCE */
+      Bytes{0x30, 0x00},                 /* empty: RFC 6066 section 8 says none with a zero-length field */
       Bytes{0x30, 0x81, 0x01, 0x00},     /* a long form the short one could say */
       Bytes{0x30, 0x80, 0x00, 0x00},     /* indefinite: BER, not DER */
       Bytes{0x04, 0x00},                 /* an OCTET STRING */
   };
+  /* The two-byte length form: a length under 256 needed no more than one. */
+  auto two_byte = [](unsigned n, size_t content) {
+    Bytes x{0x30, 0x82, static_cast<unsigned char>(n >> 8), static_cast<unsigned char>(n & 255)};
+    x.insert(x.end(), content, 0x00);
+    return x;
+  };
+  std::vector<Bytes> refused = bad;
+  refused.push_back(two_byte(5, 5));
+  refused.push_back(two_byte(0xff, 0xff));
+  refused.push_back(two_byte(0x100, 0xff)); /* a length past the end */
   GTLS_StatusRequest sr;
-  for (const Bytes & x : bad) {
-    SCOPED_TRACE(to_hex(x));
+  for (const Bytes & x : refused) {
+    SCOPED_TRACE(to_hex(Bytes(x.begin(), x.begin() + std::min<size_t>(x.size(), 8))));
     Bytes b = status_request_body({}, x);
     GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
     EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT);
@@ -2414,10 +2426,14 @@ TEST(StatusRequest, RequestExtensionsAreOneDerSequenceOrNothing) {
   }
   Bytes long_form{0x30, 0x81, 0x80};
   long_form.insert(long_form.end(), 0x80, 0x00);
-  for (const Bytes & x : {Bytes{0x30, 0x00}, kNonceExt, long_form}) {
+  for (const Bytes & x : {Bytes{0x30, 0x01, 0x00}, kNonceExt, long_form, two_byte(0x100, 0x100)}) {
+    SCOPED_TRACE(x.size());
     Bytes b = status_request_body({}, x);
     GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
-    EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK) << to_hex(x);
+    ASSERT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK);
+    EXPECT_EQ(sr.request_extensions_len, x.size());
+    Bytes back = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 0, x.data(), x.size(), o); });
+    EXPECT_EQ(back, b);
   }
 }
 
@@ -2493,8 +2509,24 @@ TEST(CertificateStatus, AResponseOverTheCapIsALimitAtItsEdge) {
   /* The cap is checked before the bytes are looked for: a length alone past it is enough. */
   Bytes claim{1, 0, 0, 11};
   EXPECT_EQ(gtls_msg_parse_certificate_status(claim.data(), claim.size(), &l, &r, &n), GTLS_ERR_LIMIT);
-  Bytes huge(0x1000000, 0);
-  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_status(huge.data(), huge.size(), o); });
+}
+
+/* The builder's edge is the message's own 24-bit length, which holds the
+ * status type and the response's 3-byte length as well: 2^24-1 less 4. */
+TEST(CertificateStatus, TheBuilderStopsWhereTheMessageLengthDoes) {
+  EXPECT_EQ(GTLS_STATUS_RESPONSE_MAX, 0xfffffbu);
+  Bytes huge(GTLS_STATUS_RESPONSE_MAX + 1u, 0x42);
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1u << 25);
+  EXPECT_EQ(gtls_msg_build_certificate_status(huge.data(), huge.size(), &b), GTLS_ERR_LIMIT);
+  EXPECT_EQ(b.len, 0u) << "refused before anything is written";
+  EXPECT_EQ(gtls_msg_build_certificate_status(huge.data(), GTLS_STATUS_RESPONSE_MAX, &b), GTLS_OK);
+  ASSERT_EQ(b.len, 4u + 0xffffffu);
+  EXPECT_EQ(b.data[0], GTLS_HS_CERTIFICATE_STATUS);
+  EXPECT_EQ(b.data[1], 0xff);
+  EXPECT_EQ(b.data[2], 0xff);
+  EXPECT_EQ(b.data[3], 0xff);
+  gtls_buf_free(&b);
 }
 
 TEST(CertificateStatus, AStatusTypeOtherThanOcspIsCorrupt) {
@@ -2552,7 +2584,7 @@ TEST(CertificateStaples, StaplesPastTheirCapAreALimitAtItsEdge) {
   const unsigned char * der[3] = {c.data(), c.data(), c.data()};
   const size_t dl[3] = {c.size(), c.size(), c.size()};
   const unsigned char * st[3] = {s.data(), s.data(), s.data()};
-  const size_t sl[3] = {s.size(), s.size(), s.size()};
+  size_t sl[3] = {s.size(), s.size(), s.size()};
   Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) {
     return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 3, o);
   });
@@ -2562,8 +2594,15 @@ TEST(CertificateStaples, StaplesPastTheirCapAreALimitAtItsEdge) {
   EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_OK);
   l.max_status_responses = 2;
   EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_ERR_LIMIT);
+  /* 0, as gtls_limits_default leaves it, is max_certificates (a staple per
+   * entry), never a cap of none. */
+  l.max_status_responses = 0;
+  l.max_certificates = 3;
+  EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_OK);
+  l.max_status_responses = 2;
   /* Unstapled entries do not count. */
   st[1] = nullptr;
+  sl[1] = 0;
   m = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 3, o); });
   EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_OK);
 }
@@ -2625,8 +2664,23 @@ TEST(CertificateStaples, TheBuilderRefusesAnEmptyStapleAndOneTooLongForTheEntry)
   size_t sl[1] = {0};
   built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
   built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, nullptr, 1, o); });
+  /* A length with no staple is a mistake, not "no staple". */
+  const unsigned char * none[1] = {nullptr};
+  sl[0] = 5;
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, none, sl, 1, o); });
+  sl[0] = 0;
+  built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, none, sl, 1, o); });
   sl[0] = big.size();
-  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
+  {
+    /* Refused before anything is written, not by the 16-bit block's
+     * overflow after the staple went in. */
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    EXPECT_EQ(gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, &b), GTLS_ERR_LIMIT);
+    EXPECT_EQ(b.len, 0u);
+    EXPECT_EQ(b.err, GTLS_OK) << "the buffer was never asked to hold it";
+    gtls_buf_free(&b);
+  }
   sl[0] = big.size() - 1;   /* 65527: the entry's 16-bit extension block exactly full */
   Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
   GTLS_Limits l = limits();
@@ -2691,6 +2745,129 @@ TEST(CertRequestStatus, ATls12RequestHasNoExtensionToCarryIt) {
   built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_request12(&p, o); });
 }
 
+/* ------------------------------------------- every named extension, classified */
+
+namespace {
+
+enum class InEntry { Forbidden, Staple, Sct, Unknown };
+enum class InRequest { Forbidden, Read, PassedOver };
+
+struct NamedExt {
+  const char * name;
+  unsigned type;
+  InEntry entry;
+  InRequest request;
+};
+
+#define GTLS_NAMED(n, e, r) {#n, GTLS_EXT_##n, InEntry::e, InRequest::r}
+/* RFC 8446 section 4.2's table, column CT for an entry and CR for a request;
+ * status_request_v2 is named only to be sent, so it is "not named" for both. */
+const NamedExt kNamedExts[] = {
+    GTLS_NAMED(SERVER_NAME, Forbidden, Forbidden),
+    GTLS_NAMED(MAX_FRAGMENT_LENGTH, Forbidden, Forbidden),
+    GTLS_NAMED(STATUS_REQUEST, Staple, Read),
+    GTLS_NAMED(SUPPORTED_GROUPS, Forbidden, Forbidden),
+    GTLS_NAMED(EC_POINT_FORMATS, Forbidden, Forbidden),
+    GTLS_NAMED(SIGNATURE_ALGORITHMS, Forbidden, Read),
+    GTLS_NAMED(USE_SRTP, Forbidden, Forbidden),
+    GTLS_NAMED(HEARTBEAT, Forbidden, Forbidden),
+    GTLS_NAMED(ALPN, Forbidden, Forbidden),
+    GTLS_NAMED(STATUS_REQUEST_V2, Unknown, PassedOver),
+    GTLS_NAMED(SIGNED_CERTIFICATE_TIMESTAMP, Sct, PassedOver),
+    GTLS_NAMED(CLIENT_CERT_TYPE, Forbidden, Forbidden),
+    GTLS_NAMED(SERVER_CERT_TYPE, Forbidden, Forbidden),
+    GTLS_NAMED(PADDING, Forbidden, Forbidden),
+    GTLS_NAMED(EXTENDED_MASTER_SECRET, Forbidden, Forbidden),
+    GTLS_NAMED(SESSION_TICKET, Forbidden, Forbidden),
+    GTLS_NAMED(RECORD_SIZE_LIMIT, Forbidden, Forbidden),
+    GTLS_NAMED(PRE_SHARED_KEY, Forbidden, Forbidden),
+    GTLS_NAMED(EARLY_DATA, Forbidden, Forbidden),
+    GTLS_NAMED(SUPPORTED_VERSIONS, Forbidden, Forbidden),
+    GTLS_NAMED(COOKIE, Forbidden, Forbidden),
+    GTLS_NAMED(PSK_KEY_EXCHANGE_MODES, Forbidden, Forbidden),
+    GTLS_NAMED(CERTIFICATE_AUTHORITIES, Forbidden, Read),
+    GTLS_NAMED(OID_FILTERS, Forbidden, Read),
+    GTLS_NAMED(POST_HANDSHAKE_AUTH, Forbidden, Forbidden),
+    GTLS_NAMED(SIGNATURE_ALGORITHMS_CERT, Forbidden, Read),
+    GTLS_NAMED(KEY_SHARE, Forbidden, Forbidden),
+    GTLS_NAMED(RENEGOTIATION_INFO, Forbidden, Forbidden),
+};
+#undef GTLS_NAMED
+
+}  // namespace
+
+/* The parsers keep their own lists of the types a Certificate entry and a
+ * CertificateRequest may not carry. A type added to the header and to
+ * neither list would fall silently into "not named": so the table above must
+ * name every GTLS_EXT_* type the header defines, read from the header itself. */
+TEST(NamedExtensions, TheTableNamesEveryExtensionTheHeaderDefines) {
+  std::ifstream in(data_dir() + "/../../src/msg/msg_internal.h");
+  ASSERT_TRUE(in.good());
+  std::vector<std::string> defined;
+  std::string line;
+  const std::string head = "#define GTLS_EXT_";
+  while (std::getline(in, line)) {
+    if (line.compare(0, head.size(), head) != 0) continue;
+    std::string name = line.substr(head.size(), line.find(' ', head.size()) - head.size());
+    if (name != "MAX") defined.push_back(name); /* GTLS_EXT_MAX is a count, not a type */
+  }
+  ASSERT_GE(defined.size(), 28u);
+  for (const std::string & d : defined) {
+    bool found = false;
+    for (const NamedExt & n : kNamedExts) found = found || d == n.name;
+    EXPECT_TRUE(found) << "GTLS_EXT_" << d << " is defined and not classified here";
+  }
+  EXPECT_EQ(defined.size(), sizeof kNamedExts / sizeof *kNamedExts);
+}
+
+TEST(NamedExtensions, EachIsClassifiedInACertificateEntryAndACertificateRequest) {
+  GTLS_Limits l = limits();
+  const Bytes staple = certificate_status_body(Bytes{0x30, 0x00});
+  Bytes sigs;
+  put16(sigs, 2);
+  put16(sigs, 0x0807);
+  for (const NamedExt & n : kNamedExts) {
+    SCOPED_TRACE(n.name);
+    /* An entry: a status_request gets a well-formed staple, the rest empty. */
+    Bytes body = certificate_body({Bytes(4, 1)},
+        ext_block({ext(n.type, n.entry == InEntry::Staple ? staple : Bytes())}));
+    GTLS_CertificateMsg c;
+    GTLS_Result r = gtls_msg_parse_certificate(body.data(), body.size(), &l, &c);
+    if (n.entry == InEntry::Forbidden) {
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+    } else {
+      ASSERT_EQ(r, GTLS_OK);
+      EXPECT_EQ(c.staple_count, n.entry == InEntry::Staple ? 1u : 0u);
+      EXPECT_EQ(c.has_sct != 0, n.entry == InEntry::Sct);
+      EXPECT_EQ(c.has_unknown_entry_ext != 0, n.entry == InEntry::Unknown);
+    }
+    /* A request, beside a signature list (alone when it is the signature
+     * list): a body that no reader accepts tells a type that is read from
+     * one passed over. */
+    std::vector<Bytes> exts;
+    if (n.type != GTLS_EXT_SIGNATURE_ALGORITHMS) exts.push_back(ext(GTLS_EXT_SIGNATURE_ALGORITHMS, sigs));
+    exts.push_back(ext(n.type, Bytes{0x01, 0x02}));
+    Bytes cr{0};
+    put(cr, ext_block(exts));
+    GTLS_CertRequest req;
+    unsigned alert = 0;
+    r = gtls_msg_parse_certificate_request(cr.data(), cr.size(), &l, &req, &alert);
+    switch (n.request) {
+      case InRequest::Forbidden:
+        EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+        EXPECT_EQ(alert, GTLS_ALERT_ILLEGAL_PARAMETER);
+        break;
+      case InRequest::Read:
+        EXPECT_EQ(r, GTLS_ERR_CORRUPT);
+        EXPECT_EQ(alert, GTLS_ALERT_DECODE_ERROR);
+        break;
+      case InRequest::PassedOver:
+        EXPECT_EQ(r, GTLS_OK);
+        break;
+    }
+  }
+}
+
 /* ------------------------------------------------------------ fuzz seeds */
 
 namespace {
@@ -2705,40 +2882,39 @@ Bytes msg_seed(const std::string & name) {
 
 /* A seed that does not reach the parse it is named for starts the fuzzer
  * outside the certificate-status codec: each reaches it, with its verdict,
- * under the caps msg_one and status_one take from its first two bytes. */
+ * under the caps msg_one and status_one take from its first two bytes (their
+ * own helpers, so the two cannot drift apart). */
 TEST(StatusSeeds, EachSeedReachesItsParse) {
   struct Case {
     const char * name;
-    unsigned which;   /* bits 4-5 of the options byte */
+    unsigned which;   /* status_one's structure */
     GTLS_Result want;
+    size_t staples;   /* on success, for a Certificate */
   } cases[] = {
-      {"status-request-client", 0, GTLS_OK},
-      {"status-request-responders-and-extensions", 0, GTLS_OK},
-      {"status-request-unknown-type", 0, GTLS_OK},
-      {"status-request-responders-past-cap", 0, GTLS_ERR_LIMIT},
-      {"status-request-bad-extensions", 0, GTLS_ERR_CORRUPT},
-      {"certificate-status", 1, GTLS_OK},
-      {"certificate-status-empty", 1, GTLS_ERR_CORRUPT},
-      {"certificate-status-type-2", 1, GTLS_ERR_CORRUPT},
-      {"certificate-status-over-cap", 1, GTLS_ERR_LIMIT},
-      {"certificate-stapled", 2, GTLS_OK},
-      {"certificate-staples-past-cap", 2, GTLS_ERR_LIMIT},
-      {"certificate-staple-and-sct", 2, GTLS_OK},
-      {"certificate-entry-forbidden-extension", 2, GTLS_ERR_PROTOCOL},
-      {"server-hello12-status-request", 3, GTLS_OK},
+      {"status-request-client", 0, GTLS_OK, 0},
+      {"status-request-responders-and-extensions", 0, GTLS_OK, 0},
+      {"status-request-unknown-type", 0, GTLS_OK, 0},
+      {"status-request-responders-past-cap", 0, GTLS_ERR_LIMIT, 0},
+      {"status-request-bad-extensions", 0, GTLS_ERR_CORRUPT, 0},
+      {"status-request-empty-extensions-sequence", 0, GTLS_ERR_CORRUPT, 0},
+      {"certificate-status", 1, GTLS_OK, 0},
+      {"certificate-status-empty", 1, GTLS_ERR_CORRUPT, 0},
+      {"certificate-status-type-2", 1, GTLS_ERR_CORRUPT, 0},
+      {"certificate-status-over-cap", 1, GTLS_ERR_LIMIT, 0},
+      {"certificate-stapled", 2, GTLS_OK, 1},
+      {"certificate-staples-past-cap", 2, GTLS_ERR_LIMIT, 0},
+      {"certificate-staples-small-caps", 2, GTLS_OK, 2},
+      {"certificate-staple-and-sct", 2, GTLS_OK, 1},
+      {"certificate-entry-forbidden-extension", 2, GTLS_ERR_PROTOCOL, 0},
+      {"server-hello12-status-request", 3, GTLS_OK, 0},
   };
   for (const Case & c : cases) {
     SCOPED_TRACE(c.name);
     Bytes b = msg_seed(c.name);
     ASSERT_GE(b.size(), 2u);
     EXPECT_EQ(b[0] & 15u, 13u);
-    EXPECT_EQ((b[0] >> 4) & 3u, c.which);
-    GTLS_Limits l = limits();
-    l.max_extensions = 1u + ((b[0] >> 4) & 15u);
-    l.max_certificates = 1u + ((b[0] >> 4) & 7u);
-    l.max_certificate_bytes = 16u << ((b[0] >> 5) & 7u);
-    l.max_status_response_bytes = 1u << (b[1] & 15u);
-    l.max_status_responses = 1u + ((b[1] >> 4) & 7u);
+    GTLS_Limits l = gtlsfuzz::msg_limits(b[0]);
+    EXPECT_EQ(gtlsfuzz::status_limits(b[1], l), c.which);
     const Bytes body(b.begin() + 2, b.end());
     GTLS_Result got = GTLS_ERR_INTERNAL;
     if (c.which == 0) {
@@ -2753,12 +2929,14 @@ TEST(StatusSeeds, EachSeedReachesItsParse) {
       GTLS_CertificateMsg m;
       got = gtls_msg_parse_certificate(body.data(), body.size(), &l, &m);
       if (got == GTLS_OK) {
-        EXPECT_EQ(m.staple_count, 1u);
+        EXPECT_EQ(m.staple_count, c.staples);
       }
     } else {
-      GTLS_ServerHello sh;
+      GTLS_ServerHello sh{};
       got = gtls_msg_parse_server_hello(body.data(), body.size(), &l, &sh);
-      EXPECT_NE(sh.flags & GTLS_SH_FLAG_STATUS_REQUEST, 0u);
+      if (got == GTLS_OK) {
+        EXPECT_NE(sh.flags & GTLS_SH_FLAG_STATUS_REQUEST, 0u);
+      }
     }
     EXPECT_EQ(got, c.want);
   }

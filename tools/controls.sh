@@ -1130,7 +1130,7 @@ ske-empty-signature-decoded	src/msg/msg.c	 decoding. */\n  if (result == GTLS_OK
 status-empty-response	src/msg/msg.c	if (result == GTLS_OK \&\& n == 0) {	if (0) {	testMsg	CertificateStatus.*:CertificateStaples.*
 status-responders-cap	src/msg/msg.c	if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {\n      return GTLS_ERR_LIMIT;	if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {\n      break;	testMsg	StatusRequest.*
 status-type-ocsp-only	src/msg/msg.c	if (result == GTLS_OK \&\& type != GTLS_STATUS_TYPE_OCSP) {	if (0) {	testMsg	CertificateStatus.*:CertificateStaples.*
-status-staples-cap	src/msg/msg.c	if (++c->staple_count > limits->max_status_responses) {	if (++c->staple_count > limits->max_status_responses \&\& 0) {	testMsg	CertificateStaples.*
+status-staples-cap	src/msg/msg.c	if (++c->staple_count > (limits->max_status_responses	if (0 \&\& ++c->staple_count > (limits->max_status_responses	testMsg	CertificateStaples.*
 status-response-cap	src/msg/msg.c	if (result == GTLS_OK \&\& n > limits->max_status_response_bytes) {	if (result == GTLS_OK \&\& n > limits->max_status_response_bytes \&\& 0) {	testMsg	CertificateStatus.*:CertificateStaples.*
 status-entry-forbidden	src/msg/msg.c	if (cert_entry_forbidden(exts[k].type)) {	if (0) {	testMsg	CertificateStaples.*
 status-request-extensions-der	src/msg/msg.c	if (ext.len != 0 \&\& !der_sequence_whole(ext.p, ext.len)) {	if (0) {	testMsg	StatusRequest.*
@@ -1138,6 +1138,18 @@ status-sh-empty	src/msg/msg.c	return len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT; /* R
 status-cr-empty	src/msg/msg.c	result = e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;\n        cr.has_status_request = 1;	result = GTLS_OK;\n        cr.has_status_request = 1;	testMsg	CertRequestStatus.*
 tls12-status-ack-not-offered	src/client/client.c	 \|\|\n      (sh->flags \& GTLS_SH_FLAG_STATUS_REQUEST) != 0) {	) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/StatusRequestNotOffered
 tls13-status-sh-not-offered	src/client/client.c	    {GTLS_SH_FLAG_STATUS_REQUEST, GTLS_EXT_STATUS_REQUEST},\n		testNegative	*AStatusRequestThatWasNotOffered
+status-staples-cap-unresolved	src/msg/msg.c	: limits->max_certificates)) {	: 0u)) {	testMsg	CertificateStaples.*
+status-der-empty-sequence	src/msg/msg.c	return 0; /* RFC 6066 section 8: Extensions is SEQUENCE SIZE (1..MAX) */	(void)0; /* RFC 6066 section 8: Extensions is SEQUENCE SIZE (1..MAX) */	testMsg	StatusRequest.*
+status-der-minimal-one-byte	src/msg/msg.c	return 0; /* the short form was needed */	(void)0; /* the short form was needed */	testMsg	StatusRequest.*
+status-der-minimal-two-byte	src/msg/msg.c	return 0; /* a shorter form was needed */	(void)0; /* a shorter form was needed */	testMsg	StatusRequest.*
+status-staple-max	src/msg/msg.c	staple_lens[i] > GTLS_STAPLE_MAX) {	staple_lens[i] > GTLS_STAPLE_MAX \&\& 0) {	testMsg	CertificateStaples.*
+status-staple-null-length	src/msg/msg.c	if ((staples[i] != NULL) != (staple_lens[i] != 0)) {	if (staples[i] != NULL \&\& staple_lens[i] == 0) {	testMsg	CertificateStaples.*
+status-request-builder-der	src/msg/msg.c	      !der_sequence_whole(request_extensions, request_extensions_len)) {	      0) {	testMsg	StatusRequest.*
+status-type-unknown-unread	src/msg/msg.c	if (sr.status_type != GTLS_STATUS_TYPE_OCSP) {	if (0) {	testMsg	StatusRequest.*
+status-entry-sct-flag	src/msg/msg.c	c->has_sct = 1;	c->has_sct = 0;	testMsg	NamedExtensions.*:CertificateStaples.*
+status-entry-unknown-flag	src/msg/msg.c	c->has_unknown_entry_ext = 1;	c->has_unknown_entry_ext = 0;	testMsg	NamedExtensions.*:CertificateStaples.*
+status-response-max	src/msg/msg.c	if (response_len > GTLS_STATUS_RESPONSE_MAX) {	if (response_len > 0xffffffu) {	testMsg	CertificateStatus.*
+limit-status-responses-default-zero	src/core/core.c	  limits->max_revocation_checks = 64u;	  limits->max_status_responses = 10u;\n  limits->max_revocation_checks = 64u;	testCore	Limits.*
 PLANTS
 }
 

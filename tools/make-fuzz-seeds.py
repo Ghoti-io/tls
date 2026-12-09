@@ -382,15 +382,20 @@ def main():
     ]:
         seeds["msg"][name] = bytes([opt]) + body
 
-    # The certificate-status codec (option 13 of msg_one, status_one): the
-    # high nibble picks the structure (0xc ClientHello status_request, 0xd
-    # CertificateStatus, 0xe TLS 1.3 Certificate with staples, 0xf TLS 1.2
-    # ServerHello) and sets the generic caps; the first body byte sets the two
-    # staple caps (low nibble: largest response, 1 << n bytes; bits 4-6: most
-    # staples, 1 + n). The OCSPResponse bytes are a minimal DER response
-    # (malformedRequest): nothing here reads inside one.
+    # The certificate-status codec (option 13 of msg_one, status_one). The
+    # option byte's high nibble sets msg_one's generic caps as for every
+    # option; the first body byte is status_one's own (status_limits): bits
+    # 0-1 pick the structure (0 ClientHello status_request, 1
+    # CertificateStatus, 2 TLS 1.3 Certificate with staples, 3 TLS 1.2
+    # ServerHello), bits 2-5 the largest response (1 << n bytes) and bits 6-7
+    # the most staples (1, 2, 3, or 0 for max_certificates). The OCSPResponse
+    # bytes are a minimal DER response (malformedRequest): nothing here reads
+    # inside one.
     def v24(b):
         return struct.pack(">I", len(b))[1:] + b
+
+    def sel(which, exp=14, staples=1):
+        return bytes([which | (exp << 2) | ((staples & 3) << 6)])
 
     ocsp = bytes.fromhex("30030a0101")
     nonce = bytes.fromhex("3011300f06092b0601050507300102040204" + "00")
@@ -404,23 +409,28 @@ def main():
 
     sh12 = struct.pack(">H", 0x0303) + sh[4 + 2:4 + 2 + 32] + b"\x00" + struct.pack(">H", 0xc02b) + b"\x00" + \
         v16(ext(0xff01, b"\x00") + ext(23, b"") + ext(5, b""))
+    small = bytes(8)
     for opt, name, body in [
-        (0xcd, "status-request-client", b"\x0e" + b"\x01" + v16(b"") + v16(b"")),
+        (0xcd, "status-request-client", sel(0) + b"\x01" + v16(b"") + v16(b"")),
         (0xcd, "status-request-responders-and-extensions",
-         b"\x2e" + b"\x01" + v16(v16(bytes.fromhex("a1023000")) + v16(bytes.fromhex("a2020400"))) + v16(nonce)),
-        (0xcd, "status-request-unknown-type", b"\x0e" + b"\x02" + v16(b"") + v16(b"")),
-        (0xcd, "status-request-responders-past-cap", b"\x0e" + b"\x01" + v16(v16(b"\xa2\x00") * 17) + v16(b"")),
-        (0xcd, "status-request-bad-extensions", b"\x0e" + b"\x01" + v16(b"") + v16(b"\x31\x00")),
-        (0xdd, "certificate-status", b"\x0e" + status),
-        (0xdd, "certificate-status-empty", b"\x0e" + b"\x01" + v24(b"")),
-        (0xdd, "certificate-status-type-2", b"\x0e" + b"\x02" + v24(ocsp)),
-        (0xdd, "certificate-status-over-cap", b"\x02" + status),
-        (0xed, "certificate-stapled", b"\x1e" + cert13(entry(cert_der, ext(5, status)), entry(cert_der, b""))),
+         sel(0, staples=3) + b"\x01" + v16(v16(bytes.fromhex("a1023000")) + v16(bytes.fromhex("a2020400"))) +
+         v16(nonce)),
+        (0xcd, "status-request-unknown-type", sel(0) + b"\x02" + v16(b"") + v16(b"")),
+        (0xcd, "status-request-responders-past-cap", sel(0) + b"\x01" + v16(v16(b"\xa2\x00") * 17) + v16(b"")),
+        (0xcd, "status-request-bad-extensions", sel(0) + b"\x01" + v16(b"") + v16(b"\x31\x00")),
+        (0xcd, "status-request-empty-extensions-sequence", sel(0) + b"\x01" + v16(b"") + v16(b"\x30\x00")),
+        (0xcd, "certificate-status", sel(1) + status),
+        (0xcd, "certificate-status-empty", sel(1) + b"\x01" + v24(b"")),
+        (0xcd, "certificate-status-type-2", sel(1) + b"\x02" + v24(ocsp)),
+        (0xcd, "certificate-status-over-cap", sel(1, exp=2) + status),
+        (0xed, "certificate-stapled", sel(2, staples=2) + cert13(entry(cert_der, ext(5, status)), entry(cert_der, b""))),
         (0xed, "certificate-staples-past-cap",
-         b"\x0e" + cert13(entry(cert_der, ext(5, status)), entry(cert_der, ext(5, status)))),
-        (0xed, "certificate-staple-and-sct", b"\x1e" + cert13(entry(cert_der, ext(5, status) + ext(18, b"")))),
-        (0xed, "certificate-entry-forbidden-extension", b"\x1e" + cert13(entry(cert_der, ext(51, b"")))),
-        (0xfd, "server-hello12-status-request", b"\x01" + sh12),
+         sel(2) + cert13(entry(cert_der, ext(5, status)), entry(cert_der, ext(5, status)))),
+        (0x1d, "certificate-staples-small-caps",
+         sel(2, staples=0) + cert13(entry(small, ext(5, status)), entry(small, ext(5, status)))),
+        (0xed, "certificate-staple-and-sct", sel(2, staples=2) + cert13(entry(cert_der, ext(5, status) + ext(18, b"")))),
+        (0xed, "certificate-entry-forbidden-extension", sel(2, staples=2) + cert13(entry(cert_der, ext(51, b"")))),
+        (0xfd, "server-hello12-status-request", bytes([3 | 4]) + sh12),
     ]:
         seeds["msg"][name] = bytes([opt]) + body
 

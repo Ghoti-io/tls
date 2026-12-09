@@ -1064,7 +1064,8 @@ static int cert_entry_forbidden(unsigned type) {
 /**
  * One CertificateEntry's extensions (RFC 8446 section 4.4.2), read from
  * @p list into entry @p i of @p c. The message's staples so far are counted
- * in @p c, against ::GTLS_Limits::max_status_responses.
+ * in @p c, against ::GTLS_Limits::max_status_responses (0, as
+ * ::gtls_limits_default leaves it, is ::GTLS_Limits::max_certificates).
  */
 static GTLS_Result cert_entry_extensions(GTLS_Reader * list,
     const GTLS_Limits * limits, size_t i, GTLS_CertificateMsg * c) {
@@ -1088,7 +1089,9 @@ static GTLS_Result cert_entry_extensions(GTLS_Reader * list,
         if (result != GTLS_OK) {
           return result;
         }
-        if (++c->staple_count > limits->max_status_responses) {
+        /* 0, the unresolved default, is max_certificates (core.h). */
+        if (++c->staple_count > (limits->max_status_responses != 0 ? limits->max_status_responses
+                                                                     : limits->max_certificates)) {
           return GTLS_ERR_LIMIT;
         }
         break;
@@ -1768,8 +1771,10 @@ GTLS_Result gtls_msg_parse_ch_post_handshake_auth(const GTLS_Ext * e) {
 }
 
 /**
- * 1 when @p p is one DER SEQUENCE, definite and minimal in its length, that
- * ends where @p len does. Its contents are not read. At most 65535 bytes come
+ * 1 when @p p is one non-empty DER SEQUENCE, definite and minimal in its
+ * length, that ends where @p len does. Its contents are not read; an empty
+ * one (30 00) is not a valid Extensions (RFC 6066 section 8: none is said by
+ * a zero-length request_extensions instead). At most 65535 bytes come
  * here, so a length of more than two bytes is never needed.
  */
 static int der_sequence_whole(const unsigned char * p, size_t len) {
@@ -1782,6 +1787,9 @@ static int der_sequence_whole(const unsigned char * p, size_t len) {
   if (p[1] < 0x80u) {
     n = p[1];
     head = 2u;
+    if (n == 0) {
+      return 0; /* RFC 6066 section 8: Extensions is SEQUENCE SIZE (1..MAX) */
+    }
   } else if (p[1] == 0x81u && len >= 3u) {
     n = p[2];
     head = 3u;
@@ -2179,8 +2187,10 @@ GTLS_Result gtls_msg_build_certificate_staples(const unsigned char * context,
     return GTLS_ERR_INVALID;
   }
   for (i = 0; staples != NULL && i < count; i++) {
-    if (staples[i] != NULL && staple_lens[i] == 0) {
-      return GTLS_ERR_INVALID; /* OCSPResponse<1..2^24-1> */
+    if ((staples[i] != NULL) != (staple_lens[i] != 0)) {
+      /* OCSPResponse<1..2^24-1>; and a length with no bytes is a caller's
+       * mistake, not "no staple" */
+      return GTLS_ERR_INVALID;
     }
     if (staples[i] != NULL && staple_lens[i] > GTLS_STAPLE_MAX) {
       return GTLS_ERR_LIMIT;
@@ -2216,7 +2226,7 @@ GTLS_Result gtls_msg_build_certificate_status(const void * response,
   if (out == NULL || response == NULL || response_len == 0) {
     return GTLS_ERR_INVALID;
   }
-  if (response_len > 0xffffffu) {
+  if (response_len > GTLS_STATUS_RESPONSE_MAX) {
     return GTLS_ERR_LIMIT;
   }
   start = out->len;

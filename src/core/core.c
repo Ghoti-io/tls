@@ -128,7 +128,8 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_oid_filters = 32u;
   limits->max_post_handshake_auth = 16u;
   limits->max_status_response_bytes = 16384u;
-  limits->max_status_responses = limits->max_certificates;
+  /* max_status_responses stays 0: resolved, it is max_certificates as the
+   * caller sets it, so raising the one from the defaults raises the other. */
   limits->max_revocation_checks = 64u;
 }
 
@@ -136,11 +137,7 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_Limits defaults;
 
   gtls_limits_default(&defaults);
-  if (in == NULL) {
-    *out = defaults;
-    return;
-  }
-  *out = *in;
+  *out = in != NULL ? *in : defaults;
 #define GTLS_RESOLVE(field) \
   if (out->field == 0) { \
     out->field = defaults.field; \

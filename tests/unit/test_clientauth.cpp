@@ -616,6 +616,9 @@ struct FlightCase {
   bool refused;                      /* GTLS_CLIENT_AUTH_REFUSED afterwards */
 };
 
+/** A CertificateStatus of type ocsp around a five-byte OCSPResponse (malformedRequest): well formed, never read inside. */
+const Bytes kStaple{1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x01};
+
 TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
   ClientCa ca("client", 11);
   std::unique_ptr<Cred> mem = ca.leaf();
@@ -636,6 +639,29 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
        [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
          if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(18, Bytes()));
        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION, true},
+      /* A staple (RFC 8446 section 4.4.2.1) is read before it is judged: a
+       * well-formed one answers a request this server never made; one that is
+       * not a whole CertificateStatus, or more of them than
+       * max_status_responses (set to 1 for that case below), is malformed; an
+       * extension a Certificate may not carry is illegal. */
+      {"a well-formed staple the request did not ask for", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(GTLS_EXT_STATUS_REQUEST, kStaple));
+       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION, true},
+      {"a malformed staple", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0, 0}));
+       }, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR, true},
+      {"staples past max_status_responses", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) {
+           m = certificate_msg(Bytes(), {mem_chain[0], mem_chain[0]}, ext_of(GTLS_EXT_STATUS_REQUEST, kStaple));
+         }
+       }, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR, true},
+      {"an entry extension a Certificate may not carry", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
+         if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(GTLS_EXT_KEY_SHARE, Bytes()));
+       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, true},
       {"a CertificateVerify under a scheme the request did not offer", "rsa", GTLS_CLIENT_AUTH_REQUIRE,
        [rsa_key](size_t i, Bytes & m, GTLS_Conn * s) {
          if (i == 1) m = resign(s, rsa_key, GCERT_SIG_RSA_PSS_SHA384);
@@ -720,6 +746,8 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
         m.p.scfg.sig_algs = wide;
         m.p.scfg.sig_alg_count = 5;
       }
+    } else if (std::string(k.what).find("max_status_responses") != std::string::npos) {
+      m.p.slimits.max_status_responses = 1;
     } else if (std::string(k.what).find("P-256") != std::string::npos) {
       m.p.scfg.sig_algs = narrow_ed;
       m.p.scfg.sig_alg_count = 1;
