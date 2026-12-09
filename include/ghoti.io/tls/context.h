@@ -783,7 +783,8 @@ typedef struct GTLS_ContextConfig {
    * that was sent and fails is never treated as no chain. A client leaf's
    * must-staple is reported (GTLS_RevocationReport::must_staple), not
    * enforced. A chain sent in answer to a post-handshake request is not
-   * checked for revocation yet.
+   * checked for revocation yet, so a server with ::post_handshake_auth that
+   * sets any of these is ::GTLS_ERR_UNSUPPORTED.
    * @{ */
   GTLS_RevocationMode revocation_mode; ///< ::GTLS_REVOCATION_SOFT (0, the default) or ::GTLS_REVOCATION_HARD; anything else is ::GTLS_ERR_INVALID. There is no mode that skips the check.
   GTLS_RevocationScope revocation_scope; ///< ::GTLS_REVOCATION_SCOPE_PATH (0, the default) or ::GTLS_REVOCATION_SCOPE_LEAF, which does not meet NIST SP 800-52r2 3.5.1 or 4.5.1; anything else is ::GTLS_ERR_INVALID.
@@ -883,10 +884,11 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   or a negative skew or age, or a responder list that is NULL with a
  *   count, longer than ::GTLS_REVOCATION_RESPONDERS_MAX or holds a NULL
  *   responder;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or for a server whose only
- *   client authentication is ::GTLS_ContextConfig::post_handshake_auth and
- *   that sets a revocation setting (a chain sent after the handshake is not
- *   checked for revocation yet; refused before the values are judged);
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or for a server with
+ *   ::GTLS_ContextConfig::post_handshake_auth that sets a revocation
+ *   setting, whatever its ::GTLS_ContextConfig::client_auth (a chain sent
+ *   after the handshake is not checked for revocation yet; refused before
+ *   the values are judged);
  *   ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the

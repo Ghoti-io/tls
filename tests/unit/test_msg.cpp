@@ -2375,6 +2375,16 @@ TEST(StatusRequest, TheResponderListIsALimitPastItsCap) {
   Bytes over = status_request_body(past, Bytes());
   e = as_ext(GTLS_EXT_STATUS_REQUEST, over);
   EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_LIMIT);
+  /* Past the cap the rest is still read: LIMIT only for an extension that
+   * is well formed, CORRUPT for one that is not. */
+  std::vector<Bytes> bad = past;
+  bad.push_back(Bytes());
+  Bytes bad_id = status_request_body(bad, Bytes());
+  e = as_ext(GTLS_EXT_STATUS_REQUEST, bad_id);
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT) << "an empty id after the cap";
+  Bytes bad_exts = status_request_body(past, Bytes{0x04, 0x00});
+  e = as_ext(GTLS_EXT_STATUS_REQUEST, bad_exts);
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT) << "request_extensions not a SEQUENCE";
   /* The builder will not write what the parser will not read. */
   std::vector<GTLS_Name> names(GTLS_CH_STATUS_RESPONDERS_MAX + 1, GTLS_Name{past[0].data(), past[0].size()});
   built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) {

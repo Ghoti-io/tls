@@ -103,20 +103,17 @@ static const unsigned char * received(const GTLS_Conn * c, size_t index, size_t 
   return c->peer + off;
 }
 
-/** 1 when the leaf's TLS feature extension lists status_request (must-staple). */
-static int must_staple(const GCERT_X509 * leaf, int * corrupt) {
+int gtls_cert_must_staple(const GCERT_X509 * cert) {
   size_t cursor = 0;
   uint16_t feature = 0;
   GCERT_Result r;
 
-  *corrupt = 0;
-  while ((r = gcert_x509_tls_feature_next(leaf, &cursor, &feature)) == GCERT_OK) {
+  while ((r = gcert_x509_tls_feature_next(cert, &cursor, &feature)) == GCERT_OK) {
     if (feature == GTLS_EXT_STATUS_REQUEST) {
       return 1;
     }
   }
-  *corrupt = r != GCERT_ERR_FORMAT; /* FORMAT is the end of the list */
-  return 0;
+  return r == GCERT_ERR_FORMAT ? 0 : -1; /* FORMAT is the end of the list */
 }
 
 static GTLS_Result from_gcert(GCERT_Result r) {
@@ -141,7 +138,6 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   size_t i;
   size_t j;
   int needs_staple;
-  int corrupt = 0;
   GCERT_StapleStatus staple = GCERT_STAPLE_USABLE;
   GCERT_Result gr;
   GTLS_Result result = GTLS_OK;
@@ -241,8 +237,8 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     result = GTLS_ERR_INTERNAL;
     goto done;
   }
-  needs_staple = must_staple(&path[0], &corrupt);
-  if (corrupt) {
+  needs_staple = gtls_cert_must_staple(&path[0]);
+  if (needs_staple < 0) {
     result = GTLS_ERR_INTERNAL; /* the parser checked the extension whole */
     goto done;
   }

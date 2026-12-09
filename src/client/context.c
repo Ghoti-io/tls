@@ -281,7 +281,7 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
   /* The Certificate message, and room beside it for the rest of the flight,
    * has to fit the queue a connection holds. */
   msg = 8u + 5u * in->chain_count + total;
-  if (msg + 1024u > x->limits.max_output_bytes) {
+  if (msg + GTLS_FLIGHT_RESERVE > x->limits.max_output_bytes) {
     return GTLS_ERR_LIMIT;
   }
   for (i = 0; i < in->name_count; i++) {
@@ -341,17 +341,10 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     return GTLS_ERR_INVALID;
   }
   out->rsa_em_len = leaf.key == GCERT_X509_RSA ? rsa_em_len(leaf.n, leaf.n_len) : 0;
-  {
-    /* Must-staple (RFC 7633): the leaf's TLS feature extension lists
-     * status_request. The parser checked the extension whole. */
-    size_t cursor = 0;
-    uint16_t feature = 0;
-
-    while (gcert_x509_tls_feature_next(&leaf, &cursor, &feature) == GCERT_OK) {
-      if (feature == GTLS_EXT_STATUS_REQUEST) {
-        out->must_staple = 1;
-      }
-    }
+  out->must_staple = gtls_cert_must_staple(&leaf);
+  if (out->must_staple < 0) {
+    free_identity(allocator, out);
+    return GTLS_ERR_INVALID; /* the parser checks the extension whole, so never */
   }
   map_chain(out);
   off = 0;
@@ -536,7 +529,7 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     }
     /* The room build_identity leaves beside a Certificate for the rest of
      * the flight, kept beside the request too. */
-    if (b.len + largest + 1024u > c->limits.max_output_bytes) {
+    if (b.len + largest + GTLS_FLIGHT_RESERVE > c->limits.max_output_bytes) {
       result = GTLS_ERR_LIMIT;
     }
   }
@@ -778,12 +771,12 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
-  if (config->role == GTLS_ROLE_SERVER && config->client_auth == GTLS_CLIENT_AUTH_NONE &&
-      config->post_handshake_auth && revocation_set(config)) {
-    /* A server that asks for certificates only after the handshake would
-     * check nothing with them: a chain sent then is not checked for
-     * revocation yet. Refused rather than ignored, before its values are
-     * judged. */
+  if (config->role == GTLS_ROLE_SERVER && config->post_handshake_auth &&
+      revocation_set(config)) {
+    /* A chain sent after the handshake is not checked for revocation yet,
+     * so a server that may ask then would authenticate a revoked client
+     * there whatever the mode says. Refused rather than ignored, before its
+     * values are judged, whether or not it also asks in the handshake. */
     return GTLS_ERR_UNSUPPORTED;
   }
   if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||

@@ -251,6 +251,23 @@ typedef struct GTLS_Resume {
   GTLS_TicketPlain plain;
 } GTLS_Resume;
 
+/**
+ * The room kept in a connection's output beside a Certificate for the rest
+ * of the flight it is part of: build_identity and the CertificateRequest
+ * check it when the context is made, and the staple choosers leave it when
+ * they take room for staples. It covers the largest CertificateVerify and
+ * Finished (TLS 1.3, either role), and the largest ServerKeyExchange and the
+ * ServerHelloDone (TLS 1.2).
+ */
+#define GTLS_FLIGHT_RESERVE 1024u /* asserted against those messages in staple.c */
+
+/**
+ * The bound on a TLS 1.2 ServerHello this library builds: the buffer it is
+ * built in, so a larger one fails to build rather than overrun the room the
+ * staple chooser left for it.
+ */
+#define GTLS_SERVER_HELLO12_MAX 4096u
+
 /** The staples this end sends with a chain: held under a reference until released. */
 typedef struct GTLS_StapleSet {
   struct GTLS_StatusEntry * held[GTLS_CERT_MAX];
@@ -258,6 +275,7 @@ typedef struct GTLS_StapleSet {
   size_t len[GTLS_CERT_MAX];
   size_t count;                              /* the chain's length */
   size_t sent;                               /* positions with a staple */
+  GTLS_StapleReport report;                  /* what the connection reports once the flight is out */
 } GTLS_StapleSet;
 
 /** Everything the server's flight derives that must not outlive it. */
@@ -376,6 +394,7 @@ struct GTLS_Conn {
   const size_t * seam_chain_len;
   size_t seam_chain_count;
   unsigned seam_scheme;
+  int seam_no_not_after;       /* a test's: the client path's notAfter cannot be read, as when a certificate on it no longer parses */
 
   uint16_t version;            /* 0x0304 or 0x0303 once the ServerHello is accepted or built; 0 before */
   GTLS_Suite suite;           /* TLS 1.3 */
@@ -478,6 +497,7 @@ struct GTLS_Conn {
   GCERT_PolicySet peer_policies;
   int peer_from_ticket;             /* server: @p peer is a resumed identity, the leaf then the policy OIDs, with no path */
   int64_t peer_not_after;           /* server: the earliest notAfter on the client's validated path, or the ticket's */
+  int peer_not_after_known;         /* server: @p peer_not_after was read from the validated path (tickets need it; revocation does not) */
   /* The OCSP responses the peer stapled, back to back, by the index of the
    * certificate each came with in @p peer (1.3: each entry's; 1.2, a
    * client's only: the CertificateStatus, for the leaf), and the revocation
@@ -494,6 +514,7 @@ struct GTLS_Conn {
    * status_request. A server's own CertificateRequest always asks in the
    * handshake (cr_status_asked), never after it. */
   GTLS_StapleReport staple_report;
+  GTLS_StapleReport staple_pending; /* client: its answer's, made the report once its Finished is queued */
   int status_asked;
   int cr_status_asked;              /* server: the outstanding request asked the client for staples */
   int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2) for max_ticket_bytes */
@@ -666,6 +687,16 @@ GTLS_Result gtls_conn_keep_staples(GTLS_Conn * c, const unsigned char * const * 
  */
 GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now);
 
+/**
+ * Must-staple (RFC 7633): 1 when @p cert's TLS feature extension lists
+ * status_request, 0 when it does not or has none, -1 when the list cannot
+ * be read (never, for a certificate the parser accepted: it checks the
+ * extension whole). Every caller refuses -1, never reading it as 0: a
+ * certificate passed in (an identity, a status store's) as
+ * ::GTLS_ERR_INVALID, a peer's validated path as ::GTLS_ERR_INTERNAL.
+ */
+int gtls_cert_must_staple(const GCERT_X509 * cert);
+
 
 /**
  * Choose the staples for the chain this end is about to send (@p chain,
@@ -674,9 +705,11 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now);
  * a reference, while it fits @p room bytes in all (each costs its length
  * plus 8, its framing either way); with @p leaf_only only the leaf's is
  * looked for (TLS 1.2), and the others are reported withheld for the
- * version. Writes the connection's staple report, and counts a must-staple
- * leaf that goes without (@p must_staple, when the peer asked). Never fails:
- * a response it cannot send is withheld.
+ * version. Writes the report into @p out, marking a must-staple leaf that
+ * goes without (@p must_staple, when the peer asked); nothing reaches the
+ * connection's report or the store's counter until ::gtls_staples_commit,
+ * once what was chosen has been built and queued. Never fails: a response
+ * it cannot send is withheld.
  */
 void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
     const size_t * lens, size_t count, int must_staple, int leaf_only, size_t room,
@@ -684,6 +717,14 @@ void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
 
 /** Release what ::gtls_staples_choose took, and wipe the set. */
 void gtls_staples_release(GTLS_Conn * c, GTLS_StapleSet * set);
+
+/**
+ * The flight whose staples @p report describes (GTLS_StapleSet::report) has
+ * been built and queued: make it the connection's report, and count a
+ * must-staple leaf that went without. A flight that fails never calls this,
+ * so it reports nothing sent and counts nothing.
+ */
+void gtls_staples_commit(GTLS_Conn * c, const GTLS_StapleReport * report);
 /**
  * 1 when the peer's identity may be reported before the handshake ends: a
  * server whose client is AUTHENTICATED, which a TLS 1.3 resumption makes so

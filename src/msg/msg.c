@@ -1825,6 +1825,7 @@ GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
   GTLS_Reader ext;
   GTLS_StatusRequest sr;
   GTLS_Result result;
+  int over = 0;
 
   memset(&sr, 0, sizeof sr);
   gtls_reader_init(&r, e->data, e->len);
@@ -1856,7 +1857,8 @@ GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
       return result;
     }
     if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {
-      return GTLS_ERR_LIMIT;
+      over = 1; /* read on: the rest must still be well formed */
+      continue;
     }
     sr.responders[sr.responder_count].p = id.p;
     sr.responders[sr.responder_count].len = id.len;
@@ -1866,6 +1868,9 @@ GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
    * that is not is DER Extensions, a SEQUENCE. */
   if (ext.len != 0 && !der_sequence_whole(ext.p, ext.len)) {
     return GTLS_ERR_CORRUPT;
+  }
+  if (over) {
+    return GTLS_ERR_LIMIT;
   }
   sr.ocsp = 1;
   sr.request_extensions = ext.p;

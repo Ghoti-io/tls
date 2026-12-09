@@ -36,6 +36,11 @@
 #include <string.h>
 
 _Static_assert(GTLS_CERT_MAX <= GTLS_PEER_CHAIN_MAX, "a chain sent fits the report");
+/* The reserve the choosers leave holds what follows the Certificate. */
+_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GCERT_SIG_MAX) + (4u + GTLS_HASH_MAX),
+    "a CertificateVerify and a Finished fit the reserve");
+_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GTLS_KX_MAX + 4u + GCERT_SIG_MAX) + 4u,
+    "a ServerKeyExchange and a ServerHelloDone fit the reserve");
 
 /** The most bytes of OCSPResponse one TLS 1.3 CertificateEntry carries (its extensions are at most 65535 bytes). */
 #define ENTRY_STAPLE_MAX 65527u
@@ -44,12 +49,11 @@ void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
     const size_t * lens, size_t count, int must_staple, int leaf_only, size_t room,
     int64_t now, GTLS_StapleSet * out) {
   GTLS_StatusStore * store = c->context->status_store;
-  GTLS_StapleReport * r = &c->staple_report;
+  GTLS_StapleReport * r = &out->report;
   size_t used = 0;
   size_t i;
 
   memset(out, 0, sizeof *out);
-  memset(r, 0, sizeof *r);
   if (count > GTLS_CERT_MAX) {
     count = GTLS_CERT_MAX; /* a chain is never longer; the builders refuse one */
   }
@@ -73,6 +77,8 @@ void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
       continue;
     }
     entry->status = e->status;
+    entry->this_update = e->this_update;
+    entry->send_from = e->send_from;
     entry->send_until = e->send_until;
     entry->refresh_at = e->refresh_at;
     outcome = gtls_status_freshness(e, now);
@@ -98,9 +104,15 @@ void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
   }
   if (must_staple && c->status_asked && (count == 0 || out->der[0] == NULL)) {
     /* RFC 7633 section 4.3.2: the handshake goes on, and the operator is
-     * told. */
+     * told, once the flight has gone (gtls_staples_commit). */
     r->must_staple_missed = 1;
-    gtls_status_count_missed(store);
+  }
+}
+
+void gtls_staples_commit(GTLS_Conn * c, const GTLS_StapleReport * report) {
+  c->staple_report = *report;
+  if (report->must_staple_missed) {
+    gtls_status_count_missed(c->context->status_store);
   }
 }
 

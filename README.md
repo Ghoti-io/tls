@@ -174,8 +174,10 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   `certificate_revoked`, an unsatisfactory client staple `bad_certificate`,
   and no usable evidence under hard mode `certificate_unknown`, under
   request mode as under require. Its TLS 1.3 CertificateRequest asks for
-  staples. A client leaf's must-staple is reported, not enforced; a chain
-  sent after the handshake is not checked for revocation yet.
+  staples. A client leaf's must-staple is reported, not enforced. A chain
+  sent after the handshake is not checked for revocation yet, so a server
+  context with `post_handshake_auth` refuses the revocation settings
+  (`GTLS_ERR_UNSUPPORTED`).
 - **OCSP stapling from this end** (`status.h`): a thread-safe
   `GTLS_StatusStore` holds an OCSP response for each certificate of this
   end's identities. `gtls_status_store_set` checks a response against the

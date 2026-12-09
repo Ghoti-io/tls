@@ -48,6 +48,8 @@ const unsigned kRounds = 6;   /* per thread: full handshakes and resumptions in 
 /** A peer policy and an identity selection that count their calls, safe to call from any thread. */
 std::atomic<unsigned> policy_calls{0};
 std::atomic<unsigned> select_calls{0};
+/** Handshakes whose client found the server's leaf stapled: the store was read across the threads. */
+std::atomic<unsigned> stapled_handshakes{0};
 
 int count_policy(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
   (void)user;
@@ -154,6 +156,10 @@ std::string one(const GTLS_Context * cctx, const GTLS_Context * sctx, const std:
       if (sgot != ping || cgot != pong) {
         why << "the messages arrived as " << sgot.size() << " and " << cgot.size() << " bytes";
       }
+      GTLS_RevocationReport rev;
+      if (gtls_conn_revocation(c, &rev) == GTLS_OK && rev.count != 0 && rev.outcome[0].stapled) {
+        stapled_handshakes.fetch_add(1, std::memory_order_relaxed);
+      }
     }
   }
   gtls_conn_free(c);
@@ -189,11 +195,11 @@ struct Shared {
     gtls_session_free(session);
     gtls_status_store_free(store);
   }
-  GTLS_Result set(const Bytes & response) {
+  GTLS_Result set(const Bytes & response, GTLS_StatusSetReport * out = nullptr) {
     const Bytes & leaf = m.server_cred->chain[0];
     const Bytes & inter = m.server_cred->chain[1];
     return gtls_status_store_set(store, leaf.data(), leaf.size(), inter.data(), inter.size(),
-        response.data(), response.size(), nullptr, kNow, nullptr);
+        response.data(), response.size(), nullptr, kNow, out);
   }
   Shared(const Shared &) = delete;
   Shared & operator=(const Shared &) = delete;
@@ -209,6 +215,7 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   ASSERT_EQ(gtls_conn_session(sh.m.p.c.conn, 0, &sh.session), GTLS_OK);
   const unsigned policy_before = policy_calls.load();
   const unsigned select_before = select_calls.load();
+  const unsigned stapled_before = stapled_handshakes.load();
 
   std::vector<std::string> errors(kThreads);
   std::vector<std::thread> threads;
@@ -233,7 +240,11 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   std::string store_error;
   std::thread writer([&] {
     for (unsigned r = 0; !done.load() && store_error.empty(); r++) {
-      if (sh.set((r & 1u) != 0 ? sh.other : sh.good) != GTLS_OK) {
+      /* The other response is the older: it is taken only when nothing is
+       * held (after a removal), and refused as older over the good one. */
+      GTLS_StatusSetReport rep;
+      const GTLS_Result res = sh.set((r & 1u) != 0 ? sh.other : sh.good, &rep);
+      if (res != GTLS_OK && !(res == GTLS_ERR_MISMATCH && rep.older == 1 && (r & 1u) != 0)) {
         store_error = "set";
       }
       if (r % 3u == 2u) {
@@ -277,6 +288,8 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
    * full one asked the client which identity to send. */
   EXPECT_EQ(policy_calls.load() - policy_before, kThreads * kRounds);
   EXPECT_EQ(select_calls.load() - select_before, kThreads * ((kRounds + 1u) / 2u));
+  /* Some full handshake was stapled: the store was read, not only written. */
+  EXPECT_GT(stapled_handshakes.load() - stapled_before, 0u);
 }
 
 INSTANTIATE_TEST_SUITE_P(BothVersions, Threads, ::testing::Values(false, true),

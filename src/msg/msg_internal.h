@@ -821,8 +821,11 @@ typedef struct GTLS_StatusRequest {
  * 8: none is a zero-length field, never an empty SEQUENCE). An empty body, an empty
  * ResponderID, request_extensions that are not such a SEQUENCE, a length that
  * does not add up or trailing bytes is ::GTLS_ERR_CORRUPT; more than
- * ::GTLS_CH_STATUS_RESPONDERS_MAX responders is ::GTLS_ERR_LIMIT. Both are
- * `decode_error`. @p out is written only on success.
+ * ::GTLS_CH_STATUS_RESPONDERS_MAX responders in an extension that is
+ * otherwise well formed (the whole of it is read first) is ::GTLS_ERR_LIMIT.
+ * A client reading its own is `decode_error` for both; a server, which reads
+ * none of the list, takes LIMIT as an ocsp request. @p out is written only
+ * on success.
  */
 GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
     GTLS_StatusRequest * out);

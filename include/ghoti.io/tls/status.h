@@ -42,8 +42,8 @@
  * **When a response is sent.** Only while fresh at the handshake's time:
  * from its thisUpdate less the clock skew, and strictly before its
  * nextUpdate less the skew (without a nextUpdate, before its thisUpdate plus
- * the age limit), the skew and the limit being those of the policy it was
- * set under. Withholding it a skew before nextUpdate means a peer whose
+ * the age limit, less the skew), the skew and the limit being those of the
+ * policy it was set under. Withholding it a skew before nextUpdate means a peer whose
  * clock runs ahead of this end's is never sent one it must refuse as stale
  * (RFC 6066 section 8). A response that says the certificate is revoked is
  * kept and sent like a good one: withholding it would let a peer that
@@ -151,18 +151,22 @@ typedef struct GTLS_StatusSetReport {
   int64_t send_from;              ///< The first second it is sent: thisUpdate less the skew.
   /**
    * The first second it is no longer sent: nextUpdate less the skew, or,
-   * without nextUpdate, thisUpdate plus the age limit.
+   * without nextUpdate, thisUpdate plus the age limit less the skew.
    */
   int64_t send_until;
   /**
-   * When to have the next response in place: the midpoint of thisUpdate and
-   * nextUpdate, or, without nextUpdate, thisUpdate plus half the age limit.
-   * The store never fetches; a caller's scheduler does, by this time.
+   * When to have the next response in place: the middle of
+   * [@p send_from, @p send_until), which is the midpoint of thisUpdate and
+   * nextUpdate (or, without nextUpdate, thisUpdate plus half the age
+   * limit), less the skew. Taken from the window it is sent in, it falls
+   * inside it however short the validity is against the skew. The store
+   * never fetches; a caller's scheduler does, by this time.
    */
   int64_t refresh_at;
   int must_staple;                ///< 1 when the certificate's TLS feature extension lists `status_request` (RFC 7633).
   int fresh;                      ///< ::gtls_status_store_get_report: 1 when it would be sent at the time asked about; after a set, at the set's time.
   int due;                        ///< 1 when it is past @p refresh_at (or no longer fresh) at that time: fetch the next one.
+  int older;                      ///< ::gtls_status_store_set: 1 when it was refused for a thisUpdate earlier than the one held.
   /**
    * The store's count, over its life, of handshakes in which this end
    * presented an identity whose leaf is must-staple from a context that
@@ -185,7 +189,8 @@ typedef struct GTLS_StatusStoreStats {
  *
  * @param allocator NULL for cutil's default. Kept; it must outlive the store.
  * @param out Receives the store. Not NULL; written only on success.
- * @return ::GTLS_OK, ::GTLS_ERR_INVALID (a NULL @p out) or ::GTLS_ERR_OOM.
+ * @return ::GTLS_OK, ::GTLS_ERR_INVALID (a NULL @p out), ::GTLS_ERR_OOM, or
+ *   ::GTLS_ERR_INTERNAL when the store's mutex cannot be made.
  */
 GTLS_API GTLS_Result gtls_status_store_new(const GTLS_Allocator * allocator,
     GTLS_StatusStore ** out);
@@ -222,13 +227,20 @@ GTLS_API void gtls_status_store_free(GTLS_StatusStore * store);
  * @param now The caller's clock, in seconds since 1970-01-01 UTC.
  * @param out Receives what the response says and its times, whether it was
  *   stored or refused. May be NULL.
- * @return ::GTLS_OK, stored; ::GTLS_ERR_MISMATCH, refused as unusable
- *   (@p out says why); ::GTLS_ERR_LIMIT for a response past the bound, a
- *   response with more entries or certificates than `certificate`'s limits
- *   allow, or a new certificate past ::GTLS_STATUS_STORE_ENTRIES_MAX;
- *   ::GTLS_ERR_INVALID for a NULL or empty argument, a certificate or
- *   issuer that does not parse, or a policy ::GTLS_StatusPolicy refuses;
- *   ::GTLS_ERR_OOM. Nothing is stored on any result but ::GTLS_OK.
+ * @return ::GTLS_OK, stored; ::GTLS_ERR_MISMATCH, refused: unusable
+ *   (@p out says why); usable but never sendable (its send_until not after
+ *   its send_from) or no longer sendable at @p now (GTLS_StatusSetReport::reason
+ *   ::GCERT_REVOCATION_STALE beside a GOOD or REVOKED status); or older than
+ *   the response held for @p cert (GTLS_StatusSetReport::older), so that a
+ *   set never puts one that cannot be sent, or says less, in the place of
+ *   one held. ::GTLS_ERR_LIMIT for a response past the bound or past what
+ *   `certificate` parses, a response with more entries or certificates than
+ *   `certificate`'s limits allow, or a new certificate past
+ *   ::GTLS_STATUS_STORE_ENTRIES_MAX; ::GTLS_ERR_INVALID for a NULL or empty
+ *   argument, a certificate or issuer that does not parse, or a policy
+ *   ::GTLS_StatusPolicy refuses; ::GTLS_ERR_OOM; ::GTLS_ERR_INTERNAL when
+ *   hashing the certificate fails or `certificate` answers outside its
+ *   documented results. Nothing is stored on any result but ::GTLS_OK.
  */
 GTLS_API GTLS_Result gtls_status_store_set(GTLS_StatusStore * store, const void * cert,
     size_t cert_len, const void * issuer, size_t issuer_len, const void * response,
@@ -240,7 +252,8 @@ GTLS_API GTLS_Result gtls_status_store_set(GTLS_StatusStore * store, const void 
  * dropped (wiped once no handshake is sending it).
  *
  * @return ::GTLS_OK, whether or not one was held; ::GTLS_ERR_INVALID for a
- *   NULL or empty argument.
+ *   NULL or empty argument; ::GTLS_ERR_INTERNAL when hashing the
+ *   certificate fails (nothing is removed).
  */
 GTLS_API GTLS_Result gtls_status_store_remove(GTLS_StatusStore * store, const void * cert,
     size_t cert_len);
@@ -251,7 +264,8 @@ GTLS_API GTLS_Result gtls_status_store_remove(GTLS_StatusStore * store, const vo
  *
  * @param out Receives the report; GTLS_StatusSetReport::held is 0 (and the
  *   rest zero but the counter) when nothing is held. Not NULL.
- * @return ::GTLS_OK, or ::GTLS_ERR_INVALID for a NULL or empty argument.
+ * @return ::GTLS_OK, ::GTLS_ERR_INVALID for a NULL or empty argument, or
+ *   ::GTLS_ERR_INTERNAL when hashing the certificate fails.
  */
 GTLS_API GTLS_Result gtls_status_store_get_report(GTLS_StatusStore * store, const void * cert,
     size_t cert_len, int64_t now, GTLS_StatusSetReport * out);
@@ -263,7 +277,16 @@ GTLS_API GTLS_Result gtls_status_store_get_report(GTLS_StatusStore * store, cons
  */
 GTLS_API GTLS_Result gtls_status_store_stats(GTLS_StatusStore * store, GTLS_StatusStoreStats * out);
 
-/** @brief What became of the staple for one certificate of a chain this end sent (::GTLS_StapleReport). */
+/**
+ * @brief What became of the staple for one certificate of a chain this end
+ * sent (::GTLS_StapleReport).
+ *
+ * One outcome is given, the first that applies in this order: no store,
+ * none held, not asked, the version, then freshness (not yet valid,
+ * stale), then the room. So NOT_ASKED and VERSION say nothing of whether
+ * the response held was fresh; GTLS_StapleEntry::send_from and
+ * GTLS_StapleEntry::send_until say when it would have been.
+ */
 typedef enum GTLS_StapleOutcome {
   GTLS_STAPLE_NONE_HELD = 0,       ///< The status store holds no response for it.
   GTLS_STAPLE_SENT,                ///< Sent: in its CertificateEntry (TLS 1.3), or as the CertificateStatus (TLS 1.2, the leaf).
@@ -279,6 +302,8 @@ typedef enum GTLS_StapleOutcome {
 typedef struct GTLS_StapleEntry {
   GTLS_StapleOutcome outcome;     ///< What became of its staple.
   GCERT_RevocationStatus status;  ///< When a response was held: what it says (GOOD or REVOKED); ::GCERT_REVOCATION_UNUSABLE (0) when none was.
+  int64_t this_update;            ///< When a response was held: GTLS_StatusSetReport::this_update.
+  int64_t send_from;              ///< When a response was held: GTLS_StatusSetReport::send_from, from when a response withheld as not yet valid is sent.
   int64_t send_until;             ///< When a response was held: GTLS_StatusSetReport::send_until.
   int64_t refresh_at;             ///< When a response was held: GTLS_StatusSetReport::refresh_at.
 } GTLS_StapleEntry;
@@ -288,7 +313,11 @@ typedef struct GTLS_StapleReport {
   /**
    * Entries in @p entry: the chain this end sent, leaf first. 0 when it sent
    * none (yet): a resumed handshake, a client that sent no certificate, or
-   * one that has not sent its flight.
+   * one that has not sent its flight. The report, and the store's count of
+   * a missed must-staple, are written only once the whole flight that
+   * carries the chain is built and queued (a server's through its
+   * Finished, or under TLS 1.2 its ServerHelloDone; a client's through its
+   * Finished), so a flight that fails reports nothing sent.
    */
   size_t count;
   GTLS_StapleEntry entry[GTLS_PEER_CHAIN_MAX]; ///< One per certificate sent.

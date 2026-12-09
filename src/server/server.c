@@ -250,18 +250,23 @@ static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
   }
   /* status_request (RFC 6066 section 8), in either version: an ocsp one asks
    * for the identity's staples; another status_type is as if absent. The
-   * responders and request extensions are not read: a staple answers no
-   * request of the client's. */
+   * extension is parsed whole, so malformed bytes are decode_error, but the
+   * responders and request extensions are not used (a staple answers no
+   * request of the client's), so a well-formed list longer than the parser
+   * keeps (GTLS_ERR_LIMIT, only of type ocsp) still asks. */
   c->status_asked = 0;
   e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_STATUS_REQUEST);
   if (e != NULL) {
     GTLS_StatusRequest sr;
 
     result = gtls_msg_parse_ch_status_request(e, &sr);
-    if (result != GTLS_OK) {
+    if (result == GTLS_ERR_LIMIT) {
+      c->status_asked = 1;
+    } else if (result != GTLS_OK) {
       return gtls_conn_fail_parse(c, result);
+    } else {
+      c->status_asked = sr.ocsp;
     }
-    c->status_asked = sr.ocsp;
   }
   e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT);
   if (e != NULL && c->context->identity_count > 1u) {
@@ -1286,7 +1291,7 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
    * entry, in the room the flight leaves: what is queued, this Certificate
    * without them, and what context.c keeps beside a Certificate for the
    * CertificateVerify and Finished. */
-  used = c->out[GTLS_EPOCH_HANDSHAKE].len + 1024u + 4u + 1u + 3u;
+  used = c->out[GTLS_EPOCH_HANDSHAKE].len + GTLS_FLIGHT_RESERVE + 4u + 1u + 3u;
   for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
     used += 3u + chain_len[i] + 2u;
   }
@@ -1296,7 +1301,6 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
   gtls_buf_init(&m, c->allocator, c->limits.max_output_bytes);
   result = gtls_msg_build_certificate_staples(NULL, 0, chain_ptr, chain_len, staples->der,
       staples->len, chain_count, &m);
-  gtls_staples_release(c, staples);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_HANDSHAKE, &m);
   }
@@ -1487,7 +1491,11 @@ static GTLS_Result send_flight(GTLS_Conn * c, const Offer * o, const GTLS_Resume
   GTLS_Result result = send_flight_inner(c, o, r, group, share, early, now, &c->scratch.flight);
 
   /* The one place the flight's temporaries are wiped, and its staples
-   * released, on every path out. */
+   * released, on every path out; what was stapled is reported only for a
+   * flight that went out whole. */
+  if (result == GTLS_OK) {
+    gtls_staples_commit(c, &c->scratch.flight.staples.report);
+  }
   gtls_staples_release(c, &c->scratch.flight.staples);
   (void)gsec_wipe(c->scratch.flight.ecdhe, sizeof c->scratch.flight.ecdhe);
   (void)gsec_wipe(c->scratch.flight.th, sizeof c->scratch.flight.th);
@@ -1656,7 +1664,7 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
    * choice comes first. Its room is what the flight leaves: what is queued,
    * the ServerHello at its largest, the Certificate, the request, and what
    * context.c keeps beside a Certificate for the rest. */
-  used = c->out[GTLS_EPOCH_INITIAL].len + 4096u + 1024u + 4u + 3u +
+  used = c->out[GTLS_EPOCH_INITIAL].len + GTLS_SERVER_HELLO12_MAX + GTLS_FLIGHT_RESERVE + 4u + 3u +
       (x->client_auth != GTLS_CLIENT_AUTH_NONE ? x->cr12_len : 0u);
   for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
     used += 3u + chain_len[i];
@@ -1676,7 +1684,7 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
   sp.alpn_len = c->alpn_selected_len;
   sp.ack_server_name = c->sni_acknowledged;
   sp.ack_session_ticket = c->ticket12_acked;
-  gtls_buf_init(&m, c->allocator, 4096u);
+  gtls_buf_init(&m, c->allocator, GTLS_SERVER_HELLO12_MAX);
   result = gtls_msg_build_server_hello12(&sp, &m);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_INITIAL, &m);
@@ -1779,7 +1787,11 @@ static GTLS_Result send_flight12(GTLS_Conn * c, const Offer * o, const unsigned 
   GTLS_Result result = send_flight12_inner(c, o, msg, msg_len, now, &c->scratch.flight);
 
   /* The one place the flight's temporaries are wiped, and its staples
-   * released, on every path out. */
+   * released, on every path out; what was stapled is reported only for a
+   * flight that went out whole. */
+  if (result == GTLS_OK) {
+    gtls_staples_commit(c, &c->scratch.flight.staples.report);
+  }
   gtls_staples_release(c, &c->scratch.flight.staples);
   (void)gsec_wipe(c->scratch.flight.sig, sizeof c->scratch.flight.sig);
   return result;
@@ -2159,7 +2171,8 @@ static GTLS_Result on_client_hello(GTLS_Conn * c, const unsigned char * msg,
  * ordinary ticket); for one that is, the leaf, the earliest notAfter on its
  * path, the policy set and this server's configuration fingerprint, from the
  * full handshake's checks or the ticket it resumed. 0 when an authenticated
- * client has no path to bound it (a test's verdict stood in for the check):
+ * client has no path to bound it (a test's verdict stood in for the check,
+ * or the path's notAfter could not be read):
  * then no ticket is issued, since one without the identity would resume the
  * client as anonymous.
  */
@@ -2167,7 +2180,7 @@ static int ticket_identity(const GTLS_Conn * c, GTLS_TicketPlain * p) {
   if (c->cauth != GTLS_CLIENT_AUTH_AUTHENTICATED) {
     return 1;
   }
-  if ((!c->peer_has_path && !c->peer_from_ticket) || c->leaf == NULL) {
+  if ((!c->peer_not_after_known && !c->peer_from_ticket) || c->leaf == NULL) {
     return 0;
   }
   p->identity = 1;

@@ -189,12 +189,12 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
   /* The path is reported only for a chain every check here passed, so that
    * after a later failure one is still told from a refused chain. A server
    * keeps where the path's validity ends, for the tickets that carry the
-   * client's identity; without it (the test seam's verdict) none is sealed. */
+   * client's identity; without it (the test seam's verdict) none is sealed.
+   * Not knowing it never unknows the path: the revocation check runs on the
+   * path whatever its notAfter. */
   c->peer_has_path = pathed;
-  if (pathed && c->role == GTLS_ROLE_SERVER &&
-      !path_not_after(c, &kept, &c->peer_path, &c->peer_not_after)) {
-    c->peer_has_path = 0;
-  }
+  c->peer_not_after_known = pathed && c->role == GTLS_ROLE_SERVER && !c->seam_no_not_after &&
+      path_not_after(c, &kept, &c->peer_path, &c->peer_not_after);
   c->leaf = gcu_allocator_malloc(c->allocator, kept.der_len[0]);
   if (c->leaf == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
@@ -961,7 +961,7 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
     /* Each certificate's staple in its own entry (section 4.4.2.1), in the
      * room the output leaves beside this Certificate and what context.c
      * keeps for the rest. */
-    used = c->out[epoch].len + 1024u + 4u + 1u + ctx_len + 3u;
+    used = c->out[epoch].len + GTLS_FLIGHT_RESERVE + 4u + 1u + ctx_len + 3u;
     for (i = 0; i < count; i++) {
       used += 3u + lens[i] + 2u;
     }
@@ -973,6 +973,9 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
   result = gtls_msg_build_certificate_staples(ctx, ctx_len, count != 0 ? ptr : NULL,
       count != 0 ? lens : NULL, count != 0 ? staples.der : NULL,
       count != 0 ? staples.len : NULL, count, &m);
+  if (staple) {
+    c->staple_pending = staples.report; /* reported once the flight is queued */
+  }
   gtls_staples_release(c, &staples);
   if (result == GTLS_OK) {
     result = m.err;
@@ -989,7 +992,7 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
   }
   gtls_buf_free(&m);
   if (result != GTLS_OK || id == NULL) {
-    return result;
+    return result; /* without an identity nothing was chosen */
   }
   /* CertificateVerify, over the transcript through that Certificate, under
    * the client's context string (section 4.4.3). */

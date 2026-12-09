@@ -947,15 +947,16 @@ Under `GTLS_CLIENT_AUTH_REQUEST` a refusal is still a refusal: a chain that
 was sent and fails its check is never taken for no chain, as with every
 other check of a client's chain. A server context that sets a revocation
 setting without asking for client certificates is `GTLS_ERR_INVALID`, as
-every setting only client authentication reads; one whose only client
-authentication is `post_handshake_auth` is `GTLS_ERR_UNSUPPORTED`, because
-a chain sent after the handshake is not checked for revocation yet.
+every setting only client authentication reads; one with
+`post_handshake_auth`, whether or not it also asks in the handshake, is
+`GTLS_ERR_UNSUPPORTED`, because a chain sent after the handshake is not
+checked for revocation yet and a revoked client would authenticate there.
 
 **NIST SP 800-52 Rev. 2, clause by clause.**
 
 | Clause | What it asks | Here |
 | --- | --- | --- |
-| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates checks the client's path, the same way (a chain sent after the handshake is not checked yet) |
+| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates in the handshake checks the client's path, the same way. A chain sent after the handshake is not checked yet, so a server context with `post_handshake_auth` refuses the revocation settings (`GTLS_ERR_UNSUPPORTED`) and does not meet these clauses for that chain |
 | 3.5.1, 4.5.1 | path validation checks every certificate of the path for revocation | `GTLS_REVOCATION_SCOPE_PATH`, the default, checks every certificate but the anchor; `GTLS_REVOCATION_SCOPE_LEAF` checks the leaf alone and does **not** meet these clauses |
 | 3.4.1.5 | a server supports `status_request` (OCSP stapling) | a server with a `status_store` staples each fresh response it holds, under TLS 1.2 the leaf's in a CertificateStatus and under TLS 1.3 every certificate's on its own entry (see OCSP stapling, below); without a store it staples nothing and says so in `gtls_conn_staple_report` |
 | 4.4.1.5 | a client offers `status_request` and uses the staples | every ClientHello offers it and the staples are checked; a server's TLS 1.3 CertificateRequest asks the client for its own |
@@ -998,16 +999,23 @@ OCSPResponse) is `GTLS_ERR_MISMATCH`, its reason reported, and what the
 store held for the certificate stays. A good one, and a revoked one,
 replaces the entry: a revoked response is kept and sent, because
 withholding it would let a peer that accepts a missing status connect to a
-revoked certificate.
+revoked certificate. Two usable responses are refused all the same
+(`GTLS_ERR_MISMATCH`, the held one kept), so that a set never puts in the
+place of a response one that cannot be sent or says less: one whose
+window below is empty or already over at the set's time (reason
+`GCERT_REVOCATION_STALE` beside its status), and one whose thisUpdate is
+earlier than the held one's (`older`). A response the parser refuses for
+its size is `GTLS_ERR_LIMIT`, not a verdict on it.
 
 **When a response is sent.** From its thisUpdate less the skew, and
 strictly before its nextUpdate less the skew; without a nextUpdate, before
-its thisUpdate plus the age limit. Stopping a skew before nextUpdate means
-a peer whose clock runs ahead is never sent a response it must refuse as
-stale. The set report, and `gtls_status_store_get_report` later, give both
-times and a refresh time, the midpoint between thisUpdate and nextUpdate
-(half the age limit without one), and say whether the response is fresh
-and whether it is due, so that a scheduler fetches the next one in between.
+its thisUpdate plus the age limit, less the skew. Stopping a skew before
+where a peer stops accepting it means a peer whose clock runs up to a skew
+ahead is never sent a response it must refuse as stale. The set report,
+and `gtls_status_store_get_report` later, give both times and a refresh
+time, the middle of that window (so inside it however short the validity
+is against the skew), and say whether the response is fresh and whether
+it is due, so that a scheduler fetches the next one in between.
 
 **Concurrency.** The store is safe to use from any number of threads at
 once, with `cutil`'s mutex and atomics. An entry is immutable once

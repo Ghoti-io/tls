@@ -811,9 +811,10 @@ TEST(RevocationConfig, WhatAClientContextAcceptsAndRefuses) {
 
 /* A server checks the chain its client presents, so it takes the settings
  * when it asks for one; without asking they have nothing to apply to
- * (INVALID, as every client-auth-only setting is), and with only
- * post-handshake authentication they would apply to a chain that is not
- * checked yet (UNSUPPORTED, before any value is judged). Values a client
+ * (INVALID, as every client-auth-only setting is), and with post-handshake
+ * authentication, alone or beside a handshake request, they would apply to
+ * a chain that is not checked yet (UNSUPPORTED, before any value is
+ * judged). Values a client
  * is refused are refused a server that asks too. */
 TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClientCertificate) {
   std::unique_ptr<Cred> cred = ed_cred();
@@ -866,6 +867,14 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
     c.client_auth = GTLS_CLIENT_AUTH_REQUEST;
     c.trust = trust.store;
     EXPECT_EQ(make_context(c), which < 5 ? GTLS_OK : GTLS_ERR_INVALID) << which;
+    /* Asking in the handshake too does not lift it: the chain sent after
+     * the handshake would still go unchecked. */
+    for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUEST, GTLS_CLIENT_AUTH_REQUIRE}) {
+      c.client_auth = mode;
+      c.post_handshake_auth = 1;
+      EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << "handshake and after: " << which;
+      c.post_handshake_auth = 0;
+    }
   }
 }
 

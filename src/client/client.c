@@ -1652,6 +1652,10 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
+  if (c->cert_requested) {
+    /* The answer and this Finished are queued: what it stapled stands. */
+    gtls_staples_commit(c, &c->staple_pending);
+  }
   c->state = GTLS_STATE_CONNECTED;
   return GTLS_OK;
 }

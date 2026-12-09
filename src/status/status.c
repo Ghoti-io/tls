@@ -34,6 +34,7 @@
 
 #include <ghoti.io/tls/macros.h>
 
+#include "../client/client_internal.h"
 #include "../core/core_internal.h"
 #include "status_internal.h"
 
@@ -44,9 +45,6 @@
 #include <ghoti.io/security/sha256.h>
 
 #include <string.h>
-
-/** status_request's number, the feature a must-staple leaf lists (RFC 7633). */
-#define STATUS_REQUEST_FEATURE 5u
 
 struct GTLS_StatusStore {
   const GTLS_Allocator * allocator;
@@ -139,16 +137,28 @@ static int64_t add_sat(int64_t a, int64_t b) {
   return a > INT64_MAX - b ? INT64_MAX : a + b;
 }
 
-/** When the response stops being sent, and when to refresh it (status.h). */
+/**
+ * When the response is sent, and when to refresh it (status.h). The end is
+ * a skew before where a peer stops accepting it, with or without a
+ * nextUpdate, so that a peer whose clock runs up to a skew ahead never
+ * receives one it must refuse. The refresh is the middle of the time it is
+ * sent, so it always falls inside it, however short the validity is against
+ * the skew. A window that is empty (refused by the caller) gets its start.
+ */
 static void times_of(int64_t this_update, int64_t next_update, int64_t skew, int64_t max_age,
     int64_t * send_from, int64_t * send_until, int64_t * refresh_at) {
-  *send_from = this_update - skew; /* both bounded: a parsed time is within year 9999 */
+  *send_from = this_update - skew; /* bounded: a parsed time is within year 9999 */
   if (next_update != 0) {
     *send_until = next_update - skew;
-    *refresh_at = this_update + (next_update - this_update) / 2;
   } else {
-    *send_until = add_sat(this_update, max_age);
-    *refresh_at = add_sat(this_update, max_age / 2);
+    *send_until = add_sat(this_update, max_age) - skew;
+  }
+  *refresh_at = *send_from;
+  if (*send_until > *send_from) {
+    /* The width as unsigned, which holds any difference of two int64_t. */
+    uint64_t width = (uint64_t)*send_until - (uint64_t)*send_from;
+
+    *refresh_at = *send_from + (int64_t)(width / 2u);
   }
 }
 
@@ -160,20 +170,6 @@ GTLS_StapleOutcome gtls_status_freshness(const GTLS_StatusEntry * e, int64_t now
     return GTLS_STAPLE_WITHHELD_STALE;
   }
   return GTLS_STAPLE_SENT;
-}
-
-/** 1 when @p cert's TLS feature extension lists status_request; -1 when it cannot be read. */
-static int must_staple(const GCERT_X509 * cert) {
-  size_t cursor = 0;
-  uint16_t feature = 0;
-  GCERT_Result r;
-
-  while ((r = gcert_x509_tls_feature_next(cert, &cursor, &feature)) == GCERT_OK) {
-    if (feature == STATUS_REQUEST_FEATURE) {
-      return 1;
-    }
-  }
-  return r == GCERT_ERR_FORMAT ? 0 : -1; /* FORMAT is the end of the list */
 }
 
 /** The report for @p e as seen at @p now, with the store's counter. */
@@ -228,6 +224,9 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
   GTLS_StatusEntry * old = NULL;
   int64_t skew;
   int64_t max_age;
+  int64_t send_from;
+  int64_t send_until;
+  int64_t refresh_at;
   int staple;
   size_t at;
   size_t k;
@@ -261,7 +260,7 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
       gcert_x509_parse(issuer, issuer_len, &i) != GCERT_OK) {
     return GTLS_ERR_INVALID;
   }
-  staple = must_staple(&c);
+  staple = gtls_cert_must_staple(&c);
   if (staple < 0) {
     return GTLS_ERR_INVALID; /* the parser checks the extension whole, so never */
   }
@@ -277,7 +276,17 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
   memset(&rev, 0, sizeof rev);
   rev.status = GCERT_REVOCATION_UNUSABLE;
   rev.reason = GCERT_REVOCATION_MALFORMED;
-  if (gcert_ocsp_parse(response, response_len, &ocsp) == GCERT_OK) {
+  gr = gcert_ocsp_parse(response, response_len, &ocsp);
+  if (gr == GCERT_ERR_LIMIT || gr == GCERT_ERR_OOM) {
+    /* Not a verdict on the response: a bound, or memory. */
+    if (out != NULL) {
+      out->status = GCERT_REVOCATION_UNUSABLE;
+      out->reason = gr == GCERT_ERR_LIMIT ? GCERT_REVOCATION_LIMIT : GCERT_REVOCATION_NONE;
+      out->must_staple = staple;
+    }
+    return from_gcert(gr);
+  }
+  if (gr == GCERT_OK) {
     memset(&opt, 0, sizeof opt);
     opt.policy = &rp;
     opt.local_responders = policy->local_responders;
@@ -304,6 +313,22 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
   if (rev.status != GCERT_REVOCATION_GOOD && rev.status != GCERT_REVOCATION_REVOKED) {
     return GTLS_ERR_MISMATCH; /* never stored: what it held stays */
   }
+  times_of(rev.this_update, rev.next_update, skew, max_age, &send_from, &send_until,
+      &refresh_at);
+  if (out != NULL) {
+    out->send_from = send_from;
+    out->send_until = send_until;
+    out->refresh_at = refresh_at;
+  }
+  if (send_until <= send_from || now >= send_until) {
+    /* Usable to a peer now, perhaps, but never sendable, or no longer: it
+     * would only take the place of one that is. */
+    if (out != NULL) {
+      out->reason = GCERT_REVOCATION_STALE;
+      out->due = 1;
+    }
+    return GTLS_ERR_MISMATCH;
+  }
 
   e = gcu_allocator_calloc(s->allocator, 1, sizeof *e);
   if (e != NULL) {
@@ -328,8 +353,9 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
   e->this_update = rev.this_update;
   e->next_update = rev.next_update;
   e->must_staple = staple;
-  times_of(rev.this_update, rev.next_update, skew, max_age, &e->send_from, &e->send_until,
-      &e->refresh_at);
+  e->send_from = send_from;
+  e->send_until = send_until;
+  e->refresh_at = refresh_at;
 
   GCU_MUTEX_LOCK(s->lock);
   at = find(s, e->key);
@@ -360,6 +386,14 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
       s->cap = cap;
     }
     s->count++;
+  } else if (e->this_update < s->entries[at]->this_update) {
+    /* Older than what is held: the newer one says more, so it stays. */
+    GCU_MUTEX_UNLOCK(s->lock);
+    entry_free(s->allocator, e);
+    if (out != NULL) {
+      out->older = 1;
+    }
+    return GTLS_ERR_MISMATCH;
   } else {
     old = s->entries[at];
     s->bytes -= old->len;

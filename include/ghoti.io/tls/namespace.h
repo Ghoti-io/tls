@@ -130,6 +130,7 @@
 #define gtls_buf_u16 GHOTIIO_TLS(gtls_buf_u16)
 #define gtls_buf_u24 GHOTIIO_TLS(gtls_buf_u24)
 #define gtls_buf_u8 GHOTIIO_TLS(gtls_buf_u8)
+#define gtls_cert_must_staple GHOTIIO_TLS(gtls_cert_must_staple)
 #define gtls_cert_signature_scheme GHOTIIO_TLS(gtls_cert_signature_scheme)
 #define gtls_client_on_certificate_request GHOTIIO_TLS(gtls_client_on_certificate_request)
 #define gtls_client_on_pha_request GHOTIIO_TLS(gtls_client_on_pha_request)
