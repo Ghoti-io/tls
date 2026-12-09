@@ -307,10 +307,10 @@ PASS	AppDataBeforeHandshake
 UNIMPLEMENTED	AppDataBeforeHandshake-DTLS
 UNIMPLEMENTED	AppDataBeforeHandshake-DTLS-Empty
 PASS	AppDataBeforeHandshake-Empty
-FAIL	AppDataBeforeTLS13KeyChange	wrong error: gtls: result=GTLS_ERR_MISMATCH sent=bad_record_mac received=none; exit status 1
+PASS	AppDataBeforeTLS13KeyChange
 UNIMPLEMENTED	AppDataBeforeTLS13KeyChange-DTLS
 UNIMPLEMENTED	AppDataBeforeTLS13KeyChange-DTLS-Empty
-FAIL	AppDataBeforeTLS13KeyChange-Empty	wrong error: gtls: result=GTLS_ERR_MISMATCH sent=bad_record_mac received=none; exit status 1
+PASS	AppDataBeforeTLS13KeyChange-Empty
 FAIL	BadCBCPadding	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=handshake_failure; exit status 1
 FAIL	BadCBCPadding255	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=handshake_failure; exit status 1
 PASS	BadChangeCipherSpec-1
@@ -7773,11 +7773,11 @@ FAIL	TooManyKeyUpdates	unexpected success
 FAIL	TrailingDataWithFinished-Client-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	TrailingDataWithFinished-Client-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	TrailingDataWithFinished-Client-TLS12
-FAIL	TrailingDataWithFinished-Client-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
+PASS	TrailingDataWithFinished-Client-TLS13
 FAIL	TrailingDataWithFinished-Resume-Client-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	TrailingDataWithFinished-Resume-Client-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	TrailingDataWithFinished-Resume-Client-TLS12
-FAIL	TrailingDataWithFinished-Resume-Client-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
+PASS	TrailingDataWithFinished-Resume-Client-TLS13
 FAIL	TrailingDataWithFinished-Resume-Server-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	TrailingDataWithFinished-Resume-Server-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	TrailingDataWithFinished-Resume-Server-TLS12

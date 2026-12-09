@@ -509,6 +509,91 @@ TEST(Stream, TheKeysAreUsedOnlyForWhatTheyProtect) {
   }
 }
 
+/*
+ * RFC 8446 appendix A.1: once a client has read the server's Finished it
+ * sends under its handshake key, and under its application key once its own
+ * Finished has gone. A record that fails right after the server's Finished
+ * is answered with an alert under the key the server is reading with, whether
+ * it came in the same read as the Finished (handshake key: the client's
+ * flight is still queued) or after the client's flight went (application
+ * key). In compatibility mode the dummy change_cipher_spec goes ahead of it,
+ * as it would ahead of the flight (appendix D.4). The alert used to go out in
+ * the clear in the first case, which a server reading under the handshake
+ * key cannot open, so what a peer saw turned on how its records were split
+ * into reads (BoGo's AppDataBeforeTLS13KeyChange).
+ */
+TEST(Stream, AnAlertAfterTheServersFinishedIsSealedUnderTheKeyTheServerReads) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  struct Rec {
+    unsigned type;
+    Bytes header, body;
+  };
+  auto records = [](const Bytes & wire) {
+    std::vector<Rec> out;
+    size_t at = 0;
+    while (at + 5 <= wire.size()) {
+      size_t n = (static_cast<size_t>(wire[at + 3]) << 8) | wire[at + 4];
+      if (at + 5 + n > wire.size()) {
+        break;
+      }
+      out.push_back(Rec{wire[at], Bytes(wire.begin() + at, wire.begin() + at + 5),
+          Bytes(wire.begin() + at + 5, wire.begin() + at + 5 + n)});
+      at += 5 + n;
+    }
+    EXPECT_EQ(at, wire.size()) << "a record cut short";
+    return out;
+  };
+  for (int compat = 0; compat < 2; compat++) {
+    for (int together = 0; together < 2; together++) {
+      SCOPED_TRACE(std::string(compat ? "compatibility mode, " : "") +
+          (together ? "in the Finished's read" : "after the client's flight"));
+      Pair p(*cred);
+      p.ccfg.middlebox_compat = compat;
+      ASSERT_EQ(p.build(), GTLS_OK);
+      ASSERT_EQ(give(p.s.conn, take(p.c.conn)), GTLS_OK);
+      const Bytes flight = take(p.s.conn);
+      /* A protected record that opens under no key the client has. */
+      Bytes bad{GTLS_CT_APPLICATION_DATA, 3, 3, 0, 20};
+      bad.resize(25, 0x5a);
+      /* The secret the server reads the client's next record with. */
+      const GTLS_Epoch epoch = together ? GTLS_EPOCH_HANDSHAKE : GTLS_EPOCH_APPLICATION;
+      Bytes sec(GTLS_HASH_MAX);
+      size_t n = 0;
+      ASSERT_EQ(gtls_conn_secret(p.s.conn, epoch, GTLS_DIR_READ, sec.data(), sec.size(), &n), GTLS_OK);
+      Bytes out;
+      if (together) {
+        EXPECT_EQ(give(p.c.conn, cat(flight, bad)), GTLS_ERR_MISMATCH);
+        out = take(p.c.conn);
+      } else {
+        ASSERT_EQ(give(p.c.conn, flight), GTLS_OK);
+        ASSERT_TRUE(gtls_conn_is_connected(p.c.conn));
+        take(p.c.conn); /* the client's flight */
+        EXPECT_EQ(give(p.c.conn, bad), GTLS_ERR_MISMATCH);
+        out = take(p.c.conn);
+      }
+      EXPECT_EQ(gtls_conn_alert(p.c.conn), GTLS_ALERT_BAD_RECORD_MAC);
+      std::vector<Rec> recs = records(out);
+      ASSERT_EQ(recs.size(), together && compat ? 2u : 1u) << "the alert alone, after the dummy record";
+      if (together && compat) {
+        EXPECT_EQ(recs[0].header, (Bytes{GTLS_CT_CHANGE_CIPHER_SPEC, 3, 3, 0, 1}));
+        EXPECT_EQ(recs[0].body, Bytes{1});
+      }
+      const Rec & a = recs.back();
+      ASSERT_EQ(a.type, static_cast<unsigned>(GTLS_CT_APPLICATION_DATA)) << "protected, not in the clear";
+      GTLS_RecordKeys k;
+      ASSERT_EQ(gtls_record_keys_from_secret(&k, gtls_conn_suite(p.s.conn), sec.data(), 0), GTLS_OK);
+      Bytes pt(a.body.size());
+      size_t pt_len = 0;
+      unsigned inner = 0;
+      ASSERT_EQ(gtls_record_open(&k, a.header.data(), a.body.data(), a.body.size(), 0, pt.data(), &pt_len,
+          &inner), GTLS_OK) << "the server's key opens it";
+      EXPECT_EQ(inner, static_cast<unsigned>(GTLS_CT_ALERT));
+      EXPECT_EQ(Bytes(pt.begin(), pt.begin() + static_cast<std::ptrdiff_t>(pt_len)),
+          (Bytes{2, GTLS_ALERT_BAD_RECORD_MAC}));
+    }
+  }
+}
+
 TEST(Stream, AnEmptyHandshakeRecordAndAnAlertOfTheWrongSizeAreRefused) {
   std::unique_ptr<Cred> cred = ed_cred();
   auto connected = [&](Pair & p) {

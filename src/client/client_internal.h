@@ -461,6 +461,9 @@ struct GTLS_Conn {
   int early_skip;             /* server: the first ClientHello offered early_data, which is not accepted, so the records that do not decrypt are skipped */
   size_t early_skipped;       /* server: bytes of records skipped so far */
   int hello_flushed;                /* the first ClientHello has gone out */
+  int server_finished_read;         /* a TLS 1.3 client verified the server's Finished: its send key is
+                                     * the handshake one from here (RFC 8446 appendix A.1), whether or
+                                     * not its own flight, which installs that key, has gone */
   int peer_closed;                  /* close_notify received */
   int local_closed;                 /* close_notify sent */
   unsigned peer_alert;

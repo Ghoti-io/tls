@@ -187,11 +187,49 @@ static GTLS_Result put_sealed(GTLS_Conn * c, unsigned type, const void * data,
   return result == GTLS_OK ? GTLS_OK : record_failed(c, result);
 }
 
+/**
+ * RFC 8446 appendix A.1: a TLS 1.3 client's send key becomes the handshake
+ * one when it receives the server's Finished, and that is the key the server
+ * reads with until the client's Finished arrives. The flush installs it as it
+ * sends the client's flight, so between the Finished and that flush (the rest
+ * of the same read, a revocation check that waits, the caller's policy) an
+ * alert would otherwise go out in the clear, which the server cannot read:
+ * whether it did would turn on how the server's records were split into
+ * reads. Installed here without failing the connection, which is failing
+ * already: if the keys cannot be made, the alert goes in the clear. In
+ * compatibility mode the dummy change_cipher_spec goes first, as it would
+ * ahead of the flight (appendix D.4).
+ */
+static void alert_key13(GTLS_Conn * c) {
+  static const unsigned char one = 1;
+  const unsigned char * secret;
+
+  if (c->wr_epoch != GTLS_EPOCH_INITIAL || c->role != GTLS_ROLE_CLIENT || c->version != 0x0304u ||
+      !c->server_finished_read) {
+    return;
+  }
+  secret = traffic_secret(c, GTLS_EPOCH_HANDSHAKE, 1);
+  if (secret == NULL || c->sec.schedule.hlen == 0) {
+    return;
+  }
+  if (c->context->middlebox_compat && !c->ccs_sent) {
+    if (gtls_record_plain(GTLS_CT_CHANGE_CIPHER_SPEC, 0x0303, &one, 1, &c->wire) != GTLS_OK) {
+      return;
+    }
+    c->ccs_sent = 1;
+  }
+  memcpy(c->sec.wr_secret, secret, c->sec.schedule.hlen);
+  if (gtls_record_keys_from_secret(&c->sec.wr, (uint32_t)c->suite, c->sec.wr_secret, 0) == GTLS_OK) {
+    c->wr_epoch = GTLS_EPOCH_HANDSHAKE;
+  }
+}
+
 GTLS_Result gtls_stream_send_alert(GTLS_Conn * c, unsigned level, unsigned description) {
   unsigned char a[2];
 
   a[0] = (unsigned char)level;
   a[1] = (unsigned char)description;
+  alert_key13(c);
   if (c->wr_epoch == GTLS_EPOCH_INITIAL) {
     return gtls_record_plain(GTLS_CT_ALERT, 0x0303, a, 2, &c->wire);
   }

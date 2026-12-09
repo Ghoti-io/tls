@@ -1330,8 +1330,14 @@ header as additional data, and the outer type says application data
 - **Keys follow the handshake.** The read keys are for the epoch the handshake
   is waiting for; the write keys change when the first record of a later epoch
   is made, so a record is always sealed under keys the peer has been told
-  about. Before the Finished is sent an alert goes in the clear; a receiver
-  under keys accepts such a plaintext alert of two bytes until its own
+  about. Before the Finished is sent an alert goes in the clear, with one
+  exception: a TLS 1.3 client that has verified the server's Finished sends
+  its alert under its handshake key (RFC 8446 appendix A.1 moves its send key
+  there), after the compatibility ChangeCipherSpec in compatibility mode,
+  even while its own flight is still queued. Otherwise what the server read
+  would depend on whether the record that failed came in the same read as
+  the Finished. A receiver under keys accepts such a plaintext alert of two
+  bytes until its own
   handshake is done, **as a fatal alert and nothing else**: it is
   `GTLS_ERR_ALERT` whatever its description (`close_notify` included), never a
   clean close and never ignored, because nobody authenticated it. Once the
@@ -2849,8 +2855,8 @@ podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
 the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
-runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 934
-pass, 758 fail and 6424 are unimplemented. A test is
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 938
+pass, 754 fail and 6424 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
@@ -2869,7 +2875,7 @@ alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,
-934 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+938 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
 glob that matches a pinned pass is an error.
@@ -2897,7 +2903,7 @@ across reads, and the runner wants exactly one.
 
 **Why the rest fail or are skipped.** Most failures and almost every skip
 are features this library does not have: TLS 1.0 and 1.1 (433
-of the 758 failures), DTLS and QUIC, RSA key exchange and CBC suites, client
+of the 754 failures), DTLS and QUIC, RSA key exchange and CBC suites, client
 certificates, renegotiation, session-id resumption, early data on the
 server, Encrypted ClientHello, raw public keys, signed certificate timestamps, certificate
 compression, PAKE and external PSKs, ALPS, Channel ID, NPN, keying material

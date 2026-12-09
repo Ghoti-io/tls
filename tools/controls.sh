@@ -1257,6 +1257,9 @@ rev-fp-recheck-clamped	src/client/context.c	      (int64_t)c->rev_recheck_given,
 rev-fp-answer-limits	src/client/context.c	      (int64_t)c->limits.max_revocation_checks, (int64_t)c->limits.max_status_response_bytes,\n      (int64_t)c->limits.max_revocation_answer_bytes,	      (int64_t)c->limits.max_revocation_checks,	testRevresume	Both/RevResume.ASessionMadeUnderOneRevocationConfigurationDoesNotResumeUnderAnother/*
 rev-client-resumed-nothing-carried	src/client/client.c	  const GTLS_Session * o = c->offer;\n\n  if (o == NULL) {	  const GTLS_Session * o = c->offer;\n\n  if (1) {	testResume12	Resume12.ARenewedSessionCarriesOnWhatTheResumedOneSealed
 rev-client-resumed-not-after-dropped	src/client/client.c	  c->peer_not_after = o->server_not_after;\n  c->peer_not_after_known = o->server_not_after != INT64_MAX;	  c->peer_not_after_known = 0;	testRevresume	Both/RevResume.UpToTheBoundItResumesAndReportsResumed/*
+alert-key13-in-the-clear	src/client/stream.c	  alert_key13(c);\n  if (c->wr_epoch == GTLS_EPOCH_INITIAL) {	  if (c->wr_epoch == GTLS_EPOCH_INITIAL) {	testStream	Stream.AnAlertAfterTheServersFinishedIsSealedUnderTheKeyTheServerReads
+alert-key13-no-dummy-ccs	src/client/stream.c	if (c->context->middlebox_compat \&\& !c->ccs_sent) {\n    if (gtls_record_plain	if (0 \&\& !c->ccs_sent) {\n    if (gtls_record_plain	testStream	Stream.AnAlertAfterTheServersFinishedIsSealedUnderTheKeyTheServerReads
+alert-key13-finished-unmarked	src/client/client.c	  c->server_finished_read = 1;\n		testStream	Stream.AnAlertAfterTheServersFinishedIsSealedUnderTheKeyTheServerReads
 PLANTS
 }
 

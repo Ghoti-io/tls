@@ -1674,6 +1674,7 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
         ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
   }
+  c->server_finished_read = 1;
   /* The server is authenticated: its path is checked for revocation, and
    * then the caller's policy may still refuse its chain, before anything of
    * this client's goes out. The check may suspend the handshake here for
