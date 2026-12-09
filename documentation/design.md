@@ -796,8 +796,10 @@ hand over is wiped from the buffer it came from, including the copy the move lea
 
 A client checks every certificate of the server's validated path but the
 anchor for revocation, once per full handshake, through `certificate`'s
-`gcert_revocation_check_path`. Nothing here fetches: the evidence is what
-the server stapled and what the caller loaded.
+`gcert_revocation_check_path`, and a server that asks for client
+certificates checks the client's path the same way (below, under "A
+server's check of its client"). Nothing here fetches: the evidence is what
+the peer stapled and what the caller loaded.
 
 **Where.** The check runs once the server has proven possession of its key,
 and just before `peer_policy`: under TLS 1.3 once the server's
@@ -854,7 +856,7 @@ sets the policy's `soft_fail`, so a `revocation_policy` that sets it is
 `GTLS_ERR_INVALID`. A caller of both libraries should not assume one's
 default from the other's.
 
-**The verdict**, from the most severe:
+**The verdict** (a client's, of the server's path), from the most severe:
 
 | What the check found | Result | Alert |
 | --- | --- | --- |
@@ -915,13 +917,48 @@ an unchecked leaf, narrowing soft to hard for one peer;
 that refusal is `GTLS_ERR_POLICY` and `access_denied`, as any other. On a
 failed connection the report says what the check found, for diagnosis.
 
+**A server's check of its client.** A server with a `client_auth` mode
+takes the same settings (`revocation_mode`, `revocation_scope`,
+`revocation_policy`, `revocation_store`, `revocation_responders`) and runs
+the same check on the client's validated path, in both versions and both
+interfaces, once the client has proven possession of its key: after its
+CertificateVerify and its Finished have verified, and before
+`peer_policy`, which sees the report through `GTLS_PeerChain::revocation`.
+Every handshake CertificateRequest under TLS 1.3 carries an empty
+`status_request`, so the client may staple entry by entry (RFC 8446
+section 4.4.2.1); TLS 1.2 gives a client no way to staple, so there the
+evidence is the store's. A staple the request did not ask for (any staple
+in answer to a request after the handshake, which carries no
+`status_request`) is `unsupported_extension`, as any entry extension that
+answers nothing. The verdicts differ from a client's in two places: an
+unsatisfactory staple is `bad_certificate`, because RFC 8446 section 6.2
+defines `bad_certificate_status_response` as an alert clients send; and a
+client leaf's must-staple is reported (`GTLS_RevocationReport::must_staple`)
+and not enforced, because RFC 7633 asks it of a client checking a server.
+
+| What the check found | Result | Alert |
+| --- | --- | --- |
+| a certificate in scope revoked, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
+| an unsatisfactory client staple, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate` (42) |
+| no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
+| the same under `GTLS_REVOCATION_SOFT`, or every certificate decided good | go on, to `peer_policy` | |
+
+Under `GTLS_CLIENT_AUTH_REQUEST` a refusal is still a refusal: a chain that
+was sent and fails its check is never taken for no chain, as with every
+other check of a client's chain. A server context that sets a revocation
+setting without asking for client certificates is `GTLS_ERR_INVALID`, as
+every setting only client authentication reads; one whose only client
+authentication is `post_handshake_auth` is `GTLS_ERR_UNSUPPORTED`, because
+a chain sent after the handshake is not checked for revocation yet.
+
 **NIST SP 800-52 Rev. 2, clause by clause.**
 
 | Clause | What it asks | Here |
 | --- | --- | --- |
-| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server checks no client's yet |
+| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates checks the client's path, the same way (a chain sent after the handshake is not checked yet) |
 | 3.5.1, 4.5.1 | path validation checks every certificate of the path for revocation | `GTLS_REVOCATION_SCOPE_PATH`, the default, checks every certificate but the anchor; `GTLS_REVOCATION_SCOPE_LEAF` checks the leaf alone and does **not** meet these clauses |
-| 3.4.1.5, 4.4.1.5 | `status_request` (OCSP stapling) | every ClientHello offers it and the staples are checked; a server staples nothing yet |
+| 3.4.1.5 | a server supports `status_request` (OCSP stapling) | a server with a `status_store` staples each fresh response it holds, under TLS 1.2 the leaf's in a CertificateStatus and under TLS 1.3 every certificate's on its own entry (see OCSP stapling, below); without a store it staples nothing and says so in `gtls_conn_staple_report` |
+| 4.4.1.5 | a client offers `status_request` and uses the staples | every ClientHello offers it and the staples are checked; a server's TLS 1.3 CertificateRequest asks the client for its own |
 | Table 3-1 | the TLS feature `status_request` (must-staple) in a server certificate | enforced for the server's leaf, in every mode |
 
 What a client does when a certificate's status cannot be determined is
@@ -931,9 +968,90 @@ keeps connecting; a deployment that follows the guideline strictly sets
 `peer_policy`.
 
 **Not here.** Fetching evidence (the path check names what to fetch, and
-nothing reads it yet), a server's stapling, a server's check of a client's
-certificate, and a bound on how long a resumed session's check stands are
-later stages. A resumption checks nothing today, and its report says so.
+nothing reads it yet; the status store is filled by the caller), a check of
+a chain sent in answer to a request after the handshake, and a bound on how
+long a resumed session's check stands are later stages. A resumption checks
+nothing today, and its report says so.
+
+## OCSP stapling
+
+This end staples OCSP responses (RFC 6960) for its own certificates from a
+`GTLS_StatusStore` (`status.h`) that `GTLS_ContextConfig::status_store`
+points at. The caller fetches the responses; the store checks and holds
+them; a handshake only compares times.
+
+**The store.** It is separate from the context, which is immutable once
+built, so that replacing a response needs no new context, and it may be
+shared by contexts. It holds one response per certificate, keyed by the
+SHA-256 of the certificate's DER, at most `GTLS_STATUS_STORE_ENTRIES_MAX`
+(4096) certificates; a new certificate past that is `GTLS_ERR_LIMIT`, and
+replacing one already held is not. `gtls_status_store_set` takes the
+certificate, its issuer and the response, and refuses a response larger
+than `GTLS_Limits::max_status_response_bytes` (`GTLS_ERR_LIMIT`). It runs
+`certificate`'s `gcert_ocsp_check` as a peer would, under the policy given
+(the clock skew, the age limit for an answer without nextUpdate,
+`require_next_update`, and locally trusted responders; `soft_fail` and
+`require_nonce` do not apply to a response kept to be sent). A response
+that is not usable (from the wrong issuer, a signature that does not
+verify, about another certificate, unknown, stale, not yet valid, or not an
+OCSPResponse) is `GTLS_ERR_MISMATCH`, its reason reported, and what the
+store held for the certificate stays. A good one, and a revoked one,
+replaces the entry: a revoked response is kept and sent, because
+withholding it would let a peer that accepts a missing status connect to a
+revoked certificate.
+
+**When a response is sent.** From its thisUpdate less the skew, and
+strictly before its nextUpdate less the skew; without a nextUpdate, before
+its thisUpdate plus the age limit. Stopping a skew before nextUpdate means
+a peer whose clock runs ahead is never sent a response it must refuse as
+stale. The set report, and `gtls_status_store_get_report` later, give both
+times and a refresh time, the midpoint between thisUpdate and nextUpdate
+(half the age limit without one), and say whether the response is fresh
+and whether it is due, so that a scheduler fetches the next one in between.
+
+**Concurrency.** The store is safe to use from any number of threads at
+once, with `cutil`'s mutex and atomics. An entry is immutable once
+published and reference-counted: a handshake takes a reference under the
+lock when it chooses a staple and drops it once its message is built, so a
+replacement or a removal meanwhile never frees what is being sent; the last
+reference wipes and frees it. A thread test runs handshakes while other
+threads replace, remove and read the server's response.
+
+**A server** staples for the identity it chose when the ClientHello's
+`status_request` is of type ocsp (another type is treated as no request; a
+malformed one is `decode_error`):
+
+- Under TLS 1.2, the leaf's response alone, in a CertificateStatus right
+  after the Certificate; the ServerHello echoes an empty `status_request`
+  only when that message will follow (RFC 6066 section 8), so a client
+  never waits for one that is not coming.
+- Under TLS 1.3, each certificate of the chain carries its own response on
+  its own CertificateEntry (RFC 8446 section 4.4.2.1).
+- A resumed handshake sends no certificate, so no staple, and under TLS 1.2
+  no echo.
+
+**A client** staples its own identity's certificates the same way, under
+TLS 1.3 only, when the server's handshake CertificateRequest carried
+`status_request`. TLS 1.2 has no way for a client to staple, and an answer
+to a request after the handshake carries none.
+
+**What was sent.** `gtls_conn_staple_report` gives, for each certificate
+this end sent, whether its response was sent or why not: none held, no
+store, not asked for, stale, not yet valid, under TLS 1.2 an intermediate
+(only the leaf's can be sent), or one that would not fit
+`GTLS_Limits::max_output_bytes` beside the flight (or, under TLS 1.3, the
+65527 bytes a CertificateEntry's extensions leave for it). The handshake
+goes on in every case.
+
+**Must-staple.** When the identity's leaf lists `status_request` in its TLS
+feature extension (RFC 7633), the peer asked, and no fresh response for
+the leaf went with it, the handshake still completes: refusing to serve
+would leave the operator to learn of the outage from its peers. It is
+reported (`GTLS_StapleReport::must_staple_missed`) and the store counts it
+(`GTLS_StatusSetReport::must_staple_missed`, `GTLS_StatusStoreStats`), as
+RFC 7633 section 4.3.2 asks. A peer that did not ask is not counted, since
+nothing would have been sent; without a store it is reported and there is
+nothing to count in.
 
 ## The record layer
 

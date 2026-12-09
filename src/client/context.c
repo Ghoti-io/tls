@@ -341,6 +341,18 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     return GTLS_ERR_INVALID;
   }
   out->rsa_em_len = leaf.key == GCERT_X509_RSA ? rsa_em_len(leaf.n, leaf.n_len) : 0;
+  {
+    /* Must-staple (RFC 7633): the leaf's TLS feature extension lists
+     * status_request. The parser checked the extension whole. */
+    size_t cursor = 0;
+    uint16_t feature = 0;
+
+    while (gcert_x509_tls_feature_next(&leaf, &cursor, &feature) == GCERT_OK) {
+      if (feature == GTLS_EXT_STATUS_REQUEST) {
+        out->must_staple = 1;
+      }
+    }
+  }
   map_chain(out);
   off = 0;
   for (i = 0; i < out->chain_count; i++) {
@@ -445,6 +457,14 @@ static GTLS_Result copy_policies(GTLS_Context * c, const GTLS_ContextConfig * co
   return GTLS_OK;
 }
 
+/** 1 when any revocation setting is not its default. */
+static int revocation_set(const GTLS_ContextConfig * config) {
+  return config->revocation_mode != GTLS_REVOCATION_SOFT ||
+      config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
+      config->revocation_policy != NULL || config->revocation_store != NULL ||
+      config->revocation_responders != NULL || config->revocation_responder_count != 0;
+}
+
 /**
  * One version's CertificateRequest over the hints in @p names, into
  * @p msg and @p msg_len (the context's block). TLS 1.3 (RFC 8446 section
@@ -457,8 +477,9 @@ static GTLS_Result copy_policies(GTLS_Context * c, const GTLS_ContextConfig * co
  * written when empty. It and the largest Certificate the server sends have
  * to fit the output a connection holds, beside the rest of the flight.
  */
-static GTLS_Result build_one_request(GTLS_Context * c, int tls12, const unsigned char ** names,
-    size_t * lens, size_t count, unsigned char ** msg, size_t * msg_len) {
+static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_request,
+    const unsigned char ** names, size_t * lens, size_t count, unsigned char ** msg,
+    size_t * msg_len) {
   GTLS_CertRequestParams p;
   unsigned char types[2];
   size_t type_count = 0;
@@ -498,6 +519,7 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, const unsigned
   } else {
     p.sig_algs_cert = c->sig_algs_cert;
     p.sig_alg_cert_count = c->sig_alg_cert_count;
+    p.status_request = status_request;
     /* The header, the empty context's length byte, and the extensions'
      * length and at most 65535 bytes of them. */
     gtls_buf_init(&b, c->allocator, 4u + 1u + 2u + 0xffffu);
@@ -672,14 +694,21 @@ static GTLS_Result build_cert_request(GTLS_Context * c, const GTLS_ContextConfig
       }
     }
   }
-  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0) {
-    result = build_one_request(c, 0, names, lens, count, &c->cr_msg, &c->cr_len);
+  /* TLS 1.3's handshake request asks for the client's staples (RFC 8446
+   * section 4.4.2.1); the one sent after the handshake does not, yet. */
+  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0 &&
+      c->client_auth != GTLS_CLIENT_AUTH_NONE) {
+    result = build_one_request(c, 0, 1, names, lens, count, &c->cr_msg, &c->cr_len);
+  }
+  if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS13) != 0 &&
+      c->post_handshake_auth) {
+    result = build_one_request(c, 0, 0, names, lens, count, &c->pha_cr_msg, &c->pha_cr_len);
   }
   /* TLS 1.2 asks only in the handshake: post-handshake authentication is
    * TLS 1.3's. */
   if (result == GTLS_OK && (c->versions & GTLS_VERSION_TLS12) != 0 &&
       c->client_auth != GTLS_CLIENT_AUTH_NONE) {
-    result = build_one_request(c, 1, names, lens, count, &c->cr12_msg, &c->cr12_len);
+    result = build_one_request(c, 1, 0, names, lens, count, &c->cr12_msg, &c->cr12_len);
   }
   if (result == GTLS_OK) {
     c->hint_count = count;
@@ -729,7 +758,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       if (config->trust != NULL || config->sig_algs_cert != NULL ||
           config->sig_alg_cert_count != 0 || config->ca_hints != GTLS_CA_HINTS_ANCHORS ||
           config->required_policies != NULL || config->required_policy_count != 0 ||
-          config->peer_policy != NULL) {
+          config->peer_policy != NULL || revocation_set(config)) {
         return GTLS_ERR_INVALID;
       }
     } else if (config->trust == NULL) {
@@ -749,15 +778,12 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
-  if (config->role == GTLS_ROLE_SERVER &&
-      (config->revocation_mode != GTLS_REVOCATION_SOFT ||
-          config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
-          config->revocation_policy != NULL || config->revocation_store != NULL ||
-          config->revocation_responders != NULL ||
-          config->revocation_responder_count != 0)) {
-    /* A server staples nothing and checks no client's revocation yet: a
-     * setting that would do nothing is refused rather than ignored, before
-     * its values are judged, whatever they are. */
+  if (config->role == GTLS_ROLE_SERVER && config->client_auth == GTLS_CLIENT_AUTH_NONE &&
+      config->post_handshake_auth && revocation_set(config)) {
+    /* A server that asks for certificates only after the handshake would
+     * check nothing with them: a chain sent then is not checked for
+     * revocation yet. Refused rather than ignored, before its values are
+     * judged. */
     return GTLS_ERR_UNSUPPORTED;
   }
   if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||
@@ -897,6 +923,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->revocation_store = config->revocation_store;
   c->revocation_responders = config->revocation_responders;
   c->revocation_responder_count = config->revocation_responder_count;
+  c->status_store = config->status_store;
   if (copy_policies(c, config) != GTLS_OK) {
     goto invalid;
   }
@@ -1112,6 +1139,7 @@ void gtls_context_free(GTLS_Context * context) {
     }
     gcu_allocator_free(allocator, context->identities);
     gcu_allocator_free(allocator, context->cr_msg);
+    gcu_allocator_free(allocator, context->pha_cr_msg);
     gcu_allocator_free(allocator, context->cr12_msg);
     (void)gsec_wipe(context, sizeof *context);
     gcu_allocator_free(allocator, context);

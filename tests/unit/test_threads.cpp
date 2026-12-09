@@ -18,10 +18,20 @@
  * finds a write to shared state; tools/tsan/check-tsan-plants.sh plants such
  * a write and shows the gate reports it.
  *
+ * The server staples from a status store that another thread replaces and
+ * removes the leaf's response in while the handshakes run, and a third
+ * reads it the way a handshake does; a reader must only ever see a whole
+ * response, one of the two it was given.
+ *
  * Copyright 2026 by Corey Pennycuff
  */
 
 #include "clientauth.h"
+#include "revocation_build.h"
+
+extern "C" {
+#include "../src/status/status_internal.h"
+}
 
 #include <atomic>
 #include <memory>
@@ -156,8 +166,16 @@ struct Shared {
   std::unique_ptr<Cred> leaf = ca.leaf();
   Mtls<Pair> m{GTLS_CLIENT_AUTH_REQUIRE, {ca.root}};
   GTLS_Session * session = nullptr;   /* from the first handshake: offered by every thread */
+  GTLS_StatusStore * store = nullptr;
+  Bytes good, other;                  /* two good responses about the server's leaf, a client reads either */
 
   explicit Shared(bool v12) {
+    EXPECT_EQ(gtls_status_store_new(nullptr, &store), GTLS_OK);
+    good = revb::ocsp(m.server_cred->chain[1], "inter", 2, m.server_cred->chain[0]);
+    other = revb::ocsp(m.server_cred->chain[1], "inter", 2, m.server_cred->chain[0], GCERT_OCSP_GOOD,
+        kNow - 7200);
+    EXPECT_EQ(set(good), GTLS_OK);
+    m.p.scfg.status_store = store;
     if (v12) {
       m.p.ccfg.versions = GTLS_VERSION_TLS12;
       m.p.scfg.versions = GTLS_VERSION_TLS12;
@@ -167,7 +185,16 @@ struct Shared {
     m.p.scfg.peer_policy = &count_policy;
     m.p.ccfg.select_identity = &count_select;
   }
-  ~Shared() { gtls_session_free(session); }
+  ~Shared() {
+    gtls_session_free(session);
+    gtls_status_store_free(store);
+  }
+  GTLS_Result set(const Bytes & response) {
+    const Bytes & leaf = m.server_cred->chain[0];
+    const Bytes & inter = m.server_cred->chain[1];
+    return gtls_status_store_set(store, leaf.data(), leaf.size(), inter.data(), inter.size(),
+        response.data(), response.size(), nullptr, kNow, nullptr);
+  }
   Shared(const Shared &) = delete;
   Shared & operator=(const Shared &) = delete;
 };
@@ -200,9 +227,49 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
       }
     });
   }
+  /* While they run, one thread replaces and removes the leaf's response and
+   * another reads it as a handshake does, under a reference. */
+  std::atomic<bool> done{false};
+  std::string store_error;
+  std::thread writer([&] {
+    for (unsigned r = 0; !done.load() && store_error.empty(); r++) {
+      if (sh.set((r & 1u) != 0 ? sh.other : sh.good) != GTLS_OK) {
+        store_error = "set";
+      }
+      if (r % 3u == 2u) {
+        const Bytes & leaf = sh.m.server_cred->chain[0];
+        gtls_status_store_remove(sh.store, leaf.data(), leaf.size());
+      }
+    }
+  });
+  std::string reader_error;
+  std::thread reader([&] {
+    const Bytes & leaf = sh.m.server_cred->chain[0];
+    while (!done.load() && reader_error.empty()) {
+      GTLS_StatusEntry * e = gtls_status_acquire(sh.store, leaf.data(), leaf.size());
+      if (e == nullptr) {
+        continue;
+      }
+      const Bytes seen(e->der, e->der + e->len);
+      const int64_t tu = seen == sh.good ? kNow - 3600 : kNow - 7200;
+      if (seen != sh.good && seen != sh.other) {
+        reader_error = "a response that is neither of the two";
+      } else if (e->this_update != tu || e->status != GCERT_REVOCATION_GOOD) {
+        reader_error = "times or a status that are not its response's";
+      }
+      gtls_status_release(sh.store, e);
+      GTLS_StatusSetReport rep;
+      gtls_status_store_get_report(sh.store, leaf.data(), leaf.size(), now, &rep);
+    }
+  });
   for (std::thread & th : threads) {
     th.join();
   }
+  done.store(true);
+  writer.join();
+  reader.join();
+  EXPECT_EQ(store_error, "");
+  EXPECT_EQ(reader_error, "");
   for (unsigned t = 0; t < kThreads; t++) {
     EXPECT_EQ(errors[t], "") << "thread " << t;
   }

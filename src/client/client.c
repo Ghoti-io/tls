@@ -1616,7 +1616,7 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
    * before its Finished (section 4.4): Certificate, and CertificateVerify
    * when it has a chain. */
   if (result == GTLS_OK && c->cert_requested) {
-    result = gtls_client_send_answer(c);
+    result = gtls_client_send_answer(c, now);
     if (result != GTLS_OK) {
       return result; /* the answer has already failed the connection */
     }

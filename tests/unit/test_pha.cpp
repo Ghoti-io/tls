@@ -802,6 +802,53 @@ TEST(Pha, AContextThatIsNotTheRequests) {
   }
 }
 
+/* A request after the handshake carries no status_request (unlike the
+ * handshake's), so a staple with the answer is an extension nobody asked
+ * for (RFC 8446 section 4.4.2): unsupported_extension, before the chain is
+ * even judged. The same staple with an extension the request did not ask
+ * for and without one is the control. */
+TEST(Pha, AStapleTheRequestDidNotAskFor) {
+  const Bytes staple{1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x01};
+  for (int with_staple = 0; with_staple < 2; with_staple++) {
+    SCOPED_TRACE(with_staple);
+    Pha t;
+    t.connect();
+    std::unique_ptr<Dir> sdir = t.server_writes(0);
+    ASSERT_EQ(gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUEST), GTLS_OK);
+    const Bytes cr = t.intercept_request(*sdir);
+    {
+      GTLS_Limits lim;
+      gtls_limits_default(&lim);
+      GTLS_CertRequest parsed;
+      unsigned alert = 0;
+      ASSERT_EQ(gtls_msg_parse_certificate_request(cr.data() + 4, cr.size() - 4, &lim, &parsed, &alert),
+          GTLS_OK);
+      EXPECT_EQ(parsed.has_status_request, 0) << "the request asks for no staple";
+    }
+    Bytes entries;
+    for (const Bytes & c : t.id->chain) {
+      SimServer::put24(entries, static_cast<unsigned>(c.size()));
+      entries.insert(entries.end(), c.begin(), c.end());
+      const Bytes ext = with_staple ? ext_of(GTLS_EXT_STATUS_REQUEST, staple) : Bytes();
+      put16(entries, static_cast<unsigned>(ext.size()));
+      entries.insert(entries.end(), ext.begin(), ext.end());
+    }
+    Bytes body = lp8(context_of(cr));
+    SimServer::put24(body, static_cast<unsigned>(entries.size()));
+    body.insert(body.end(), entries.begin(), entries.end());
+    std::unique_ptr<Dir> cdir = t.client_writes(0);
+    const GTLS_Result r = give(t.S(), cdir->seal(GTLS_CT_HANDSHAKE, hs(GTLS_HS_CERTIFICATE, body)));
+    if (with_staple) {
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+      expect_failed(t.S(), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+      EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_REFUSED);
+    } else {
+      EXPECT_EQ(r, GTLS_OK) << t.why();
+      EXPECT_EQ(gtls_conn_failure(t.S()), GTLS_OK) << "the chain was taken; a CertificateVerify is due";
+    }
+  }
+}
+
 TEST(Pha, AChainTheServerDoesNotTrust) {
   Pha t;
   ClientCa other("other", 0x70);
@@ -1140,9 +1187,9 @@ TEST(Pha, WhenAClientMayNotAnswer) {
     t.connect();
     /* the request a server that would send one makes */
     const GTLS_Context * x = t.S()->context;
-    ASSERT_NE(x->cr_msg, nullptr);
+    ASSERT_NE(x->pha_cr_msg, nullptr);
     Bytes body = lp8(Bytes(32, 7));
-    body.insert(body.end(), x->cr_msg + 5, x->cr_msg + x->cr_len);
+    body.insert(body.end(), x->pha_cr_msg + 5, x->pha_cr_msg + x->pha_cr_len);
     const Bytes cr = hs(GTLS_HS_CERTIFICATE_REQUEST, body);
     std::unique_ptr<Dir> sdir = t.server_writes(0);
     EXPECT_EQ(give(t.C(), sdir->seal(GTLS_CT_HANDSHAKE, cr)), GTLS_ERR_PROTOCOL);
@@ -1190,7 +1237,7 @@ TEST(Pha, AMessageInterfaceClientRefusesARequest) {
   ASSERT_TRUE(mm.p.connected()) << mm.why();
   const GTLS_Context * x = mm.p.s.conn->context;
   Bytes body = lp8(Bytes(32, 7));
-  body.insert(body.end(), x->cr_msg + 5, x->cr_msg + x->cr_len);
+  body.insert(body.end(), x->pha_cr_msg + 5, x->pha_cr_msg + x->pha_cr_len);
   const Bytes cr = hs(GTLS_HS_CERTIFICATE_REQUEST, body);
   EXPECT_EQ(gtls_conn_feed(mm.p.c.conn, GTLS_EPOCH_APPLICATION, cr.data(), cr.size(), kNow),
       GTLS_ERR_PROTOCOL);

@@ -49,5 +49,6 @@
 #include <ghoti.io/tls/schedule.h>
 #include <ghoti.io/tls/selftest.h>
 #include <ghoti.io/tls/session.h>
+#include <ghoti.io/tls/status.h>
 
 #endif /* GHOTI_IO_GTLS_TLS_H */

@@ -12,7 +12,8 @@
 # Make tests/data/revocation: a P-256 PKI and the revocation evidence for it,
 # all made by OpenSSL, so that the client's revocation check is tested on
 # OCSP responses and CRLs from a producer other than this suite's own test
-# builders. The tests read every time they use out of the files, so the
+# builders, and so that the status store a server or client staples from is
+# set with them. The tests read every time they use out of the files, so the
 # fixtures may be made again at any date.
 #
 #   tools/make-revocation-fixtures.sh [output directory]
@@ -85,10 +86,27 @@ EOF
     -set_serial "$3" -not_before $nb -not_after $na -extfile "$1.ext" -out "$1.pem"
 }
 
+# A client leaf: $1 name, $2 issuer, $3 serial, $4 extra extension lines.
+client() {
+  key "$1"
+  cat >"$1.ext" <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth
+authorityKeyIdentifier=keyid
+$4
+EOF
+  "$openssl" req -new -key "$1.key" -subj "/CN=revocation test client" -out "$1.csr"
+  "$openssl" x509 -req -in "$1.csr" -CA "$2.pem" -CAkey "$2.key" -sha256 \
+    -set_serial "$3" -not_before $nb -not_after $na -extfile "$1.ext" -out "$1.pem"
+}
+
 ca root root 1
 ca inter root 2
 leaf leaf inter 16 ""
 leaf staple-leaf inter 17 "tlsfeature=status_request"
+client client-leaf inter 19 ""
+client staple-client inter 20 "tlsfeature=status_request"
 
 # A delegated OCSP responder the intermediate certified (RFC 6960 section
 # 4.2.2.2): extendedKeyUsage OCSPSigning, and id-pkix-ocsp-nocheck, so that
@@ -139,16 +157,19 @@ delegated() {
     -reqin "$2.req" -respout "$3" -ndays $days >/dev/null
 }
 
-index inter "V 10" "V 11"
+index inter "V 10" "V 11" "V 13" "V 14"
 ocsp inter leaf leaf-good.ocsp
 ocsp inter staple-leaf staple-leaf-good.ocsp
+ocsp inter client-leaf client-leaf-good.ocsp
+ocsp inter staple-client staple-client-good.ocsp
 ocsp inter leaf leaf-no-next-update.ocsp none
 # Fresh for a minute: stale an hour later, past any default clock skew.
 ocsp inter staple-leaf staple-leaf-stale.ocsp "-nmin 1"
 delegated inter staple-leaf staple-leaf-delegated.ocsp
-index inter "R 10" "R 11"
+index inter "R 10" "R 11" "R 13"
 ocsp inter leaf leaf-revoked.ocsp
 ocsp inter staple-leaf staple-leaf-revoked.ocsp
+ocsp inter client-leaf client-leaf-revoked.ocsp
 index root "V 02"
 ocsp root inter inter-good.ocsp
 
@@ -177,12 +198,13 @@ index inter "R 10"
 crl inter inter-revokes-leaf.crl
 
 mkdir -p "$out"
-for c in root inter leaf staple-leaf responder; do
+for c in root inter leaf staple-leaf client-leaf staple-client responder; do
   "$openssl" x509 -in "$c.pem" -outform DER -out "$out/$c.der"
 done
-for k in leaf staple-leaf; do
+for k in leaf staple-leaf client-leaf staple-client; do
   "$openssl" pkcs8 -topk8 -nocrypt -in "$k.key" -outform DER -out "$out/$k.pkcs8"
 done
 cp leaf-good.ocsp leaf-revoked.ocsp leaf-no-next-update.ocsp staple-leaf-good.ocsp \
   staple-leaf-revoked.ocsp staple-leaf-stale.ocsp staple-leaf-delegated.ocsp inter-good.ocsp \
+  client-leaf-good.ocsp client-leaf-revoked.ocsp staple-client-good.ocsp \
   root-empty.crl root-revokes-inter.crl inter-empty.crl inter-revokes-leaf.crl "$out/"

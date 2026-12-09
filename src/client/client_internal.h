@@ -43,6 +43,7 @@
 #include <ghoti.io/tls/conn.h>
 #include <ghoti.io/tls/context.h>
 #include <ghoti.io/tls/record.h>
+#include <ghoti.io/tls/status.h>
 
 #include "../msg/msg_internal.h"
 #include "../record/record_internal.h"
@@ -88,6 +89,9 @@ typedef struct GTLS_ServerIdentity {
    * certificate that did not parse. */
   size_t issuer_off[GTLS_CERT_MAX];
   size_t issuer_len[GTLS_CERT_MAX];
+  /* 1 when the leaf's TLS feature extension lists status_request (RFC 7633
+   * must-staple), read once when the context is made. */
+  int must_staple;
 } GTLS_ServerIdentity;
 
 struct GTLS_Context {
@@ -127,10 +131,16 @@ struct GTLS_Context {
   GTLS_ClientAuthMode client_auth;  /* a server's mode */
   int post_handshake_auth;          /* a client offers post_handshake_auth; a server may request after the handshake */
   /* A server's CertificateRequest, whole: it is the same for every full
-   * handshake (an empty context, the lists and the hints), so it is built,
-   * and its size checked, once when the context is made. */
+   * handshake (an empty context, the lists, the hints and an empty
+   * status_request), so it is built, and its size checked, once when the
+   * context is made. */
   unsigned char * cr_msg;
   size_t cr_len;
+  /* The TLS 1.3 request a server sends after the handshake, built the same
+   * way without status_request (a client's staple there is not asked for
+   * yet), when the context allows post-handshake requests. */
+  unsigned char * pha_cr_msg;
+  size_t pha_cr_len;
   /* The TLS 1.2 request (RFC 5246 section 7.4.4), built the same way when
    * TLS 1.2 is enabled: certificate_types from sig_algs, the same list and
    * the same hints. */
@@ -145,15 +155,18 @@ struct GTLS_Context {
   void * select_identity_user;
   GTLS_PeerPolicyFn peer_policy;
   void * peer_policy_user;
-  /* A client's revocation check of the server's path (context.h). The store
-   * and the responders are borrowed; the policy is a copy, its soft_fail
-   * set from the mode when the check runs. */
+  /* The revocation check of the peer's path (context.h): a client's of the
+   * server's, a server's of the client's. The store and the responders are
+   * borrowed; the policy is a copy, its soft_fail set from the mode when the
+   * check runs. */
   GTLS_RevocationMode revocation_mode;
   GTLS_RevocationScope revocation_scope;
   GCERT_RevocationPolicy revocation_policy;
   GCERT_RevocationStore * revocation_store;
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count;
+  /* What this end staples for its own certificates (status.h); borrowed. */
+  GTLS_StatusStore * status_store;
   /* A server with a mode: the fingerprint its tickets with a client's
    * identity are bound to (the anchors, sig_algs, sig_algs_cert and the
    * required policies, as they were when the context was made). */
@@ -238,6 +251,15 @@ typedef struct GTLS_Resume {
   GTLS_TicketPlain plain;
 } GTLS_Resume;
 
+/** The staples this end sends with a chain: held under a reference until released. */
+typedef struct GTLS_StapleSet {
+  struct GTLS_StatusEntry * held[GTLS_CERT_MAX];
+  const unsigned char * der[GTLS_CERT_MAX];  /* NULL: none sent for that position */
+  size_t len[GTLS_CERT_MAX];
+  size_t count;                              /* the chain's length */
+  size_t sent;                               /* positions with a staple */
+} GTLS_StapleSet;
+
 /** Everything the server's flight derives that must not outlive it. */
 typedef struct GTLS_FlightScratch {
   unsigned char ecdhe[GTLS_KX_MAX];
@@ -246,6 +268,7 @@ typedef struct GTLS_FlightScratch {
   unsigned char content[GTLS_CV_CONTENT_MAX];
   unsigned char sig[GCERT_SIG_MAX];
   unsigned char th_ch[GTLS_HASH_MAX];   /* the transcript through the ClientHello, for the early secret */
+  GTLS_StapleSet staples;               /* the staples taken for the Certificate, released by the flight */
 } GTLS_FlightScratch;
 
 /**
@@ -455,16 +478,24 @@ struct GTLS_Conn {
   GCERT_PolicySet peer_policies;
   int peer_from_ticket;             /* server: @p peer is a resumed identity, the leaf then the policy OIDs, with no path */
   int64_t peer_not_after;           /* server: the earliest notAfter on the client's validated path, or the ticket's */
-  /* Client: the OCSP responses the server stapled, back to back, by the
-   * index of the certificate each came with in @p peer (1.3: each entry's;
-   * 1.2: the CertificateStatus, for the leaf), and the revocation check's
-   * report once it has run (NULL before, and when none runs). */
+  /* The OCSP responses the peer stapled, back to back, by the index of the
+   * certificate each came with in @p peer (1.3: each entry's; 1.2, a
+   * client's only: the CertificateStatus, for the leaf), and the revocation
+   * check's report once it has run (NULL before, and when none runs). */
   unsigned char * staples;
   size_t staples_len;
   size_t staple_len[GTLS_CERT_MAX]; /* 0: none for that certificate */
   int status_echoed;                /* 1.2: the ServerHello acknowledged status_request */
   int status_seen;                  /* 1.2: a CertificateStatus was received */
   GTLS_RevocationReport * revocation;
+  /* What this end stapled to the chain it sent (gtls_conn_staple_report),
+   * and whether the peer asked: a server's ClientHello offered an ocsp
+   * status_request; a client's handshake CertificateRequest carried
+   * status_request. A server's own CertificateRequest always asks in the
+   * handshake (cr_status_asked), never after it. */
+  GTLS_StapleReport staple_report;
+  int status_asked;
+  int cr_status_asked;              /* server: the outstanding request asked the client for staples */
   int ticket_withheld;              /* server: a ticket was not issued (1.3) or sent empty (1.2) for max_ticket_bytes */
 
   /* The handshake messages as sent and received, for a TLS 1.2
@@ -634,6 +665,25 @@ GTLS_Result gtls_conn_keep_staples(GTLS_Conn * c, const unsigned char * const * 
  * without a validated path (the test seam's verdict).
  */
 GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now);
+
+
+/**
+ * Choose the staples for the chain this end is about to send (@p chain,
+ * @p lens, @p count certificates, leaf first), at @p now, from the
+ * context's status store: each held response that is fresh is taken, under
+ * a reference, while it fits @p room bytes in all (each costs its length
+ * plus 8, its framing either way); with @p leaf_only only the leaf's is
+ * looked for (TLS 1.2), and the others are reported withheld for the
+ * version. Writes the connection's staple report, and counts a must-staple
+ * leaf that goes without (@p must_staple, when the peer asked). Never fails:
+ * a response it cannot send is withheld.
+ */
+void gtls_staples_choose(GTLS_Conn * c, const unsigned char * const * chain,
+    const size_t * lens, size_t count, int must_staple, int leaf_only, size_t room,
+    int64_t now, GTLS_StapleSet * out);
+
+/** Release what ::gtls_staples_choose took, and wipe the set. */
+void gtls_staples_release(GTLS_Conn * c, GTLS_StapleSet * set);
 /**
  * 1 when the peer's identity may be reported before the handshake ends: a
  * server whose client is AUTHENTICATED, which a TLS 1.3 resumption makes so
@@ -665,7 +715,7 @@ GTLS_Result gtls_server_on_client_certificate(GTLS_Conn * c, const unsigned char
     size_t msg_len, int64_t now);
 GTLS_Result gtls_server_on_client_certificate_verify(GTLS_Conn * c,
     const unsigned char * msg, size_t msg_len);
-GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c);
+GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now);
 
 /**
  * The TLS 1.2 raw transcript (::GTLS_Conn::raw). Start holds it, bounded by
@@ -736,7 +786,7 @@ GTLS_Result gtls_client_send_certificate_verify12(GTLS_Conn * c);
  */
 GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len);
-GTLS_Result gtls_client_send_answer(GTLS_Conn * c);
+GTLS_Result gtls_client_send_answer(GTLS_Conn * c, int64_t now);
 
 /**
  * Can an identity's key make a signature under @p scheme: an RSA-PSS one

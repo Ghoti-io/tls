@@ -1,7 +1,8 @@
 Made by tools/make-revocation-fixtures.sh, with OpenSSL 3.5 (it needs 3.4
 or later), so that the client's revocation check is tested on evidence from
 a producer other than this library's own test builders
-(tests/revocation_build.h). Every key is
+(tests/revocation_build.h), and so is the status store a server or client
+staples from. Every key is
 P-256, and every certificate is valid 2020-01-01 to 2049-12-31:
 
 - root.der: a self-signed CA (serial 1, keyCertSign and cRLSign).
@@ -23,6 +24,16 @@ P-256, and every certificate is valid 2020-01-01 to 2049-12-31:
 - staple-leaf-stale.ocsp: the intermediate's, saying the must-staple leaf is
   good, with a nextUpdate one minute after its thisUpdate, so stale an hour
   later.
+- client-leaf.der, client-leaf.pkcs8: a client leaf the intermediate signed
+  (serial 0x13, CN "revocation test client", keyUsage digitalSignature,
+  extendedKeyUsage clientAuth); its private key as unencrypted PKCS#8.
+- staple-client.der, staple-client.pkcs8: the same with serial 0x14 and the
+  TLS feature extension listing status_request.
+- client-leaf-good.ocsp, client-leaf-revoked.ocsp: the intermediate's,
+  saying the client leaf is good, and revoked on 2023-01-01 for
+  keyCompromise.
+- staple-client-good.ocsp: the intermediate's, saying the must-staple
+  client leaf is good.
 - responder.der: a delegated OCSP responder the intermediate certified
   (serial 0x12, extendedKeyUsage OCSPSigning, id-pkix-ocsp-nocheck).
 - staple-leaf-delegated.ocsp: that responder's, saying the must-staple leaf

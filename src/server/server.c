@@ -248,6 +248,21 @@ static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
     }
     o->has_alpn = 1;
   }
+  /* status_request (RFC 6066 section 8), in either version: an ocsp one asks
+   * for the identity's staples; another status_type is as if absent. The
+   * responders and request extensions are not read: a staple answers no
+   * request of the client's. */
+  c->status_asked = 0;
+  e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_STATUS_REQUEST);
+  if (e != NULL) {
+    GTLS_StatusRequest sr;
+
+    result = gtls_msg_parse_ch_status_request(e, &sr);
+    if (result != GTLS_OK) {
+      return gtls_conn_fail_parse(c, result);
+    }
+    c->status_asked = sr.ocsp;
+  }
   e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_SIGNATURE_ALGORITHMS_CERT);
   if (e != NULL && c->context->identity_count > 1u) {
     result = gtls_msg_parse_ch_u16_list(e, o->sigs_cert, GTLS_CH_LIST_MAX, &o->sig_cert_count);
@@ -1233,7 +1248,7 @@ static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
 
 /** Certificate and CertificateVerify, the part of the flight a resumed handshake leaves out. */
 static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GTLS_Hash hash,
-    size_t hlen) {
+    size_t hlen, int64_t now) {
   const GTLS_Context * x = c->context;
   const GTLS_ServerIdentity * id = &x->identities[c->identity_index];
   GTLS_Buf m;
@@ -1246,6 +1261,8 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
   size_t chain_count;
   size_t off = 0;
   size_t i;
+  size_t used;
+  GTLS_StapleSet * staples = &k->staples;
   GTLS_Result result;
 
   memset(ptr, 0, sizeof ptr);
@@ -1265,8 +1282,21 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
     chain_len = lens;
     chain_count = id->chain_count;
   }
+  /* The identity's staples (RFC 8446 section 4.4.2.1), each in its own
+   * entry, in the room the flight leaves: what is queued, this Certificate
+   * without them, and what context.c keeps beside a Certificate for the
+   * CertificateVerify and Finished. */
+  used = c->out[GTLS_EPOCH_HANDSHAKE].len + 1024u + 4u + 1u + 3u;
+  for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
+    used += 3u + chain_len[i] + 2u;
+  }
+  gtls_staples_choose(c, chain_ptr, chain_len, chain_count,
+      c->seam_chain == NULL && id->must_staple, 0,
+      used < c->limits.max_output_bytes ? c->limits.max_output_bytes - used : 0, now, staples);
   gtls_buf_init(&m, c->allocator, c->limits.max_output_bytes);
-  result = gtls_msg_build_certificate(chain_ptr, chain_len, chain_count, &m);
+  result = gtls_msg_build_certificate_staples(NULL, 0, chain_ptr, chain_len, staples->der,
+      staples->len, chain_count, &m);
+  gtls_staples_release(c, staples);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_HANDSHAKE, &m);
   }
@@ -1301,7 +1331,8 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
 }
 
 static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_Resume * r,
-    GTLS_Group group, const GTLS_ClientShare * share, int early, GTLS_FlightScratch * k) {
+    GTLS_Group group, const GTLS_ClientShare * share, int early, int64_t now,
+    GTLS_FlightScratch * k) {
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
   size_t hlen = gtls_hash_len(hash);
   const int resumed = r->active;
@@ -1393,7 +1424,7 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
 
   /* CertificateRequest (RFC 8446 section 4.3.2), built when the context was:
    * after EncryptedExtensions, and never in a handshake the PSK
-   * authenticates. */
+   * authenticates. It asks for the client's staples (status_request). */
   if (!resumed && c->context->client_auth != GTLS_CLIENT_AUTH_NONE) {
     result = gtls_transcript_update(&c->sec.transcript, c->context->cr_msg,
         c->context->cr_len);
@@ -1405,10 +1436,11 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
       return result; /* gtls_conn_queue() has already failed the connection */
     }
     c->cert_requested = 1;
+    c->cr_status_asked = 1;
   }
 
   if (!resumed) {
-    result = send_authentication(c, k, hash, hlen);
+    result = send_authentication(c, k, hash, hlen, now);
     if (result != GTLS_OK) {
       return result;
     }
@@ -1451,10 +1483,12 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
 
 
 static GTLS_Result send_flight(GTLS_Conn * c, const Offer * o, const GTLS_Resume * r,
-    GTLS_Group group, const GTLS_ClientShare * share, int early) {
-  GTLS_Result result = send_flight_inner(c, o, r, group, share, early, &c->scratch.flight);
+    GTLS_Group group, const GTLS_ClientShare * share, int early, int64_t now) {
+  GTLS_Result result = send_flight_inner(c, o, r, group, share, early, now, &c->scratch.flight);
 
-  /* The one place the flight's temporaries are wiped, on every path out. */
+  /* The one place the flight's temporaries are wiped, and its staples
+   * released, on every path out. */
+  gtls_staples_release(c, &c->scratch.flight.staples);
   (void)gsec_wipe(c->scratch.flight.ecdhe, sizeof c->scratch.flight.ecdhe);
   (void)gsec_wipe(c->scratch.flight.th, sizeof c->scratch.flight.th);
   (void)gsec_wipe(c->scratch.flight.verify, sizeof c->scratch.flight.verify);
@@ -1563,7 +1597,7 @@ static GTLS_Result queue_finished12(GTLS_Conn * c, GTLS_Hash hash) {
  * connection waits for it.
  */
 static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
-    const unsigned char * msg, size_t msg_len, GTLS_FlightScratch * k) {
+    const unsigned char * msg, size_t msg_len, int64_t now, GTLS_FlightScratch * k) {
   const GTLS_Context * x = c->context;
   const GTLS_ServerIdentity * id = &x->identities[c->identity_index];
   GTLS_Hash hash = hash12(c);
@@ -1579,8 +1613,10 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
   size_t chain_count;
   size_t sig_len = 0;
   size_t off = 0;
+  size_t used;
   size_t n;
   size_t i;
+  GTLS_StapleSet * staples = &k->staples;
   GTLS_Result result;
 
   memset(&sp, 0, sizeof sp);
@@ -1601,10 +1637,39 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
     }
   }
 
+  if (c->seam_chain != NULL) {
+    chain_ptr = c->seam_chain;
+    chain_len = c->seam_chain_len;
+    chain_count = c->seam_chain_count;
+  } else {
+    for (i = 0; i < id->chain_count; i++) {
+      ptr[i] = id->chain + off;
+      lens[i] = id->chain_len[i];
+      off += id->chain_len[i];
+    }
+    chain_ptr = ptr;
+    chain_len = lens;
+    chain_count = id->chain_count;
+  }
+  /* The leaf's staple goes in a CertificateStatus (RFC 6066 section 8), and
+   * the ServerHello acknowledges status_request only when one will: the
+   * choice comes first. Its room is what the flight leaves: what is queued,
+   * the ServerHello at its largest, the Certificate, the request, and what
+   * context.c keeps beside a Certificate for the rest. */
+  used = c->out[GTLS_EPOCH_INITIAL].len + 4096u + 1024u + 4u + 3u +
+      (x->client_auth != GTLS_CLIENT_AUTH_NONE ? x->cr12_len : 0u);
+  for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
+    used += 3u + chain_len[i];
+  }
+  gtls_staples_choose(c, chain_ptr, chain_len, chain_count,
+      c->seam_chain == NULL && id->must_staple, 1,
+      used < c->limits.max_output_bytes ? c->limits.max_output_bytes - used : 0, now, staples);
+
   /* ServerHello. The version is reported from here on, which is what the
    * signing seam reads to know which content it signs. */
   c->version = 0x0303u;
   c->sni_acknowledged = c->client_sni_len != 0 && (c->sni_matched || c->seam_chain != NULL);
+  sp.ack_status_request = staples->der[0] != NULL;
   sp.suite = (unsigned)c->suite12;
   sp.point_formats = o->t12.point_formats;
   sp.alpn = c->alpn_selected_len != 0 ? c->alpn_selected : NULL;
@@ -1622,27 +1687,22 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
 
-  /* Certificate. */
-  if (c->seam_chain != NULL) {
-    chain_ptr = c->seam_chain;
-    chain_len = c->seam_chain_len;
-    chain_count = c->seam_chain_count;
-  } else {
-    for (i = 0; i < id->chain_count; i++) {
-      ptr[i] = id->chain + off;
-      lens[i] = id->chain_len[i];
-      off += id->chain_len[i];
-    }
-    chain_ptr = ptr;
-    chain_len = lens;
-    chain_count = id->chain_count;
-  }
+  /* Certificate, and the CertificateStatus when the ServerHello said one
+   * follows. */
   gtls_buf_init(&m, c->allocator, c->limits.max_output_bytes);
   result = gtls_msg_build_certificate12(chain_ptr, chain_len, chain_count, &m);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_INITIAL, &m);
   }
   gtls_buf_free(&m);
+  if (result == GTLS_OK && staples->der[0] != NULL) {
+    gtls_buf_init(&m, c->allocator, staples->len[0] + 8u);
+    result = gtls_msg_build_certificate_status(staples->der[0], staples->len[0], &m);
+    if (result == GTLS_OK) {
+      result = emit(c, GTLS_EPOCH_INITIAL, &m);
+    }
+    gtls_buf_free(&m);
+  }
   if (result != GTLS_OK) {
     return c->state == GTLS_STATE_FAILED ? result
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
@@ -1715,10 +1775,12 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
 }
 
 static GTLS_Result send_flight12(GTLS_Conn * c, const Offer * o, const unsigned char * msg,
-    size_t msg_len) {
-  GTLS_Result result = send_flight12_inner(c, o, msg, msg_len, &c->scratch.flight);
+    size_t msg_len, int64_t now) {
+  GTLS_Result result = send_flight12_inner(c, o, msg, msg_len, now, &c->scratch.flight);
 
-  /* The one place the flight's temporaries are wiped, on every path out. */
+  /* The one place the flight's temporaries are wiped, and its staples
+   * released, on every path out. */
+  gtls_staples_release(c, &c->scratch.flight.staples);
   (void)gsec_wipe(c->scratch.flight.sig, sizeof c->scratch.flight.sig);
   return result;
 }
@@ -1836,7 +1898,7 @@ static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
       gtls_ticket_sealing_key(x->ticket_keys, x->ticket_key_count, now) != NULL;
   result = choose12(c, o);
   if (result == GTLS_OK) {
-    result = send_flight12(c, o, msg, msg_len);
+    result = send_flight12(c, o, msg, msg_len, now);
   }
   return result;
 }
@@ -2072,9 +2134,9 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
     if (result != GTLS_OK) {
       return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
     }
-    return send_flight(c, &o, r, group, share, 1);
+    return send_flight(c, &o, r, group, share, 1, now);
   }
-  return send_flight(c, &o, r, group, share, 0);
+  return send_flight(c, &o, r, group, share, 0, now);
 }
 
 static GTLS_Result on_client_hello(GTLS_Conn * c, const unsigned char * msg,
@@ -2343,7 +2405,7 @@ static GTLS_Result on_client_finished_inner(GTLS_Conn * c, const unsigned char *
   }
   /* The client's certificate is trusted now, its Finished included, and the
    * caller's policy has the last word on it. */
-  result = gtls_server_finish_client_auth(c);
+  result = gtls_server_finish_client_auth(c, now);
   if (result != GTLS_OK) {
     return result;
   }
@@ -2546,7 +2608,7 @@ static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char
   /* The client's certificate is trusted now, its Finished included, and the
    * caller's policy has the last word on it, before anything of this
    * server's follows. */
-  result = gtls_server_finish_client_auth(c);
+  result = gtls_server_finish_client_auth(c, now);
   if (result != GTLS_OK) {
     return result;
   }

@@ -21,12 +21,11 @@
 /**
  * @file revocation.c
  *
- * A client's revocation check of the server's validated path, both versions:
- * the staples it keeps, the call to ::gcert_revocation_check_path once the
- * server has proven possession of its key, must-staple (RFC 7633 section
- * 4.3.3), the
- * verdict's result and alert, and the report ::gtls_conn_revocation gives.
- * Nothing is fetched.
+ * The revocation check of the peer's validated path, both versions and both
+ * roles: the staples kept, the call to ::gcert_revocation_check_path once
+ * the peer has proven possession of its key, must-staple (RFC 7633 section
+ * 4.3.3, enforced on a server's leaf only), the verdict's result and alert,
+ * and the report ::gtls_conn_revocation gives. Nothing is fetched.
  */
 
 #include <ghoti.io/tls/macros.h>
@@ -148,8 +147,7 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   GTLS_Result result = GTLS_OK;
   unsigned alert = GTLS_ALERT_NONE;
 
-  if (c->role != GTLS_ROLE_CLIENT || c->peer == NULL || !c->peer_has_path ||
-      c->revocation != NULL) {
+  if (c->peer == NULL || !c->peer_has_path || c->revocation != NULL) {
     return GTLS_OK;
   }
   if (c->peer_path.mid_count > GCERT_X509_CHAIN_MAX) {
@@ -249,6 +247,12 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     goto done;
   }
   report->must_staple = needs_staple;
+  /* RFC 7633 section 4.2.3 defines the requirement for a server's leaf: a
+   * client's that lists status_request is reported, and judged like any
+   * other. */
+  if (c->role == GTLS_ROLE_SERVER) {
+    needs_staple = 0;
+  }
   report->count = n;
   report->checks = r->checks;
   report->summary = GTLS_REVOCATION_CHECKED;
@@ -290,7 +294,9 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     }
   }
   /* From the most severe: a revocation anywhere; then an unsatisfactory
-   * staple, in every mode (RFC 6066 section 8); then a must-staple leaf
+   * staple, in every mode (RFC 6066 section 8; a server's alert for a
+   * client's is bad_certificate, since RFC 8446 section 6.2 defines
+   * bad_certificate_status_response as sent by clients); then a must-staple leaf
    * without a usable staple (RFC 7633 section 4.3.3: the client MUST treat
    * it as a hard failure; section 4.2.3.1's allowance of other means is not
    * taken), whatever else vouched for it, refused as a bad staple when the
@@ -302,7 +308,8 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     alert = GTLS_ALERT_CERTIFICATE_REVOKED;
   } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {
     result = GTLS_ERR_CERT_STATUS;
-    alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+    alert = c->role == GTLS_ROLE_SERVER ? GTLS_ALERT_BAD_CERTIFICATE
+                                        : GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
   } else if (needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {
     result = GTLS_ERR_CERT_STATUS;
     alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
@@ -340,9 +347,6 @@ GTLS_Result gtls_conn_revocation(const GTLS_Conn * c, GTLS_RevocationReport * ou
     return GTLS_ERR_INVALID;
   }
   memset(out, 0, sizeof *out);
-  if (c->role != GTLS_ROLE_CLIENT) {
-    return GTLS_OK; /* a server checks no client's revocation yet */
-  }
   if (c->state == GTLS_STATE_FAILED) {
     /* What the check found, for the caller to log why it refused (or what
      * it had passed before something else failed). */

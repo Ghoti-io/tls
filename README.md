@@ -150,7 +150,7 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   `gtls_conn_request_client_auth`) asks again after the handshake; a ticket
   issued to an authenticated client carries its identity into the resumption,
   checked again there.
-- **Revocation of the server's certificates** (a client's, both versions and
+- **Revocation of the peer's certificates** (both roles, both versions and
   both interfaces): every ClientHello offers `status_request`, and once the
   server has proven possession of its key the client checks every
   certificate of the validated path but the anchor (or the leaf alone, under
@@ -168,8 +168,28 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   opposite of `certificate`'s, where a zeroed `GCERT_RevocationPolicy` is
   hard. `gtls_conn_revocation` reports each certificate's outcome, and the
   `peer_policy` callback is shown it, so it can refuse an unchecked leaf for
-  one peer. A server staples nothing and checks no client's revocation yet,
-  and its context refuses these settings.
+  one peer. A server that asks for client certificates checks the client's
+  path the same way, with the same settings, once the client's
+  CertificateVerify and Finished have verified: revoked is
+  `certificate_revoked`, an unsatisfactory client staple `bad_certificate`,
+  and no usable evidence under hard mode `certificate_unknown`, under
+  request mode as under require. Its TLS 1.3 CertificateRequest asks for
+  staples. A client leaf's must-staple is reported, not enforced; a chain
+  sent after the handshake is not checked for revocation yet.
+- **OCSP stapling from this end** (`status.h`): a thread-safe
+  `GTLS_StatusStore` holds an OCSP response for each certificate of this
+  end's identities. `gtls_status_store_set` checks a response against the
+  certificate and its issuer and keeps it only when it is usable, good or
+  revoked, and says when it stops being sent and when the next one is due;
+  the caller fetches (this library never does). A server with
+  `status_store` staples while a response is fresh: under TLS 1.2 the
+  leaf's, in a CertificateStatus, echoing `status_request` only when it
+  does; under TLS 1.3 each certificate's on its own CertificateEntry; never
+  on a resumption. A revoked response is sent, a stale one never.
+  A client staples its own identity under TLS 1.3 when the request asks.
+  `gtls_conn_staple_report` says what was sent or withheld and why; a
+  must-staple identity without a fresh response still handshakes, and is
+  reported and counted by the store.
 - **`GTLS_Conn`** (`gtls_conn_new`, `gtls_conn_new_server`, `_start`, `_free`):
   one connection, driven through one interface.
 - **The stream interface** (`record.h`): `gtls_conn_stream_feed`,
@@ -369,9 +389,13 @@ the answer). Every line of `src/` the tests never execute is classified in
 both versions and both interfaces, from staples and a caller's evidence store,
 with must-staple.
 
+**Built (2026-12-09):** OCSP stapling from a status store (a server's, both
+versions; a client's own identity, TLS 1.3), and a server's revocation check
+of its client's path.
+
 **Not built, in the order they are planned:** the `http`
-adapter; the rest of revocation in the handshake (fetching evidence, a
-server's stapling, and a server's check of a client's certificate); QUIC
+adapter; the rest of revocation in the handshake (fetching evidence, and
+checking a chain sent after the handshake); QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

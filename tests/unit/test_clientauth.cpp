@@ -640,14 +640,17 @@ TEST(ClientAuthFlight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
          if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(18, Bytes()));
        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION, true},
       /* A staple (RFC 8446 section 4.4.2.1) is read before it is judged: a
-       * well-formed one answers a request this server never made; one that is
-       * not a whole CertificateStatus, or more of them than
-       * max_status_responses (set to 1 for that case below), is malformed; an
-       * extension a Certificate may not carry is illegal. */
-      {"a well-formed staple the request did not ask for", "mem", GTLS_CLIENT_AUTH_REQUIRE,
+       * well-formed one answers the handshake request's status_request, so
+       * it passes the extension check and is kept (what fails then is the
+       * CertificateVerify, over the message as the client sent it; a staple
+       * the request did not ask for is test_pha's); one that is not a whole
+       * CertificateStatus, or more of them than max_status_responses (set to
+       * 1 for that case below), is malformed; an extension a Certificate may
+       * not carry is illegal. */
+      {"a well-formed staple, which the handshake request asked for", "mem", GTLS_CLIENT_AUTH_REQUIRE,
        [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
          if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(GTLS_EXT_STATUS_REQUEST, kStaple));
-       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION, true},
+       }, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR, true},
       {"a malformed staple", "mem", GTLS_CLIENT_AUTH_REQUIRE,
        [mem_chain](size_t i, Bytes & m, GTLS_Conn *) {
          if (i == 0) m = certificate_msg(Bytes(), mem_chain, ext_of(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0, 0}));

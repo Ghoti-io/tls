@@ -89,6 +89,7 @@
 #include <ghoti.io/tls/macros.h>
 #include <ghoti.io/tls/schedule.h>
 #include <ghoti.io/tls/session.h>
+#include <ghoti.io/tls/status.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -432,23 +433,30 @@ GTLS_API GTLS_Result gtls_conn_peer_certificate(const GTLS_Conn * conn,
 GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain * out);
 
 /**
- * @brief What a client's revocation check of the server's path found.
+ * @brief What the revocation check of the peer's path found: a client's of
+ * the server's, or a server's of the chain its client sent in the
+ * handshake.
  *
- * The check runs once per full handshake, after the server has proven
+ * The check runs once per full handshake, after the peer has proven
  * possession of its key and before ::GTLS_ContextConfig::peer_policy (see
  * ::GTLS_ContextConfig::revocation_mode). Once the handshake has completed,
  * @p out has an outcome for every certificate of the validated path, in the
  * order of ::GTLS_PeerChain::path and then the anchor, the summary (see
- * ::GTLS_RevocationSummary), and whether the leaf required a staple
- * (must-staple). A resumed connection reports ::GTLS_REVOCATION_RESUMED: it
- * received no chain, and checked nothing. On a server's connection (a server
- * checks no client's revocation yet), when a test's verdict stood in for the
- * chain check, and whenever the connection is neither connected nor failed,
- * it reports ::GTLS_REVOCATION_NOT_RUN with no outcomes, even when the check
- * has already run: under TLS 1.2 it runs at the ServerHelloDone, and under
- * TLS 1.3 after the server's Finished, both before the handshake completes.
- * A ::GTLS_PeerPolicyFn, which runs in between, sees the same report through
- * ::GTLS_PeerChain::revocation.
+ * ::GTLS_RevocationSummary), and whether the leaf lists `status_request` in
+ * its TLS feature extension (must-staple, which a client enforces on a
+ * server's leaf and a server only reports of a client's). A resumed
+ * connection reports ::GTLS_REVOCATION_RESUMED: it received no chain, and
+ * checked nothing. When no chain was received (a server whose client sent
+ * none), when a test's verdict stood in for the chain check, and whenever
+ * the connection is neither connected nor failed, it reports
+ * ::GTLS_REVOCATION_NOT_RUN with no outcomes, even when the check has
+ * already run: a client's runs under TLS 1.2 at the ServerHelloDone and
+ * under TLS 1.3 after the server's Finished, and a server's after the
+ * client's Finished, all before the handshake completes. A
+ * ::GTLS_PeerPolicyFn, which runs in between, sees the same report through
+ * ::GTLS_PeerChain::revocation. A chain a client sends in answer to a
+ * post-handshake request is not checked for revocation yet: the report
+ * stays what the handshake left.
  *
  * On a failed connection it reports what the check found, if it ran: the
  * outcome that refused the handshake (::GTLS_RevocationReport::result is the
@@ -459,6 +467,25 @@ GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain
  * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
  */
 GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_RevocationReport * out);
+
+/**
+ * @brief What this end stapled to the chain it sent (status.h).
+ *
+ * A server's report covers the Certificate of its full handshake: for each
+ * certificate of the chain, leaf first, whether its OCSP response from
+ * ::GTLS_ContextConfig::status_store was sent, withheld and why, or not
+ * held, and whether the leaf is must-staple and went without a fresh staple
+ * the client asked for. Under TLS 1.2 only the leaf's can be sent. A
+ * client's covers the chain it answered a TLS 1.3 handshake
+ * CertificateRequest with. The report is written when the Certificate is
+ * built, and stays: it is readable during the handshake, after it, and
+ * after a failure. Before then, on a resumed handshake, and on a client that
+ * sent no chain, it has a @p count of 0.
+ *
+ * @param out Receives the report. Not NULL; written on ::GTLS_OK only.
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
+ */
+GTLS_API GTLS_Result gtls_conn_staple_report(const GTLS_Conn * conn, GTLS_StapleReport * out);
 
 /** @brief The outcome of client authentication, as one end sees it. */
 typedef enum GTLS_ClientAuthStatus {

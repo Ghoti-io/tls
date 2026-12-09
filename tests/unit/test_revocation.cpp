@@ -705,7 +705,7 @@ TEST(RevocationOffer, EveryHelloOffersStatusRequestInBothVersionsAndAfterARetry)
 
 /* ------------------------------------------- the accessor and the config */
 
-TEST(RevocationReport, NothingIsReportedBeforeTheHandshakeOrForAServerAndNullIsInvalid) {
+TEST(RevocationReport, NothingIsReportedBeforeTheHandshakeOrWithoutAPeerChainAndNullIsInvalid) {
   World w;
   w.build();
   GTLS_RevocationReport r = report_of(w.conn);
@@ -721,7 +721,7 @@ TEST(RevocationReport, NothingIsReportedBeforeTheHandshakeOrForAServerAndNullIsI
   p.run();
   ASSERT_TRUE(p.connected());
   GTLS_RevocationReport s = report_of(p.s.conn);
-  EXPECT_EQ(s.summary, GTLS_REVOCATION_NOT_RUN) << "a server checks no client's revocation yet";
+  EXPECT_EQ(s.summary, GTLS_REVOCATION_NOT_RUN) << "a server whose client sent no chain checks nothing";
   GTLS_PeerChain chain;
   ASSERT_EQ(gtls_conn_peer_chain(p.c.conn, &chain), GTLS_OK);
   ASSERT_NE(chain.revocation, nullptr);
@@ -809,7 +809,13 @@ TEST(RevocationConfig, WhatAClientContextAcceptsAndRefuses) {
   EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
 }
 
-TEST(RevocationConfig, AServerContextRefusesEveryRevocationSetting) {
+/* A server checks the chain its client presents, so it takes the settings
+ * when it asks for one; without asking they have nothing to apply to
+ * (INVALID, as every client-auth-only setting is), and with only
+ * post-handshake authentication they would apply to a chain that is not
+ * checked yet (UNSUPPORTED, before any value is judged). Values a client
+ * is refused are refused a server that asks too. */
+TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClientCertificate) {
   std::unique_ptr<Cred> cred = ed_cred();
   revb::Store store;
   revb::Cert responder(cred->root);
@@ -828,6 +834,8 @@ TEST(RevocationConfig, AServerContextRefusesEveryRevocationSetting) {
   ASSERT_EQ(make_context(base), GTLS_OK);
   GCERT_RevocationPolicy soft = policy;
   soft.soft_fail = 1;
+  Trust trust({cred->root});
+  for (int asks = 0; asks < 3; asks++)
   for (int which = 0; which < 10; which++) {
     GTLS_ContextConfig c = base;
     switch (which) {
@@ -839,15 +847,25 @@ TEST(RevocationConfig, AServerContextRefusesEveryRevocationSetting) {
         c.revocation_responders = &local;
         c.revocation_responder_count = 1;
         break;
-      /* What a client's context would call INVALID: the role decides first,
-       * so a server that sets these at all is told they are unsupported. */
       case 5: c.revocation_mode = static_cast<GTLS_RevocationMode>(7); break;
       case 6: c.revocation_scope = static_cast<GTLS_RevocationScope>(7); break;
       case 7: c.revocation_policy = &soft; break;
       case 8: c.revocation_responders = &local; break;
       default: c.revocation_responder_count = 1; break;
     }
-    EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << which;
+    if (asks == 0) {
+      EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "no client certificate asked for: " << which;
+      continue;
+    }
+    if (asks == 1) {
+      c.post_handshake_auth = 1;
+      c.trust = trust.store;
+      EXPECT_EQ(make_context(c), GTLS_ERR_UNSUPPORTED) << "only after the handshake, values unjudged: " << which;
+      continue;
+    }
+    c.client_auth = GTLS_CLIENT_AUTH_REQUEST;
+    c.trust = trust.store;
+    EXPECT_EQ(make_context(c), which < 5 ? GTLS_OK : GTLS_ERR_INVALID) << which;
   }
 }
 
@@ -1112,8 +1130,9 @@ TEST(Revocation13Stream, LeafScopeLeavesTheRevokedIntermediateNotCheckedAndPathS
   }
 }
 
-/* This library's server staples nothing yet, so a must-staple leaf from it
- * is refused whatever the store says. */
+/* A server without a status store staples nothing, so a must-staple leaf
+ * from it is refused whatever the client's store says; with the fresh
+ * staple in its status store, the same handshake completes on it. */
 TEST(Revocation13Stream, AMustStapleLeafFromAServerThatStaplesNothingIsRefused) {
   Fixtures f;
   std::unique_ptr<Cred> cred = f.cred("staple-leaf");
@@ -1128,6 +1147,24 @@ TEST(Revocation13Stream, AMustStapleLeafFromAServerThatStaplesNothingIsRefused) 
   p.run();
   expect_failed(p.c.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
   EXPECT_EQ(report_of(p.c.conn).must_staple, 1);
+
+  GTLS_StatusStore * statuses = nullptr;
+  ASSERT_EQ(gtls_status_store_new(nullptr, &statuses), GTLS_OK);
+  ASSERT_EQ(gtls_status_store_set(statuses, cred->chain[0].data(), cred->chain[0].size(),
+      f.inter.data(), f.inter.size(), f.staple_leaf_good.data(), f.staple_leaf_good.size(),
+      nullptr, now, nullptr), GTLS_OK);
+  Pair q(*cred);
+  q.now = now;
+  q.ccfg.revocation_store = store.store;
+  q.scfg.status_store = statuses;
+  ASSERT_EQ(q.build(), GTLS_OK);
+  q.run();
+  EXPECT_TRUE(q.connected()) << result_name(gtls_conn_failure(q.c.conn));
+  GTLS_RevocationReport r = report_of(q.c.conn);
+  EXPECT_EQ(r.must_staple, 1);
+  EXPECT_EQ(r.outcome[0].stapled, 1);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+  gtls_status_store_free(statuses);
 }
 
 TEST(Revocation13Stream, AResumedConnectionReportsResumedAndChecksNothing) {
