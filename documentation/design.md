@@ -46,7 +46,7 @@ accepts.
 | RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); post-handshake client authentication (4.6.2) over the record stream, off unless both ends set it ([Post-handshake authentication](#post-handshake-authentication)); no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
 | RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)); a server acknowledges it and staples from its status store ([OCSP stapling](#ocsp-stapling)) | no other extension of that RFC |
 | RFC 7633 | must-staple: a client refuses a leaf whose TLS feature extension lists `status_request` without a satisfactory staple for it in that handshake (section 4.3.3; `certificate`'s path check applies section 4.2.2 between a certificate and its issuer) | section 4.2.3.1's allowance (evidence from elsewhere standing in for the staple) is not taken |
-| RFC 6961 | `status_request_v2` is named, so that tests can send it | deliberately not read in either role: RFC 8446 section 4.4.2.1 says a TLS 1.3 server must not act on it, and a TLS 1.2 server passes it over too; the server's flight is byte-identical with and without it |
+| RFC 6961 | `status_request_v2` is named, so that tests can send it | left out by decision (see [Revocation](#revocation), "`status_request_v2`"), not read in either role: RFC 8446 section 4.4.2.1 says a TLS 1.3 server must not act on it, and a TLS 1.2 server passes it over too; the server's flight is byte-identical with and without it |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
 | RFC 7685 | padding a ClientHello of 256 to 511 bytes to 512 | |
 | RFC 8740 | no post-handshake authentication once ALPN has selected `h2` (section 3): a server does not ask, a client refuses a request with `unexpected_message` | the server's call refuses with `GTLS_ERR_UNSUPPORTED` rather than sending a request the client must refuse; `HTTP_1_1_REQUIRED` is the HTTP/2 layer's to send |
@@ -92,9 +92,9 @@ through the caller. A server checks a chain its client sends after the
 handshake the same way, and a resumed handshake, in either role, is bounded
 by what the full handshake's check sealed. See [Revocation](#revocation),
 which maps each clause.
-`status_request_v2` (RFC 6961)
-is not read in either role, and a TLS 1.3 server must not act on it (RFC
-8446 section 4.4.2.1).
+`status_request_v2` (RFC 6961), a "should" there for TLS 1.2, is left out
+by decision, with the reasons under Revocation (RFC 8446 section 4.4.2.1
+deprecates it).
 
 ## Layout
 
@@ -1193,11 +1193,26 @@ keeps connecting; a deployment that follows the guideline strictly sets
 `GTLS_REVOCATION_HARD` with `revocation_fetch` and a store, or refuses an
 unchecked leaf in its `peer_policy`.
 
-**Not here.** The I/O of fetching (the caller's, or an adapter's, under the
-contract above; the status store a server staples from is filled the same
-way), a check of a chain sent in answer to a request after the handshake,
-and a bound on how long a resumed session's check stands. A resumption
-checks nothing, fetches nothing, and its report says so.
+**Not here.** The I/O of fetching: the caller's, or an adapter's, under the
+contract above, and the status store a server staples from is filled the
+same way. A chain sent after the handshake is checked (above, under "After
+the handshake"), and a resumed session's check is bounded (above, under
+"Across resumption").
+
+**`status_request_v2` (RFC 6961), left out by decision.** It is the one
+part of NIST SP 800-52 Rev. 2's stapling guidance not met, and that is a
+"should" for TLS 1.2 only (sections 3.4.2.5 and 4.4.2.5). The reasons:
+RFC 8446 deprecates it and forbids a TLS 1.3 server to act on it (section
+4.4.2.1); none of the pinned oracles speaks it, so a code path built for it
+could not be seen to fail against another implementation; and what it is
+for, the status of intermediates, is covered by TLS 1.3's staple on each
+entry and, under TLS 1.2, by the evidence store and fetching. A client of
+this library never offers it and a server passes it over in a ClientHello
+(its flight is byte-identical with and without it), so no handshake fails
+for its absence. What remains: a TLS 1.2 client with no evidence store and
+no fetching gets no status for an intermediate, which soft mode reports as
+unchecked (the caller can refuse it in `peer_policy`) and hard mode
+refuses; and a TLS 1.2 server staples its leaf only, as most servers do.
 
 ## OCSP stapling
 
@@ -2736,12 +2751,13 @@ count pinned with `xfail` and each failure pinned as any other.
 `test-tls13-dhe-shared-secret-padding.py` repeats each probe until the shared
 secret it draws has leading zero bytes, so how many connections pass is random:
 its totals and failures are pinned and its passes are not (`*`). Every other
-script in the image has a `notrun` line with its reason (31: three helpers that
+script in the image has a `notrun` line with its reason (16: three helpers that
 are not tests, four timing measurements that need a capture interface and a
-statistical run, nineteen that need a client certificate and a server in a
-client-authentication mode, which the gate's server is not yet run in, and five written for
-DSA, a separate MAC, fuzzed CBC plaintext, ML-KEM, or a server without TLS
-1.3), and the gate fails when the image holds a script the list neither runs
+statistical run, and nine written for what is not built here: DSA (two
+scripts), a brainpool or an ML-DSA client key, certificate compression, a
+separate MAC, fuzzed CBC plaintext, ML-KEM, or a server without TLS 1.3; the
+client-certificate scripts run, against a server in a client-authentication
+mode), and the gate fails when the image holds a script the list neither runs
 nor names. Every script that samples its probes at random is given `-n 0`, so a
 run is the same run each time. Three probes are left out (`exclude`, which
 passes `-e` and carries the reason; the script must then report exactly that

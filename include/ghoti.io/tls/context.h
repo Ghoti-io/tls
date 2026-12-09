@@ -477,16 +477,16 @@ typedef struct GTLS_PeerChain {
   int post_handshake;                             ///< 1 for a chain a client sent in answer to a post-handshake CertificateRequest (::gtls_conn_request_client_auth).
   /**
    * The revocation check of the peer's path (a client's of the server's, a
-   * server's of the client's chain in the handshake), which has run by the
+   * server's of the client's chain, in the handshake or after it), which has run by the
    * time a ::GTLS_PeerPolicyFn is called. It points at the connection's own
    * report, the one ::gtls_conn_revocation copies out once the handshake has
    * completed (and before it, while ::gtls_conn_revocation still says
    * ::GTLS_REVOCATION_NOT_RUN, this is the only way to see it): valid, like
    * @p der, until ::gtls_conn_free, and never changed after the check.
    * ::gtls_conn_peer_chain copies this pointer, not the report. NULL when no
-   * check ran: a resumed connection, a chain a client sent after the
-   * handshake (which is not checked for revocation yet), a failure before
-   * the check, or a test's verdict in place of the chain check.
+   * check ran: a resumed connection (bounded instead by what its full
+   * handshake's check sealed), a failure before the check, or a test's
+   * verdict in place of the chain check.
    */
   const GTLS_RevocationReport * revocation;
 } GTLS_PeerChain;

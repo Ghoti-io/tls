@@ -436,8 +436,10 @@ hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended
 master secret is derived), compression, heartbeat, versions below 1.2,
-`TLS_FALLBACK_SCSV`, a server-side session-id cache, and TLS 1.2 on the
-message interface.
+`TLS_FALLBACK_SCSV`, a server-side session-id cache, TLS 1.2 on the
+message interface, and `status_request_v2` (RFC 6961), which RFC 8446
+deprecates (a TLS 1.2 server staples its leaf; intermediates' status comes
+from the evidence store or a fetch).
 Nothing here has run on macOS, and Windows only under wine
 (`suite/tools/xwin/tls.sh`; `TODO(windows)` in the Makefile).
 

@@ -295,7 +295,7 @@ typedef enum GTLS_StapleOutcome {
   GTLS_STAPLE_WITHHELD_NOT_YET_VALID, ///< Held, and not sent: before GTLS_StatusSetReport::send_from.
   GTLS_STAPLE_WITHHELD_NOT_ASKED,  ///< Held, and not sent: the peer did not ask for a staple (a ClientHello without an ocsp `status_request`, a CertificateRequest without `status_request`).
   GTLS_STAPLE_WITHHELD_NO_STORE,   ///< Not looked for: the context has no ::GTLS_ContextConfig::status_store.
-  GTLS_STAPLE_WITHHELD_VERSION,    ///< Held, and not sent: TLS 1.2 staples the leaf only (`status_request_v2` is not built).
+  GTLS_STAPLE_WITHHELD_VERSION,    ///< Held, and not sent: TLS 1.2 staples the leaf only (`status_request_v2`, RFC 6961, is left out by decision; documentation/design.md says why).
   GTLS_STAPLE_WITHHELD_LIMIT       ///< Held, and not sent: with it the flight would not fit ::GTLS_Limits::max_output_bytes, or, under TLS 1.3, its CertificateEntry's extensions (65527 bytes of response at most).
 } GTLS_StapleOutcome;
 

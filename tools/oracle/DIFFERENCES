@@ -31,3 +31,12 @@
 # OpenSSL's s_client has no option to staple its own status, so no OpenSSL
 # client can be made to send one, and this server has nothing to be measured
 # against.
+#
+# Not a case either: status_request_v2 (RFC 6961), left out by decision. It
+# is a "should" of NIST SP 800-52 Rev. 2 for TLS 1.2 only (sections 3.4.2.5
+# and 4.4.2.5); RFC 8446 section 4.4.2.1 deprecates it; neither OpenSSL nor
+# GnuTLS here speaks it, so there is nothing to measure it against; and the
+# status of intermediates it would carry comes from TLS 1.3's per-entry
+# staples and, under TLS 1.2, the evidence store and fetching. This client
+# never offers it and this server passes it over, so no handshake differs
+# for it. documentation/design.md (Revocation) records the decision.
