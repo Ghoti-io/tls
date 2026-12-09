@@ -480,22 +480,31 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  * on unchecked (soft) or refusing (hard). It is not suspended when the local
  * evidence settles it (a revoked certificate or an unsatisfactory staple
  * refuses at once, as does a must-staple leaf whose staple is absent or
- * unsatisfactory), when the check names nothing to fetch, or when it has
- * spent all of ::GTLS_Limits::max_revocation_checks; and at most once per
- * handshake.
+ * unsatisfactory), when the check names nothing to fetch, or when the
+ * budget (::GTLS_Limits::max_revocation_checks) is spent or cut a
+ * certificate short; and at most once per handshake. A must-staple leaf
+ * whose staple waits on its delegated responder's own status does suspend:
+ * the responder's status is fetched (a depth-1 want), and settles whether
+ * the staple satisfies must-staple.
  *
  * The feed call that reached that point returns ::GTLS_OK, on every
  * interface (::gtls_conn_feed, ::gtls_conn_stream_feed), and
  * ::gtls_conn_revocation_wanted then reports a nonzero count. While it is
  * suspended:
  *
- * - **Nothing advances and nothing new is sent.** Bytes fed are held unread,
- *   in order, and processed once the handshake resumes, as if they had come
- *   then (a ::gtls_conn_stream_feed consumes all of them). What is held,
- *   with the handshake so far, is bounded by ::GTLS_Limits::max_handshake_total:
- *   past it the feed fails the connection with ::GTLS_ERR_LIMIT
- *   (`decode_error`). A 1.3 server sends no NewSessionTicket, and a 1.2
- *   server neither its ticket nor its Finished, until the verdict is in.
+ * - **Nothing advances and nothing new is sent.** Whatever is fed is held
+ *   unread, in order, and processed once the handshake resumes, as if it had
+ *   come then: what followed the suspending message in the same feed, and
+ *   every feed after (a ::gtls_conn_stream_feed consumes all of it). A
+ *   peer's NewSessionTicket or application data right behind its Finished
+ *   is held like the rest. What is held is bounded by
+ *   ::GTLS_Limits::max_handshake_total and ::GTLS_Limits::max_app_buffer
+ *   together, counting each record's payload (or each message feed's
+ *   bytes), not the framing, and each at least five bytes: past it the feed
+ *   fails the connection with ::GTLS_ERR_LIMIT and `internal_error`, as
+ *   this end's own buffers do, since the peer did nothing wrong. A 1.3
+ *   server sends no NewSessionTicket, and a 1.2 server neither its ticket
+ *   nor its ChangeCipherSpec and Finished, until the verdict is in.
  *   ::gtls_conn_close is ::GTLS_ERR_INVALID; the connection is not
  *   connected, so writing, a key update and a post-handshake request are
  *   refused as before the handshake completes. End of stream
@@ -505,7 +514,9 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  *   bound), and hands in each answer (::gtls_conn_revocation_answer) or
  *   says it could not get one (::gtls_conn_revocation_unavailable): a timeout
  *   is "unavailable". The library does no I/O, has no clock and keeps no
- *   timer: the wait is the caller's.
+ *   timer: the wait is the caller's. The peer sees it as handshake latency,
+ *   so a total fetch time well below the handshake timeouts peers commonly
+ *   use (seconds, not tens of seconds) is advised.
  * - **It resumes** with the time (::gtls_conn_revocation_resume) once every
  *   want is answered or unavailable. The check runs again with the answers
  *   as fetched evidence, judged as everything else is (an answer is never
@@ -522,16 +533,23 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  * ::gtls_conn_revocation reports the second, with what became of each want
  * (::GTLS_RevocationOutcome::fetched and ::GTLS_RevocationOutcome::fetched_signer).
  *
- * After a resume under the stream interface, held application data that
- * does not fit the application buffer (::GTLS_Limits::max_app_buffer) waits
- * in the connection: each later ::gtls_conn_stream_feed, one with no new
- * bytes included, processes what has room first, and takes no new bytes
- * until all of it is.
+ * The resume processes everything held: under the stream interface the
+ * application data in it may fill the application buffer past
+ * ::GTLS_Limits::max_app_buffer (what was held is bounded already), and no
+ * new bytes are taken until the caller has read below that bound again. A
+ * close_notify that was held is read then, so ::gtls_conn_stream_eof
+ * afterwards finds the closure.
+ *
+ * The message interface is the one a QUIC stack drives, and suspends the
+ * same way: the CRYPTO data it hands to ::gtls_conn_feed is held, and no
+ * epoch has output until the resume. The transport goes on acknowledging
+ * and keeping its own timers; the wait is handshake latency to the peer
+ * there as well.
  * @{ */
 
 /** @brief One URL a want may be fetched from, as the certificate wrote it. */
 typedef struct GTLS_RevocationUrl {
-  unsigned kind;      ///< GCERT_URL_OCSP (authorityInfoAccess), GCERT_URL_CRL (cRLDistributionPoints) or GCERT_URL_DELTA_CRL (freshestCRL).
+  unsigned kind;      ///< GCERT_URL_OCSP (authorityInfoAccess), GCERT_URL_CRL (cRLDistributionPoints) or GCERT_URL_DELTA_CRL (freshestCRL, a delta CRL's distribution points).
   const char * url;   ///< Its bytes, not NUL-terminated.
   size_t len;         ///< Their length.
   /**
@@ -548,12 +566,14 @@ typedef struct GTLS_RevocationUrl {
  *
  * **Depth 0** is about the peer's path certificate at @p position (an index
  * into ::GTLS_PeerChain::path, never the anchor): its OCSP request, and its
- * URLs, OCSP first and then the CRL distribution points, in the order the
- * check gives them. **Depth 1** is about the certificate an answer for
- * @p position depends on, a delegated OCSP responder without
- * `id-pkix-ocsp-nocheck` or a CRL's issuer, whose own revocation was left
- * unchecked: its CRL distribution points only, never an OCSP request, and
- * never anything deeper. Every pointer is the connection's, valid until the
+ * URLs, OCSP first, then the CRL distribution points, then the delta CRLs'
+ * (freshestCRL), in the order the check gives them. **Depth 1** is about
+ * the certificate an answer for @p position depends on, a delegated OCSP
+ * responder without `id-pkix-ocsp-nocheck` (the one behind the answer the
+ * check reported, or behind a pending staple even when other evidence
+ * decided the certificate) or a CRL's issuer,
+ * whose own revocation was left unchecked: its CRL URLs only, never an OCSP
+ * request, and never anything deeper. Every pointer is the connection's, valid until the
  * handshake resumes, fails or the connection is freed.
  */
 typedef struct GTLS_RevocationWant {
@@ -563,8 +583,10 @@ typedef struct GTLS_RevocationWant {
   size_t cert_len;
   /**
    * Its issuer, DER: the next certificate on the path. At depth 1, only when
-   * that certificate issued it (a delegated responder always is); NULL for
-   * a CRL issuer certified by another.
+   * that certificate issued it; NULL otherwise. A delegated responder always
+   * is, and since this library hands the check no pool of other
+   * certificates, so is every depth-1 certificate it can name; NULL is for
+   * a name that cannot be compared.
    */
   const unsigned char * issuer;
   size_t issuer_len;
@@ -585,7 +607,7 @@ typedef struct GTLS_RevocationWant {
    * OCSP response.
    */
   size_t max_ocsp_bytes;
-  size_t max_crl_bytes;           ///< The largest CRL it takes: certificate's GCERT_Limits::max_crl_bytes default, GCERT_CRL_BYTES_DEFAULT.
+  size_t max_crl_bytes;           ///< The largest CRL it takes: ::GTLS_ContextConfig::revocation_limits' GCERT_Limits::max_crl_bytes, or GCERT_CRL_BYTES_DEFAULT.
   /**
    * ::GTLS_FETCH_NONE while it is open; ::GTLS_FETCH_ANSWERED or
    * ::GTLS_FETCH_UNAVAILABLE once the caller has said.
@@ -599,9 +621,11 @@ typedef struct GTLS_RevocationWant {
  * @param out Receives the wants, valid until the handshake resumes, fails
  *   or the connection is freed; NULL when it is not suspended.
  * @param count Receives how many: nonzero exactly while the handshake is
- *   suspended for revocation evidence. Never more than two for each
+ *   suspended for revocation evidence. Never more than three for each
  *   certificate of the path but the anchor.
- * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument). On a failed
+ *   connection, ::GTLS_OK with NULL and 0: the failure ended the suspension
+ *   and freed the wants.
  */
 GTLS_API GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * conn,
     const GTLS_RevocationWant ** out, size_t * count);
@@ -615,7 +639,9 @@ GTLS_API GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * conn,
  * @param kind GCERT_EVIDENCE_OCSP (an OCSP response, depth 0 only) or
  *   GCERT_EVIDENCE_CRL (a CRL, complete or delta, at either depth).
  * @return ::GTLS_OK; ::GTLS_ERR_LIMIT for more bytes than the want's bound
- *   for @p kind, and the want is then unavailable (the answer is dropped);
+ *   for @p kind, or than ::GTLS_Limits::max_revocation_answer_bytes leaves
+ *   of what the connection's answers hold together, and the want is then
+ *   unavailable (the answer is dropped);
  *   ::GTLS_ERR_OOM, and the want stays open; ::GTLS_ERR_FAILED on a failed
  *   connection; or ::GTLS_ERR_INVALID (a NULL @p conn, a handshake not
  *   suspended, an index past the count, a want already answered or

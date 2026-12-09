@@ -137,6 +137,7 @@ void gtls_limits_default(GTLS_Limits * limits) {
   /* max_status_responses stays 0: resolved, it is max_certificates as the
    * caller sets it, so raising the one from the defaults raises the other. */
   limits->max_revocation_checks = 64u;
+  limits->max_revocation_answer_bytes = 64u * 1024u * 1024u;
 }
 
 void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
@@ -181,6 +182,7 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_RESOLVE(max_post_handshake_auth)
   GTLS_RESOLVE(max_status_response_bytes)
   GTLS_RESOLVE(max_revocation_checks)
+  GTLS_RESOLVE(max_revocation_answer_bytes)
   /* Not the default's number but the resolved max_certificates: a caller who
    * raises the one raises the other with it. */
   if (out->max_status_responses == 0) {

@@ -43,6 +43,10 @@
 /* A validated path is at most the intermediates a GCERT_Chain holds, the
  * leaf and the anchor, which is what the path check takes. */
 #define REV_PATH_MAX (GCERT_X509_CHAIN_MAX + 2u)
+/* What a check can name to fetch: three for each certificate but the anchor
+ * (GCERT_RevocationResult::targets), and as many answers back. */
+#define REV_WANTS_MAX (3u * (REV_PATH_MAX - 1u))
+_Static_assert(REV_WANTS_MAX <= GCERT_REVOCATION_ANSWERS_MAX, "every want's answer can be passed back");
 
 _Static_assert(REV_PATH_MAX <= GTLS_REVOCATION_OUTCOMES_MAX, "a path fits the report");
 
@@ -246,6 +250,7 @@ static GTLS_Result rev_run(GTLS_Conn * c, const RevPath * p,
   in.policy = &policy;
   in.scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
   in.max_revocation_checks = budget;
+  in.limits = x->has_revocation_limits ? &x->revocation_limits : NULL;
   in.nonce = x->revocation_fetch == GTLS_REVOCATION_FETCH_NONCE;
   /* certificate wipes the result and the memory it keeps when it frees
    * them; the tests that scan freed blocks hold it to that. */
@@ -414,6 +419,7 @@ struct GTLS_RevWait {
   GTLS_RevocationWant * want;
   RevAnswer * answer;
   size_t count;
+  size_t answer_bytes;                 /* what the answers copied in hold together */
   GTLS_RevocationUrl * urls;
   size_t url_count;
   unsigned char * msg;                 /* a 1.3 client's copy of the server's Finished */
@@ -458,25 +464,59 @@ void gtls_conn_revocation_drop(GTLS_Conn * c) {
   /* gtls_buf_free wipes what it frees. */
   gtls_buf_free(&c->held_msg);
   gtls_buf_free(&c->held_rec);
+  c->held_charge = 0;
+  c->held_mark = 0;
 }
 
 int gtls_conn_suspended(const GTLS_Conn * c) {
   return c->rev_wait != NULL;
 }
 
+size_t gtls_conn_hold_bound(const GTLS_Conn * c) {
+  size_t total = c->limits.max_handshake_total;
+  size_t app = c->limits.max_app_buffer;
+
+  return total > SIZE_MAX - app ? SIZE_MAX : total + app;
+}
+
+size_t gtls_conn_hold_room(const GTLS_Conn * c) {
+  size_t bound = gtls_conn_hold_bound(c);
+
+  /* Each piece is charged at least the framing it comes with (a message
+   * feed's five bytes, a record's header), so the framing is at most as
+   * much again; and a record whose header has not all come is charged
+   * nothing yet. */
+  return bound > (SIZE_MAX - GTLS_HOLD_CHARGE_MIN) / 2u ? SIZE_MAX
+                                                        : 2u * bound + GTLS_HOLD_CHARGE_MIN;
+}
+
+/** Add @p n to what is held, or 0 when that passes the bound. */
+static int hold_charge(GTLS_Conn * c, size_t n) {
+  size_t bound = gtls_conn_hold_bound(c);
+
+  if (n < GTLS_HOLD_CHARGE_MIN) {
+    n = GTLS_HOLD_CHARGE_MIN;
+  }
+  if (c->held_charge > bound || n > bound - c->held_charge) {
+    return 0;
+  }
+  c->held_charge += n;
+  return 1;
+}
+
 GTLS_Result gtls_conn_hold(GTLS_Conn * c, unsigned epoch, const unsigned char * data,
     size_t len) {
   unsigned char header[5];
   size_t framing = epoch < GTLS_EPOCH_COUNT ? sizeof header : 0;
-  size_t held = c->held_msg.len + c->held_rec.len;
   GTLS_Buf * b = epoch < GTLS_EPOCH_COUNT ? &c->held_msg : &c->held_rec;
   GTLS_Result result;
 
-  /* The handshake's bound covers what it holds unread as well. */
-  if (c->hs_total > c->limits.max_handshake_total ||
-      held > c->limits.max_handshake_total - c->hs_total ||
-      len + framing > c->limits.max_handshake_total - c->hs_total - held) {
-    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR);
+  /* What is held unread is what the handshake and the application buffer
+   * would have held had it been read: the payload, not its framing. Past
+   * that the peer did nothing wrong; this end cannot wait with more, and
+   * says so as for its own output's bound. */
+  if (framing != 0 && !hold_charge(c, len)) {
+    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_INTERNAL_ERROR);
   }
   if (framing != 0) {
     header[0] = (unsigned char)epoch;
@@ -490,6 +530,17 @@ GTLS_Result gtls_conn_hold(GTLS_Conn * c, unsigned epoch, const unsigned char * 
     }
   } else {
     result = gtls_buf_append(b, data, len);
+    /* Each record is charged its payload once its header has all come. */
+    while (result == GTLS_OK && c->held_mark <= b->len &&
+        b->len - c->held_mark >= GTLS_RECORD_HEADER) {
+      const unsigned char * h = b->data + c->held_mark;
+      size_t payload = ((size_t)h[3] << 8) | h[4];
+
+      if (!hold_charge(c, payload)) {
+        result = GTLS_ERR_LIMIT;
+      }
+      c->held_mark += GTLS_RECORD_HEADER + payload;
+    }
   }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
@@ -554,6 +605,11 @@ static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_Revocatio
   size_t i;
   size_t k;
 
+  /* certificate names at most three for each certificate but the anchor
+   * (GCERT_RevocationResult::targets); a resume could not hand more back. */
+  if (r->target_count > REV_WANTS_MAX) {
+    return GTLS_ERR_INTERNAL;
+  }
   for (i = 0; i < r->target_count; i++) {
     urls += r->targets[i].url_count;
   }
@@ -622,13 +678,29 @@ static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_Revocatio
       url->fetchable = t->urls[k].fetchable && http_url(url->url, url->len);
     }
     want->max_ocsp_bytes = t->depth == 0 ? c->limits.max_status_response_bytes : 0;
-    want->max_crl_bytes = GCERT_CRL_BYTES_DEFAULT;
+    want->max_crl_bytes = c->context->has_revocation_limits &&
+            c->context->revocation_limits.max_crl_bytes != 0
+        ? c->context->revocation_limits.max_crl_bytes
+        : GCERT_CRL_BYTES_DEFAULT;
     want->state = GTLS_FETCH_NONE;
   }
   w->first = r;
   w->first_checks = r->checks;
   c->rev_wait = w;
   return GTLS_OK;
+}
+
+/** 1 when the budget left some certificate of @p r unchecked. */
+static int budget_cut(const GCERT_RevocationResult * r) {
+  size_t i;
+
+  for (i = 0; i < r->outcome_count; i++) {
+    if (r->outcomes[i].reason == GCERT_REVOCATION_LIMIT ||
+        r->outcomes[i].staple_reason == GCERT_REVOCATION_LIMIT) {
+      return 1;
+    }
+  }
+  return 0;
 }
 
 GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont,
@@ -657,11 +729,17 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont
   }
   c->revocation->checks = r->checks;
   /* Suspended only with fetching on, and with budget left for what is
-   * fetched: the two runs share GTLS_Limits::max_revocation_checks. */
+   * fetched: the two runs share GTLS_Limits::max_revocation_checks. A
+   * first run the budget cut short is not suspended at all: its rerun would
+   * start where the budget ran out, with less, and the caller would fetch
+   * for a check that cannot finish. */
   may_suspend = c->context->revocation_fetch != GTLS_REVOCATION_FETCH_OFF &&
-      r->checks < c->limits.max_revocation_checks;
+      r->checks < c->limits.max_revocation_checks && !budget_cut(r);
   decided = rev_judge(c, &p, r, may_suspend, &result, &alert);
   if (decided == REV_SUSPEND) {
+    /* Nothing is decided until the rerun: the report says so meanwhile,
+     * and after a failure before it. */
+    memset(c->revocation, 0, sizeof *c->revocation);
     result = rev_suspend(c, &p, r, cont, msg, msg_len);
     if (result == GTLS_OK) {
       r = NULL; /* the suspension holds it */
@@ -724,9 +802,11 @@ GTLS_Result gtls_conn_revocation_answer(GTLS_Conn * c, size_t index, unsigned ki
     return GTLS_ERR_INVALID;
   }
   bound = kind == GCERT_EVIDENCE_OCSP ? want->max_ocsp_bytes : want->max_crl_bytes;
-  if (len > bound) {
-    /* A fetcher that skipped the bound gets nothing stored: the want is
-     * unavailable, as if nothing had come. */
+  if (len > bound || c->rev_wait->answer_bytes > c->limits.max_revocation_answer_bytes ||
+      len > c->limits.max_revocation_answer_bytes - c->rev_wait->answer_bytes) {
+    /* A fetcher that skipped the bound, or one whose answers together pass
+     * the connection's, gets nothing stored: the want is unavailable, as if
+     * nothing had come. */
     want->state = GTLS_FETCH_UNAVAILABLE;
     return GTLS_ERR_LIMIT;
   }
@@ -737,6 +817,7 @@ GTLS_Result gtls_conn_revocation_answer(GTLS_Conn * c, size_t index, unsigned ki
   }
   memcpy(a->der, der, len);
   a->len = len;
+  c->rev_wait->answer_bytes += len;
   a->kind = kind;
   want->state = GTLS_FETCH_ANSWERED;
   return GTLS_OK;
@@ -793,7 +874,7 @@ static GTLS_Result replay_held_msg(GTLS_Conn * c, int64_t now) {
 
 GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
   struct GTLS_RevWait * w;
-  GCERT_RevocationAnswer fetched[2u * REV_PATH_MAX];
+  GCERT_RevocationAnswer fetched[REV_WANTS_MAX];
   size_t fetched_count = 0;
   RevPath p;
   GCERT_RevocationResult * r = NULL;
@@ -812,7 +893,7 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
     return GTLS_ERR_FAILED;
   }
   w = c->rev_wait;
-  if (w == NULL || w->count > 2u * REV_PATH_MAX) {
+  if (w == NULL || w->count > REV_WANTS_MAX) {
     return GTLS_ERR_INVALID;
   }
   for (i = 0; i < w->count; i++) {
@@ -857,7 +938,8 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
   gcert_revocation_result_free(r);
   rev_path_free(c, &p);
   if (result != GTLS_OK) {
-    if (alert != GTLS_ALERT_NONE && c->role == GTLS_ROLE_SERVER) {
+    if (c->role == GTLS_ROLE_SERVER) {
+      /* As the check refuses without a suspension (clientauth.c). */
       (void)gtls_server_client_refused(c, result);
     }
     return rev_refuse(c, result, alert); /* drops the suspension with the connection */

@@ -965,26 +965,33 @@ static GTLS_Result stream_take(GTLS_Conn * c, const unsigned char * p, size_t le
 
 GTLS_Result gtls_stream_replay_held(GTLS_Conn * c, int64_t now) {
   size_t used = 0;
+  size_t max = c->app_in.max;
   GTLS_Result result;
 
   if (c->held_rec.len == 0) {
     return GTLS_OK;
   }
+  /* All of it, now: what was held is already bounded (gtls_conn_hold), so
+   * the application buffer takes it past its own bound, and stops taking
+   * new bytes until the caller has read below that again. Nothing is left
+   * for a later feed, or for the end of the stream, to find. */
+  c->app_in.max = SIZE_MAX;
   result = stream_take(c, c->held_rec.data, c->held_rec.len, now, &used);
+  c->app_in.max = max;
   if (c->state == GTLS_STATE_FAILED) {
     return result; /* the failure freed what was held */
   }
-  gtls_buf_consume(&c->held_rec, used);
-  if (c->held_rec.len == 0) {
-    gtls_buf_free(&c->held_rec); /* wiped */
+  if (result == GTLS_OK && used != c->held_rec.len) {
+    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
   }
+  gtls_buf_free(&c->held_rec); /* wiped */
+  c->held_charge = 0;
+  c->held_mark = 0;
   return result;
 }
 
 GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
     int64_t unix_time, size_t * consumed) {
-  GTLS_Result result;
-
   if (c == NULL || consumed == NULL || (data == NULL && len != 0)) {
     return GTLS_ERR_INVALID;
   }
@@ -997,14 +1004,6 @@ GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
   }
   if (c->state == GTLS_STATE_NEW) {
     return GTLS_ERR_INVALID;
-  }
-  if (!gtls_conn_suspended(c) && c->held_rec.len != 0) {
-    /* What came while the handshake was suspended goes first; while any of
-     * it is left, no new bytes are taken. */
-    result = gtls_stream_replay_held(c, unix_time);
-    if (result != GTLS_OK || c->held_rec.len != 0) {
-      return result;
-    }
   }
   return stream_take(c, data, len, unix_time, consumed);
 }

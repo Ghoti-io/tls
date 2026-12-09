@@ -290,6 +290,14 @@ TEST(FetchConfig, WhatAContextTakesAndRefuses) {
     GTLS_Context * ctx = nullptr;
     EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), row.want) << row.mode << " " << row.pha;
     gtls_context_free(ctx);
+    /* revocation_limits is a revocation setting like the rest. */
+    GCERT_Limits lim;
+    std::memset(&lim, 0, sizeof lim);
+    cfg.revocation_fetch = GTLS_REVOCATION_FETCH_OFF;
+    cfg.revocation_limits = &lim;
+    ctx = nullptr;
+    EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), row.want) << row.mode << " " << row.pha;
+    gtls_context_free(ctx);
   }
 }
 
@@ -625,8 +633,7 @@ TEST_P(ClientFetch, AConnectionFreedWhileSuspendedLeaksNothing) {
     ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
     const Bytes a = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
     ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, a.data(), a.size()), GTLS_OK);
-    EXPECT_EQ(gtls_conn_close(t.C()), GetParam() == Way::Message ? GTLS_ERR_INVALID : GTLS_ERR_INVALID)
-        << "nothing is sent while suspended";
+    EXPECT_EQ(gtls_conn_close(t.C()), GTLS_ERR_INVALID) << "nothing is sent while suspended";
   }
   EXPECT_EQ(alloc.live, 0);
 }
@@ -639,8 +646,205 @@ TEST(ClientFetchStream, EndOfStreamWhileSuspendedIsTruncated) {
   ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
   EXPECT_EQ(gtls_conn_stream_eof(t.C()), GTLS_ERR_TRUNCATED);
   EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  /* Nothing was decided: the first run's findings are not a verdict. */
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_NOT_RUN);
+  EXPECT_EQ(r.count, 0u);
+  EXPECT_EQ(r.checks, 0u);
   EXPECT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_ERR_FAILED);
   EXPECT_EQ(gtls_conn_revocation_unavailable(t.C(), 0), GTLS_ERR_FAILED);
+}
+
+/* The policy runs after the resume, on the rerun's report, and its refusal
+ * is a refusal as anywhere else. */
+TEST_P(ClientFetch, APolicyRefusalAfterTheResumeIsAccessDenied) {
+  Fx t(GetParam());
+  t.policy.verdict = 0;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  EXPECT_EQ(t.policy.calls, 0);
+  EXPECT_EQ(t.fetch_and_resume(t.C()), GTLS_ERR_POLICY);
+  expect_failed(t.C(), GTLS_ERR_POLICY, GTLS_ALERT_ACCESS_DENIED);
+  EXPECT_EQ(t.policy.calls, 1);
+  EXPECT_FALSE(gtls_conn_is_connected(t.C()));
+  EXPECT_EQ(report_of(t.C()).summary, GTLS_REVOCATION_CHECKED) << "the rerun's report";
+}
+
+/* The two runs share max_revocation_checks. The server staples the leaf's
+ * response, which costs the first run one verification and decides the
+ * leaf; the intermediate is left for the fetch, whose rerun verifies the
+ * staple again and the fetched CRL. With the budget the first run spends,
+ * nothing is suspended; with one more, the rerun gets that one and no
+ * more, so a certificate needing another is left unchecked for the limit;
+ * and the report counts both runs. */
+TEST_P(ClientFetch, TheTwoRunsShareTheBudget) {
+  struct Run {
+    uint32_t max;
+    uint32_t checks;
+    size_t wanted;
+    GTLS_RevocationReport report;
+  };
+  auto run = [&](uint32_t max, GTLS_RevocationFetch fetch) {
+    Run out = {max, 0, 0, GTLS_RevocationReport()};
+    Fx t(GetParam());
+    GTLS_StatusStore * ss = nullptr;
+    EXPECT_EQ(gtls_status_store_new(nullptr, &ss), GTLS_OK);
+    const Bytes staple = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+    EXPECT_EQ(gtls_status_store_set(ss, t.k.leaf.data(), t.k.leaf.size(), t.k.inter.data(),
+                  t.k.inter.size(), staple.data(), staple.size(), nullptr, kNow, nullptr),
+        GTLS_OK);
+    t.p->scfg.status_store = ss;
+    t.p->ccfg.revocation_fetch = fetch;
+    t.p->climits.max_revocation_checks = max;
+    EXPECT_EQ(t.go(), GTLS_OK);
+    out.wanted = Fetcher::wanted(t.C());
+    if (out.wanted != 0) {
+      EXPECT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    }
+    EXPECT_TRUE(t.p->connected()) << t.why();
+    out.report = report_of(t.C());
+    out.checks = out.report.checks;
+    t.p.reset();
+    gtls_status_store_free(ss);
+    return out;
+  };
+  const Run off = run(0, GTLS_REVOCATION_FETCH_OFF);
+  const uint32_t first = off.checks;
+  ASSERT_GE(first, 1u) << "the staple";
+  EXPECT_EQ(off.report.outcome[0].status, GCERT_OUTCOME_GOOD);
+
+  const Run all = run(0, GTLS_REVOCATION_FETCH_ON);
+  ASSERT_EQ(all.wanted, 1u) << "the intermediate";
+  EXPECT_EQ(all.report.summary, GTLS_REVOCATION_CHECKED);
+  ASSERT_GT(all.checks, first + 1u) << "the rerun needs more than one";
+  const uint32_t second = all.checks - first;
+
+  const Run none = run(first, GTLS_REVOCATION_FETCH_ON);
+  EXPECT_EQ(none.wanted, 0u) << "the first run spent it all";
+  EXPECT_EQ(none.report.summary, GTLS_REVOCATION_PARTLY);
+  EXPECT_EQ(none.checks, first);
+
+  const Run one = run(first + 1u, GTLS_REVOCATION_FETCH_ON);
+  ASSERT_EQ(one.wanted, 1u);
+  EXPECT_LE(one.checks, first + 1u) << "the rerun spends at most what is left";
+  EXPECT_EQ(one.checks, first + 1u) << "and the report counts both runs";
+  bool limited = false;
+  for (size_t i = 0; i < one.report.count; i++) {
+    if (one.report.outcome[i].reason == GCERT_REVOCATION_LIMIT) {
+      limited = true;
+      EXPECT_EQ(one.report.outcome[i].status, GCERT_OUTCOME_UNCHECKED);
+    }
+  }
+  EXPECT_TRUE(limited) << "a certificate needing more was left unchecked";
+  EXPECT_EQ(one.report.summary, GTLS_REVOCATION_PARTLY);
+  (void)second;
+}
+
+/* The answers a connection copies in are bounded all together by
+ * max_revocation_answer_bytes: the one that would pass it is LIMIT and its
+ * want unavailable. */
+TEST_P(ClientFetch, TheAnswersTogetherAreBounded) {
+  Fx t(GetParam());
+  const Bytes a = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+  const Bytes crl = revb::crl("root", 1, {});
+  t.p->climits.max_revocation_answer_bytes = static_cast<uint32_t>(a.size() + crl.size() - 1u);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, a.data(), a.size()), GTLS_OK);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 1, GCERT_EVIDENCE_CRL, crl.data(), crl.size()),
+      GTLS_ERR_LIMIT);
+  EXPECT_EQ(Fetcher::wants_of(t.C())[1].state, GTLS_FETCH_UNAVAILABLE);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
+  t.run();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[1].fetched, GTLS_FETCH_UNAVAILABLE);
+}
+
+/* revocation_limits reaches the check, and its max_crl_bytes is each
+ * want's CRL bound. */
+TEST_P(ClientFetch, TheConfiguredCrlBoundIsTheWantsBound) {
+  Fx t(GetParam());
+  GCERT_Limits lim;
+  std::memset(&lim, 0, sizeof lim);
+  const Bytes crl = revb::crl("root", 1, {});
+  lim.max_crl_bytes = static_cast<uint32_t>(crl.size() - 1u);
+  t.p->ccfg.revocation_limits = &lim;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+  ASSERT_EQ(w.size(), 2u);
+  EXPECT_EQ(w[1].max_crl_bytes, crl.size() - 1u);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 1, GCERT_EVIDENCE_CRL, crl.data(), crl.size()),
+      GTLS_ERR_LIMIT);
+}
+
+/* A resumed handshake receives no chain, checks nothing and so fetches
+ * nothing, though the store still holds nothing that would decide a full
+ * one. */
+TEST_P(ClientFetch, AResumedSessionFetchesNothing) {
+  Fx t(GetParam());
+  t.p->keys = {tkey(1)};
+  t.f.failing = {kOcspUrl, kInterCrl, kRootCrl};
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  ASSERT_GE(gtls_conn_session_count(t.C()), 1u);
+  GTLS_Session * session = nullptr;
+  ASSERT_EQ(gtls_conn_session(t.C(), 0, &session), GTLS_OK);
+  const size_t logged = t.f.log.size();
+  ASSERT_EQ(t.p->again(session), GTLS_OK);
+  t.run();
+  gtls_session_free(session);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  EXPECT_EQ(report_of(t.C()).summary, GTLS_REVOCATION_RESUMED);
+  EXPECT_EQ(t.f.log.size(), logged);
+}
+
+/* The rerun decides once: an answer that leaves something more to fetch (a
+ * delegated responder's answer, whose responder's own status nothing
+ * gives) does not suspend again; what it leaves is unchecked. */
+TEST_P(ClientFetch, AHandshakeSuspendsAtMostOnce) {
+  Fx t(GetParam());
+  CertSpec rs;
+  rs.subject = "responder";
+  rs.issuer = "inter";
+  rs.key_tag = 8;
+  rs.signer_tag = 2;
+  rs.serial = 11;
+  rs.extra_exts = {revb::ocsp_signing_ext(), revb::cdp_ext({kInterCrl})};
+  const Bytes responder = make_cert(rs);
+  t.f.ocsp[kOcspUrl] = [responder, &t](const GTLS_RevocationWant & w) {
+    revb::Response resp;
+    resp.responder_name = "responder";
+    resp.signer_tag = 8;
+    resp.certs = {responder};
+    resp.singles.push_back(revb::single_for(t.k.inter, Bytes(w.cert, w.cert + w.cert_len)));
+    return revb::build(resp);
+  };
+  t.f.failing = {kInterCrl};
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u) << "not suspended again";
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_ANSWERED);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+}
+
+/* A must-staple leaf without a staple refuses at once under fetching too:
+ * no fetch could supply the staple RFC 7633 requires. */
+TEST_P(ClientFetch, AMustStapleLeafWithoutAStapleRefusesWithoutSuspending) {
+  FetchPki k({revb::must_staple_ext(), revb::aia_ext({kOcspUrl}), revb::cdp_ext({kInterCrl})});
+  Fx t(GetParam(), false, std::move(k));
+  ASSERT_EQ(t.go(), GTLS_OK);
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  expect_failed(t.C(), GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
 }
 
 /* ========================================= a server fetching for its client */
@@ -699,6 +903,22 @@ TEST_P(ServerFetch, UnavailableUnderHardAndARevokedAnswerRefuseTheClient) {
   }
 }
 
+/* The policy refuses the client after the resume: access_denied, the
+ * client refused, no ticket issued, nothing connected. */
+TEST_P(ServerFetch, APolicyRefusalAfterTheResumeRefusesTheClient) {
+  Fx t(GetParam(), true);
+  t.p->keys = {tkey(1)};
+  t.policy.verdict = 0;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  EXPECT_EQ(t.fetch_and_resume(t.S()), GTLS_ERR_POLICY);
+  expect_failed(t.S(), GTLS_ERR_POLICY, GTLS_ALERT_ACCESS_DENIED);
+  EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_REFUSED);
+  EXPECT_EQ(t.policy.calls, 1);
+  EXPECT_EQ(gtls_conn_session_count(t.C()), 0u);
+  EXPECT_FALSE(gtls_conn_is_connected(t.S()));
+}
+
 /* Under 1.2 the order already holds: the ticket follows the client's
  * Finished, and so does the suspension, so it is not sent until the
  * verdict; and refused, the server sends none at all. */
@@ -741,9 +961,37 @@ TEST(ServerFetchStream, DataThatComesWhileSuspendedIsHeldAndReadAfterTheResume) 
   EXPECT_EQ(t.p->s.got, data);
 }
 
-/* More than the application buffer holds came while suspended: what does
- * not fit waits in the connection, and a feed with no new bytes reads on. */
-TEST(ServerFetchStream, HeldDataPastTheApplicationBufferWaitsForTheNextFeed) {
+/* The client's Finished and the data it wrote right after it, in one feed:
+ * the server suspends at the Finished and holds the rest of the feed. */
+TEST(ServerFetchStream, TheClientsFinishedAndItsDataInOneFeedAreHeldTogether) {
+  Fx t(Way::Tls13, true);
+  ASSERT_EQ(t.p->build(), GTLS_OK);
+  t.p->carry(t.p->c, t.p->s, 0);  /* the ClientHello */
+  t.p->carry(t.p->s, t.p->c, 0);  /* the server's flight */
+  ASSERT_TRUE(gtls_conn_is_connected(t.C()));
+  const Bytes data = pattern(3000, 5);
+  size_t w = 0;
+  ASSERT_EQ(gtls_conn_write(t.C(), data.data(), data.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, data.size());
+  const Bytes out = stream_out(t.C());  /* Certificate to Finished, then the data */
+  size_t used = 0;
+  ASSERT_EQ(gtls_conn_stream_feed(t.S(), out.data(), out.size(), t.p->now, &used), GTLS_OK);
+  EXPECT_EQ(used, out.size());
+  ASSERT_EQ(gtls_conn_stream_consume(t.C(), out.size()), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  drain_reads(t.p->s);
+  EXPECT_TRUE(t.p->s.got.empty());
+  ASSERT_EQ(t.fetch_and_resume(t.S()), GTLS_OK) << t.why();
+  drain_reads(t.p->s);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(t.p->s.got, data);
+}
+
+/* More than the application buffer holds came while suspended, and then
+ * the client's close_notify: the resume reads all of it, past the buffer's
+ * bound (what is held is bounded already), so the end of the stream finds
+ * the closure and is clean. */
+TEST(ServerFetchStream, HeldDataPastTheApplicationBufferAndAClosureAreAllReadAtTheResume) {
   Fx t(Way::Tls13, true);
   t.p->slimits.max_app_buffer = 20000;
   t.p->auto_read = false;
@@ -757,32 +1005,49 @@ TEST(ServerFetchStream, HeldDataPastTheApplicationBufferWaitsForTheNextFeed) {
     at += w;
     t.p->carry(t.p->c, t.p->s, 0);
   }
+  ASSERT_EQ(gtls_conn_close(t.C()), GTLS_OK);
+  t.p->carry(t.p->c, t.p->s, 0);
   ASSERT_EQ(t.p->s.feed_result, GTLS_OK);
   t.f.fetch(t.S());
   ASSERT_EQ(gtls_conn_revocation_resume(t.S(), t.p->now), GTLS_OK) << t.why();
-  Bytes got;
-  for (int i = 0; i < 100 && got.size() < data.size(); i++) {
-    drain_reads(t.p->s);
-    got.insert(got.end(), t.p->s.got.begin(), t.p->s.got.end());
-    t.p->s.got.clear();
-    size_t used = 0;
-    ASSERT_EQ(gtls_conn_stream_feed(t.S(), nullptr, 0, t.p->now, &used), GTLS_OK);
-  }
-  EXPECT_EQ(got, data);
+  EXPECT_EQ(gtls_conn_stream_eof(t.S()), GTLS_OK) << "the close_notify was held and read";
+  drain_reads(t.p->s);
+  EXPECT_EQ(t.p->s.got, data);
 }
 
-/* What is held counts against max_handshake_total with the handshake: past
- * it the feed fails the connection with LIMIT. */
-TEST(ServerFetchStream, HeldBytesPastTheHandshakeBoundAreLimit) {
-  Fx t(Way::Tls13, true);
-  t.p->slimits.max_handshake_total = 16384;
-  ASSERT_EQ(t.go(), GTLS_OK);
-  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
-  const Bytes junk(20000, 0x17);
-  size_t used = 0;
-  EXPECT_EQ(gtls_conn_stream_feed(t.S(), junk.data(), junk.size(), t.p->now, &used), GTLS_ERR_LIMIT);
-  expect_failed(t.S(), GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR);
-  EXPECT_EQ(Fetcher::wanted(t.S()), 0u);
+/* What is held is bounded by max_handshake_total and max_app_buffer
+ * together, counting the records' payload: a client's first request larger
+ * than the handshake's own bound is held and read; past both it is LIMIT,
+ * with the alert this end sends for its own buffers. */
+TEST(ServerFetchStream, HeldRecordsAreBoundedByTheHandshakeAndApplicationBuffersTogether) {
+  for (int over = 0; over < 2; over++) {
+    SCOPED_TRACE(over);
+    Fx t(Way::Tls13, true);
+    t.p->slimits.max_handshake_total = 32768;
+    t.p->slimits.max_app_buffer = 65536;
+    t.p->auto_read = false;
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+    const Bytes data = pattern(over ? 120000 : 90000, 7);
+    size_t at = 0;
+    while (at < data.size() && t.p->s.feed_result == GTLS_OK) {
+      size_t w = 0;
+      ASSERT_EQ(gtls_conn_write(t.C(), data.data() + at, data.size() - at, &w), GTLS_OK);
+      at += w;
+      t.p->carry(t.p->c, t.p->s, 0);
+    }
+    if (over) {
+      EXPECT_EQ(t.p->s.feed_result, GTLS_ERR_LIMIT);
+      expect_failed(t.S(), GTLS_ERR_LIMIT, GTLS_ALERT_INTERNAL_ERROR);
+      EXPECT_EQ(Fetcher::wanted(t.S()), 0u);
+      continue;
+    }
+    ASSERT_EQ(t.p->s.feed_result, GTLS_OK);
+    t.f.fetch(t.S());
+    ASSERT_EQ(gtls_conn_revocation_resume(t.S(), t.p->now), GTLS_OK) << t.why();
+    drain_reads(t.p->s);
+    EXPECT_EQ(t.p->s.got, data);
+  }
 }
 
 /* ======================================== the scripted server, message interface */
@@ -838,15 +1103,60 @@ TEST(ClientFetchScripted, NoSuspensionBeforeTheServersFinishedVerifies) {
   EXPECT_EQ(Fetcher::wanted(bad.w.conn), 0u);
 }
 
-/* Bytes after the suspending Finished in the same feed break the rule that
- * the Finished ends its epoch, suspended or not. */
-TEST(ClientFetchScripted, BytesAfterTheFinishedInItsFeedAreUnexpected) {
+/* Bytes after the suspending Finished in the same feed are held with the
+ * rest, and judged in order once the handshake resumes: at the handshake
+ * epoch after the Finished they break the rule that it ends its epoch. */
+TEST(ClientFetchScripted, BytesAfterTheFinishedInItsFeedAreHeldAndJudgedAfterTheResume) {
   Scripted t;
   ASSERT_EQ(t.to(&SimServer::cv_msg), GTLS_OK);
   Bytes fin = t.server->fin_msg;
   fin.push_back(0x04);
-  EXPECT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, fin), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, fin), GTLS_OK);
+  EXPECT_FALSE(gtls_conn_is_failed(t.w.conn));
+  ASSERT_EQ(Fetcher::wanted(t.w.conn), 2u);
+  t.f.fetch(t.w.conn);
+  EXPECT_EQ(gtls_conn_revocation_resume(t.w.conn, t.w.now), GTLS_ERR_PROTOCOL);
   expect_failed(t.w.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+}
+
+/** A NewSessionTicket message (RFC 8446 section 4.6.1). */
+Bytes new_session_ticket() {
+  Bytes body = {0, 0, 0x0e, 0x10, 1, 2, 3, 4, 1, 9, 0, 4, 't', 'k', 't', '1', 0, 0};
+  Bytes m = {GTLS_HS_NEW_SESSION_TICKET, 0, 0, static_cast<unsigned char>(body.size())};
+  m.insert(m.end(), body.begin(), body.end());
+  return m;
+}
+
+/* A server's NewSessionTicket right behind its Finished is held while the
+ * client is suspended and taken once it has resumed. */
+TEST(ClientFetchScripted, ATicketBehindTheFinishedIsHeldAndTakenAfterTheResume) {
+  Scripted t;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.w.conn), 2u);
+  EXPECT_EQ(t.w.feed(GTLS_EPOCH_APPLICATION, new_session_ticket()), GTLS_OK);
+  EXPECT_EQ(gtls_conn_session_count(t.w.conn), 0u) << "held, not read";
+  t.f.fetch(t.w.conn);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.w.conn, t.w.now), GTLS_OK)
+      << result_name(gtls_conn_failure(t.w.conn));
+  EXPECT_TRUE(gtls_conn_is_connected(t.w.conn));
+  EXPECT_EQ(gtls_conn_session_count(t.w.conn), 1u);
+}
+
+/* The message interface holds within the same bound, counting each feed's
+ * bytes and not the framing it is kept with (each feed is charged at least
+ * five bytes): exactly the bound is held, a byte past it is LIMIT. */
+TEST(ClientFetchScripted, WhatTheMessageInterfaceHoldsIsBoundedByItsBytes) {
+  Scripted t;
+  t.w.limits.max_handshake_total = 16384;
+  t.w.limits.max_app_buffer = 16384;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.w.conn), 2u);
+  const Bytes piece(8, 0x17);
+  for (size_t i = 0; i < 32768 / piece.size(); i++) {
+    ASSERT_EQ(t.w.feed(GTLS_EPOCH_APPLICATION, piece), GTLS_OK) << i;
+  }
+  EXPECT_EQ(t.w.feed(GTLS_EPOCH_APPLICATION, Bytes(1, 0x17)), GTLS_ERR_LIMIT);
+  expect_failed(t.w.conn, GTLS_ERR_LIMIT, GTLS_ALERT_INTERNAL_ERROR);
   EXPECT_EQ(Fetcher::wanted(t.w.conn), 0u);
 }
 
@@ -943,6 +1253,73 @@ TEST(ClientFetchScripted, ADelegatedRespondersOwnStatusIsADepthOneWant) {
   EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE);
   EXPECT_EQ(r.outcome[0].fetched_signer, GTLS_FETCH_ANSWERED);
   EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+}
+
+/* A first run the budget cut short is not suspended: a delegated
+ * responder's staple costs two verifications and the budget is one, so the
+ * leaf is left unchecked for the limit, and a fetch would be for a check
+ * with nothing left to finish it. (certificate spends the budget one
+ * verification at a time, so a cut run has spent all of it.) */
+TEST(ClientFetchScripted, AFirstRunTheBudgetCutShortIsNotSuspended) {
+  Scripted t;
+  Responder d(t.k, t.k.leaf);
+  t.o.staples = {d.staple};
+  t.w.limits.max_revocation_checks = 1;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+  EXPECT_EQ(Fetcher::wanted(t.w.conn), 0u);
+  EXPECT_TRUE(gtls_conn_is_connected(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
+  EXPECT_EQ(r.checks, 1u);
+}
+
+/* A must-staple leaf whose staple comes from a delegated responder whose
+ * own status nothing local gives, beside a store answer that vouches for
+ * the leaf: the staple is pending, which must-staple cannot accept, and a
+ * fetch can settle it. The handshake suspends with a depth-1 want for the
+ * responder; the intermediate's CRL saying nothing of it makes the staple
+ * usable and the handshake connects; one that revokes it makes the staple
+ * unsatisfactory, which is bad_certificate_status_response. */
+TEST(ClientFetchScripted, AMustStapleLeafsPendingStapleIsSettledByAFetch) {
+  for (int revoked = 0; revoked < 2; revoked++) {
+    SCOPED_TRACE(revoked);
+    FetchPki k({revb::must_staple_ext()});
+    Scripted t;
+    t.k.leaf = k.leaf;
+    t.o.chain = {k.leaf, t.k.inter};
+    Responder d(t.k, k.leaf);
+    t.o.staples = {d.staple};
+    revb::Store store;
+    store.ocsp(revb::ocsp(t.k.inter, "inter", 2, k.leaf));
+    t.w.cfg.revocation_store = store.store;
+    t.w.cfg.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+    ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+    std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.w.conn);
+    ASSERT_EQ(w.size(), 1u);
+    EXPECT_EQ(w[0].depth, 1);
+    EXPECT_EQ(w[0].position, 0u);
+    EXPECT_EQ(Bytes(w[0].cert, w[0].cert + w[0].cert_len), d.cert);
+    ASSERT_EQ(w[0].url_count, 1u);
+    EXPECT_EQ(std::string(w[0].urls[0].url, w[0].urls[0].len), kInterCrl);
+    const Bytes crl = revb::crl("inter", 2,
+        revoked ? std::vector<Bytes>{revb::serial_of(d.cert)} : std::vector<Bytes>{});
+    ASSERT_EQ(gtls_conn_revocation_answer(t.w.conn, 0, GCERT_EVIDENCE_CRL, crl.data(), crl.size()),
+        GTLS_OK);
+    GTLS_Result res = gtls_conn_revocation_resume(t.w.conn, t.w.now);
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    EXPECT_EQ(r.must_staple, 1);
+    EXPECT_EQ(r.outcome[0].fetched_signer, GTLS_FETCH_ANSWERED);
+    if (revoked) {
+      EXPECT_EQ(res, GTLS_ERR_CERT_STATUS);
+      expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+    } else {
+      ASSERT_EQ(res, GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+      EXPECT_TRUE(gtls_conn_is_connected(t.w.conn));
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+      EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+    }
+  }
 }
 
 /* Each want maps to the path: its certificate is the one at its position

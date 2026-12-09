@@ -969,23 +969,32 @@ client certificates in the handshake; a server context without that is
 has proven possession of its key, and before `peer_policy`. When the local
 evidence leaves a certificate in scope undecided (unchecked under either
 mode, or a must-staple leaf whose staple waits on its delegated responder's
-status), the path check names something to fetch, fetching is on, and
-`max_revocation_checks` is not spent, the handshake suspends instead of
+status, even when the store vouches for the leaf), the path check names
+something to fetch, fetching is on, and `max_revocation_checks` is neither
+spent nor cut any certificate short, the handshake suspends instead of
 deciding. A revocation or an unsatisfactory staple the local evidence
-already shows refuses at once, since no fetched answer could undo it. A
-handshake suspends at most once: the rerun decides.
+already shows refuses at once, since no fetched answer could undo it, and
+so does a must-staple leaf with no staple at all. A handshake suspends at
+most once: the rerun decides, and what it would want fetched next is left
+unchecked.
 
 *While suspended.* `gtls_conn_revocation_wanted` lists the wants, one for
 each certificate (depth 0) or delegated OCSP responder (depth 1) whose
-status is wanted, never the anchor's:
+status is wanted, never the anchor's: at most three for each certificate,
+its own and two responders' (the one behind the answer the check reported,
+and the one behind a pending staple, which is named whatever decided the
+certificate):
 
 - `position` in `GTLS_PeerChain::path`, `depth`, the certificate, and its
   issuer: at depth 0 the next certificate of the path; at depth 1, the
-  responder's issuer when the next path certificate issued it, else none.
-- At depth 0 the DER OCSP request (RFC 6960 section 4.1), with a nonce of
-  `GCERT_OCSP_NONCE_LEN` bytes (RFC 8954) under
-  `GTLS_REVOCATION_FETCH_NONCE` or `require_nonce`, and none otherwise, as
-  RFC 5019 section 2.1 prefers. Depth 1 takes a CRL only.
+  responder's issuer when the next path certificate issued it, which it
+  always has for what the check can name here (it is given no pool of
+  other certificates), else none.
+- At depth 0 the DER OCSP request (RFC 6960 section 4.1). It carries a
+  nonce of `GCERT_OCSP_NONCE_LEN` bytes (RFC 8954) under
+  `GTLS_REVOCATION_FETCH_NONCE`, under `require_nonce`, and when a locally
+  trusted responder may answer for the certificate's issuer; otherwise
+  none, as RFC 5019 section 2.1 prefers. Depth 1 takes a CRL only.
 - The URLs the certificate names, OCSP first (authority information
   access), then CRL distribution points and delta CRLs, each marked
   `fetchable` only when its scheme is `http:` (case aside). RFC 5280 sections
@@ -994,15 +1003,23 @@ status is wanted, never the anchor's:
   and an `ldap:` one is out of this contract. Every URL is reported as
   written, so a caller can see why nothing was fetchable.
 - The bounds: `max_ocsp_bytes` is `GTLS_Limits::max_status_response_bytes`
-  at depth 0 (0 at depth 1), `max_crl_bytes` is `GCERT_CRL_BYTES_DEFAULT`.
+  at depth 0 (0 at depth 1); `max_crl_bytes` is the `max_crl_bytes` of
+  `revocation_limits` (certificate's `GCERT_Limits`, which the check is
+  also given) when set, else `GCERT_CRL_BYTES_DEFAULT`.
 
 While suspended, nothing goes out and nothing is read. Every feed, on the
 record stream and on the message interface, returns `GTLS_OK` and holds its
-bytes unread, in order; what is held counts with the handshake's own bytes
-against `max_handshake_total`, and past it the feed fails the connection
-with `GTLS_ERR_LIMIT` and `decode_error`. Bytes after the suspending message
-in the feed that carried it are `unexpected_message`, as they would be
-without fetching. A client sends neither its Finished (TLS 1.3) nor its
+bytes unread, in order, and so does whatever followed the suspending
+message in the feed that carried it: a server's NewSessionTicket or
+application data right behind its Finished, or a client's data behind its
+own, is ordinary, and is held with the rest. What is held is bounded by
+`max_handshake_total` and `max_app_buffer` together, what the handshake and
+the application buffer would have held had it been read: each record is
+counted by its payload and each message feed by its bytes, the framing
+not, and each at least five bytes (so a flood of empty records is bounded
+too). Past it the feed fails the connection with `GTLS_ERR_LIMIT` and
+`internal_error`, the alert of this end's own buffers (`max_output_bytes`),
+since the peer did nothing wrong. A client sends neither its Finished (TLS 1.3) nor its
 second flight (TLS 1.2); a server sends no NewSessionTicket under TLS 1.3,
 and under TLS 1.2 neither its ticket nor its ChangeCipherSpec and Finished:
 a ticket carries the client's identity, so none is issued before that
@@ -1013,8 +1030,11 @@ included. `gtls_conn_revocation` still says `GTLS_REVOCATION_NOT_RUN`.
 
 *Answering.* `gtls_conn_revocation_answer` hands in one DER answer for a
 want (`GCERT_EVIDENCE_OCSP`, depth 0 only, or `GCERT_EVIDENCE_CRL`), copied;
-over the want's bound it is `GTLS_ERR_LIMIT` and the want is marked
-unavailable, nothing of it kept. An answer that cannot be copied is
+over the want's bound, or past what `GTLS_Limits::max_revocation_answer_bytes`
+(64 MiB by default) leaves of all the connection's answers together, it is
+`GTLS_ERR_LIMIT` and the want is marked unavailable, nothing of it kept.
+Each answer's bound alone would not do: a path can name three wants for
+each certificate, and a server's client chooses its chain. An answer that cannot be copied is
 `GTLS_ERR_OOM` and leaves the want open and the connection suspended.
 `gtls_conn_revocation_unavailable` says nothing could be had. Each want is
 closed once. `gtls_conn_revocation_resume` is `GTLS_ERR_INVALID` while any
@@ -1029,15 +1049,24 @@ handshake finds them there and does not suspend. The verdict is then the
 tables' above: an unavailable want is a certificate without evidence,
 refused under hard as `certificate_unknown` (46) and reported unchecked
 under soft. Accepted, the handshake goes on from where it stopped, and the
-held bytes are processed in order as if they had arrived then; over the
-record stream, what does not fit the application buffer waits and is read
-by later calls to `gtls_conn_stream_feed`, one with no new bytes included.
+held bytes are processed in order as if they had arrived then, all of
+them: over the record stream the application data among them may fill the
+application buffer past `max_app_buffer` (what was held is bounded
+already), and no new bytes are taken until the caller has read below it
+again. A close_notify that was held is read then, so `gtls_conn_stream_eof`
+after the resume finds the closure. Should the rerun or the policy refuse
+a server's client, the client's authentication is refused as it is when
+the check refuses without suspending.
 The report gives each certificate's `fetched` and `fetched_signer` (none,
 answered, unavailable), and `checks` counts both runs.
 
 *The adapter contract.* What fetches is the caller's, or a separate
-adapter's; this library does no I/O, never blocks and keeps no timer. An
-adapter that fetches for these wants:
+adapter's; this library does no I/O, never blocks and keeps no timer. The
+peer sees the fetch as handshake latency, so a total fetch time well below
+the handshake timeouts peers commonly use (seconds, not tens of seconds)
+is advised. Under QUIC, which drives the message interface, the transport
+goes on acknowledging and keeping its own timers meanwhile. An adapter that
+fetches for these wants:
 
 - walks a want's URLs in order and passes over every one not `fetchable`;
 - sends an OCSP request by GET to the URL `gcert_ocsp_request_url` builds
@@ -1055,8 +1084,11 @@ adapter that fetches for these wants:
   so an adapter never marks anything good, and an answer it should not
   have trusted is refused here rather than believed.
 
-The test fetcher, `tests/fetcher.h`, is that contract over a table of
-fixtures instead of a network, and logs each GET, POST and skip.
+The test fetcher, `tests/fetcher.h`, shows the parts of that contract that
+need no network: the order of the URLs, the skips, the choice of GET or
+POST, the body bound, a failure moving on to the next URL, and handing in
+without judging. It has no HTTP, so status codes and redirects are not
+shown there; it logs each GET, POST, skip, failure and over-bound body.
 
 **NIST SP 800-52 Rev. 2, clause by clause.**
 

@@ -373,6 +373,17 @@ typedef struct GTLS_Limits {
    * as checked: soft mode goes on, hard mode refuses.
    */
   uint32_t max_revocation_checks;
+  /**
+   * Most bytes of revocation answers one connection copies in from the
+   * caller while its handshake is suspended (::gtls_conn_revocation_answer),
+   * all of them together. An answer that would pass it is ::GTLS_ERR_LIMIT
+   * and its want is marked unavailable, as for an answer over its own bound.
+   * A path can name three things to fetch for each certificate, and a
+   * server's client chooses the chain, so each answer's bound alone does not
+   * bound the whole. Default 64 MiB (one CRL at certificate's default
+   * bound). There is no zero.
+   */
+  uint32_t max_revocation_answer_bytes;
 } GTLS_Limits;
 
 /**

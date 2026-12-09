@@ -24,12 +24,16 @@
  * A test fetcher for a handshake suspended for revocation evidence: it does
  * what documentation/design.md asks of an HTTP adapter, with fixtures in
  * place of the network. For each want it takes the URLs in order, skips
- * one not marked fetchable, and for an OCSP URL with a request decides GET
- * or POST by the length of the GET URL (RFC 5019 section 5) and asks the
- * responder registered for the URL; for a CRL URL it serves the CRL
- * registered for it. A URL on the failing list fails as a timeout would. A
- * want nothing answers is marked unavailable. What it did is logged, and
- * the time it took is a delay the caller adds to its clock before resuming.
+ * one not marked fetchable (and an OCSP URL when the want has no request),
+ * and for an OCSP URL decides GET or POST by the length of the GET URL
+ * (RFC 5019 section 5) and asks the responder registered for the URL; for a
+ * CRL URL it serves the CRL registered for it. A URL on the failing list
+ * fails as a timeout or an error status would, and a body over the want's
+ * bound is given up on as the contract says, before anything is handed in;
+ * either way the next URL is tried. A want nothing answers is marked
+ * unavailable. What it did is logged, and the time it took is a delay the
+ * caller adds to its clock before resuming. It has no HTTP, so status codes
+ * and redirects are not shown here.
  */
 
 #ifndef GHOTI_IO_GTLS_TEST_FETCHER_H
@@ -57,7 +61,7 @@ struct Fetcher {
   std::map<std::string, Bytes> crl;        /* by URL */
   std::set<std::string> failing;           /* URLs that fail or time out */
   int64_t delay = 0;                       /* seconds the fetches take */
-  std::vector<std::string> log;            /* "GET <url>", "POST <url>", "FAIL <url>", "SKIP <url>" */
+  std::vector<std::string> log;            /* "GET <url>", "POST <url>", "FAIL <url>", "SKIP <url>", "OVER <url>" */
   std::vector<GTLS_Result> results;        /* what each answer or unavailable call returned, by want */
   size_t answered = 0;
   size_t unavailable = 0;
@@ -95,6 +99,7 @@ struct Fetcher {
         }
         if (u.kind == GCERT_URL_OCSP) {
           if (w.request == nullptr) {
+            log.push_back("SKIP " + url);
             continue;
           }
           const std::string get = get_url(u, w);
@@ -105,6 +110,10 @@ struct Fetcher {
             continue;
           }
           const Bytes body = it->second(w);
+          if (body.size() > w.max_ocsp_bytes) {
+            log.push_back("OVER " + url);
+            continue;
+          }
           results[i] = gtls_conn_revocation_answer(conn, i, GCERT_EVIDENCE_OCSP, body.data(),
               body.size());
           done = true;
@@ -112,6 +121,10 @@ struct Fetcher {
           log.push_back("GET " + url);
           auto it = crl.find(url);
           if (it == crl.end()) {
+            continue;
+          }
+          if (it->second.size() > w.max_crl_bytes) {
+            log.push_back("OVER " + url);
             continue;
           }
           results[i] = gtls_conn_revocation_answer(conn, i, GCERT_EVIDENCE_CRL, it->second.data(),

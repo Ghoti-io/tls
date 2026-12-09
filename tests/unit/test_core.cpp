@@ -75,6 +75,7 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_post_handshake_auth, 16u);
   EXPECT_EQ(limits.max_status_response_bytes, 16384u);
   EXPECT_EQ(limits.max_revocation_checks, 64u);
+  EXPECT_EQ(limits.max_revocation_answer_bytes, 64u * 1024u * 1024u);
 }
 
 /* max_status_responses left at 0 follows max_certificates as resolved, not
@@ -159,6 +160,7 @@ const LimitField kLimitFields[] = {
     {"max_status_response_bytes", &GTLS_Limits::max_status_response_bytes, false},
     {"max_status_responses", &GTLS_Limits::max_status_responses, false},
     {"max_revocation_checks", &GTLS_Limits::max_revocation_checks, false},
+    {"max_revocation_answer_bytes", &GTLS_Limits::max_revocation_answer_bytes, false},
 };
 
 }  // namespace

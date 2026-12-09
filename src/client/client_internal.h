@@ -163,6 +163,8 @@ struct GTLS_Context {
   GTLS_RevocationScope revocation_scope;
   GTLS_RevocationFetch revocation_fetch;
   GCERT_RevocationPolicy revocation_policy;
+  GCERT_Limits revocation_limits;   /* GTLS_ContextConfig::revocation_limits, copied */
+  int has_revocation_limits;
   GCERT_RevocationStore * revocation_store;
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count;
@@ -515,11 +517,15 @@ struct GTLS_Conn {
    * fed is held: @p held_msg the message interface's feeds, each as its
    * epoch (one byte), its length (four, big-endian) and its bytes; and
    * @p held_rec the stream interface's bytes, as they came. Both are
-   * replayed in order once the handshake resumes; what a full application
-   * buffer leaves of @p held_rec waits for the next ::gtls_conn_stream_feed. */
+   * replayed in order once the handshake resumes, all of it (gtls_conn_hold
+   * bounds what that can put in the application buffer). @p held_charge is
+   * what is held as gtls_conn_hold counts it, and @p held_mark the offset in
+   * @p held_rec of the next record header it has not yet counted. */
   struct GTLS_RevWait * rev_wait;
   GTLS_Buf held_msg;
   GTLS_Buf held_rec;
+  size_t held_charge;
+  size_t held_mark;
   /* What this end stapled to the chain it sent (gtls_conn_staple_report),
    * and whether the peer asked: a server's ClientHello offered an ocsp
    * status_request; a client's handshake CertificateRequest carried
@@ -736,16 +742,24 @@ GTLS_Result gtls_server_client_refused(GTLS_Conn * c, GTLS_Result result);
 /**
  * 1 when the handshake is suspended for revocation evidence. While it is,
  * ::gtls_conn_hold keeps what is fed (@p epoch is the message interface's,
- * or GTLS_EPOCH_COUNT for the stream's bytes) within
- * GTLS_Limits::max_handshake_total, and fails the connection past it.
+ * or GTLS_EPOCH_COUNT for the stream's bytes), counting each message
+ * feed's bytes and each record's payload, never less than
+ * GTLS_HOLD_CHARGE_MIN for one, and fails the connection with
+ * GTLS_ERR_LIMIT and internal_error once that passes
+ * ::gtls_conn_hold_bound. ::gtls_conn_hold_room is what the buffers may
+ * hold with the framing.
  */
+#define GTLS_HOLD_CHARGE_MIN 5u
 int gtls_conn_suspended(const GTLS_Conn * c);
 GTLS_Result gtls_conn_hold(GTLS_Conn * c, unsigned epoch, const unsigned char * data,
     size_t len);
+size_t gtls_conn_hold_bound(const GTLS_Conn * c);
+size_t gtls_conn_hold_room(const GTLS_Conn * c);
 
 /**
  * Feed what the stream interface held while the handshake was suspended,
- * as far as the application buffer has room (stream.c).
+ * all of it, the application buffer's bound lifted while it does: what was
+ * held is already bounded (stream.c).
  */
 GTLS_Result gtls_stream_replay_held(GTLS_Conn * c, int64_t now);
 

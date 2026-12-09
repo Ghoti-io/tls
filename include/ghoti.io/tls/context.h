@@ -876,12 +876,21 @@ typedef struct GTLS_ContextConfig {
    * else is ::GTLS_ERR_INVALID. On, the check runs at the same point, and
    * when it leaves a certificate in scope without a usable answer (and
    * neither refused the handshake at once nor spent the whole of
-   * ::GTLS_Limits::max_revocation_checks) the handshake is suspended there:
+   * ::GTLS_Limits::max_revocation_checks, nor been cut short by it) the
+   * handshake is suspended there:
    * see ::gtls_conn_revocation_wanted. Once per handshake: what the answers
    * leave undecided is then what ::revocation_mode says. The library does
    * no I/O; documentation/design.md gives the contract a fetcher follows.
    */
   GTLS_RevocationFetch revocation_fetch;
+  /**
+   * certificate's limits for the revocation check
+   * (GCERT_RevocationCheck::limits), copied when the context is made. NULL,
+   * the default: certificate's defaults. Its GCERT_Limits::max_crl_bytes (0:
+   * GCERT_CRL_BYTES_DEFAULT) is also the largest CRL a suspended handshake
+   * takes from the caller (::GTLS_RevocationWant::max_crl_bytes).
+   */
+  const GCERT_Limits * revocation_limits;
   /** @} */
   /**
    * OCSP responses this end staples for its own certificates (status.h).

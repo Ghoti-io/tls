@@ -223,10 +223,11 @@ GTLS_Result gtls_conn_alloc(const GTLS_Context * context, GTLS_Conn ** out) {
       c->limits.max_app_buffer > GTLS_RECORD_PLAIN_MAX
           ? c->limits.max_app_buffer
           : GTLS_RECORD_PLAIN_MAX);
-  /* What is fed while the handshake is suspended for revocation evidence,
-   * bounded with the handshake (gtls_conn_hold). */
-  gtls_buf_init(&c->held_msg, allocator, c->limits.max_handshake_total);
-  gtls_buf_init(&c->held_rec, allocator, c->limits.max_handshake_total);
+  /* What is fed while the handshake is suspended for revocation evidence:
+   * gtls_conn_hold bounds what it counts, and the framing beside that is at
+   * most as much again. */
+  gtls_buf_init(&c->held_msg, allocator, gtls_conn_hold_room(c));
+  gtls_buf_init(&c->held_rec, allocator, gtls_conn_hold_room(c));
   /* Sized when early data is offered or accepted: nothing before then. */
   gtls_buf_init(&c->early_in, allocator, 0);
   gtls_buf_init(&c->early_sent, allocator, 0);
@@ -2566,11 +2567,11 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
       return result;
     }
     if (gtls_conn_suspended(c)) {
-      /* The message suspended the handshake for revocation evidence. Each
-       * message that can (a client's server Finished or ServerHelloDone, a
-       * server's client Finished) ends its epoch or its flight, so by the
-       * rule below nothing may follow it in its feed, suspended or not. */
-      return len > 0 ? gtls_conn_unexpected(c) : GTLS_OK;
+      /* The message suspended the handshake for revocation evidence. What
+       * follows it in this feed is held with everything fed later, and
+       * judged in order once the handshake resumes, by the rule below
+       * among the rest. */
+      return len > 0 ? gtls_conn_hold(c, (unsigned)epoch, p, len) : GTLS_OK;
     }
     /* A message that moves the keys on, or that ends the first flight,
      * must be the last of its epoch (RFC 8446 section 5.1 and RFC 9001
