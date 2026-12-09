@@ -42,6 +42,11 @@ carries the identity, and this library's server asks a `gnutls-cli
 alert of its own (decode_error for a missing TLS 1.2 certificate, and
 access_denied for every chain it does not trust) the case pins it and says so.
 
+OCSP stapling in both directions and versions (population_revocation):
+gnutls-serv --ocsp-response staples a good, a revoked and a stale response to
+this library's client, and gnutls-cli --ocsp --save-ocsp asks this library's
+server, which staples from its status store, on interop.py's revocation PKI.
+
 Two things GnuTLS can do that this library does not are cases too, with the
 refusal they meet: gnutls-serv asks for a client certificate unless told not
 to (-a), and gnutls-cli renegotiates when asked (-e). What GnuTLS has no
@@ -82,8 +87,8 @@ DIFFERENCES = os.path.join(HERE, "DIFFERENCES.gnutls")
 IMAGE = os.environ.get("GHOTI_TLS_GNUTLS_IMAGE", "localhost/ghoti-tls-oracle-gnutls:3.8.9")
 PIN = "GnuTLS 3.8.9 nettle 3.10.1"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 215   # cases a full run must have run
-PASS_FLOOR = 166         # and how many of them must have interoperated
+POPULATION_FLOOR = 227   # cases a full run must have run
+PASS_FLOOR = 172         # and how many of them must have interoperated
 KINDS = base.KINDS
 
 # Priority strings. Each case's string is one of these with its own additions; the run prints it.
@@ -137,7 +142,8 @@ class Case:
                  suite=None, group=None, scheme=None, alpn="", retried=0, resumed=None, key_update=False,
                  renegotiate=False, our_alert=None, peer_alert=None, theirs_has=(), ours_has=(),
                  cert_request=False, server_name=None, verify_name=None, declared=None, client_id=None,
-                 client_auth=None, client_ca=None, pha=False, expect_auth=None):
+                 client_auth=None, client_ca=None, pha=False, expect_auth=None, rev_leaf=None, staple=None,
+                 rev_has=(), saved=None):
         self.role = role                # "client": our client, gnutls-serv; "server": our server, gnutls-cli
         self.name = "%s/%s" % (role, name)
         self.version = version          # what must be negotiated: "13" or "12"; for a refusal, what is tried
@@ -171,6 +177,18 @@ class Case:
         self.client_ca = client_ca or (base.ca_of(client_id) if client_id else "client")
         self.pha = pha
         self.expect_auth = expect_auth
+        # Revocation and OCSP stapling (population_revocation), on interop.py's revocation PKI: the
+        # server's leaf there, the OCSP response the server staples (gnutls-serv --ocsp-response, or this
+        # library's --staple), what this library's revocation line must hold (as interop.py's Case),
+        # and, for gnutls-cli, the response it must have saved (--save-ocsp): a fixture's name, or ""
+        # for none.
+        self.rev_leaf = rev_leaf
+        self.staple = staple
+        self.rev_has = [t if isinstance(t, tuple) else (1, t) for t in rev_has]
+        self.rev_resume = False
+        self.saved = saved
+        if rev_leaf:
+            self.server_name = base.REV_NAME
 
 
 def population():
@@ -179,6 +197,44 @@ def population():
         cases += population13(role)
         cases += population12(role)
     cases += population_client_auth()
+    cases += population_revocation()
+    return cases
+
+
+def population_revocation():
+    """OCSP stapling against GnuTLS, in both directions and versions. gnutls-serv --ocsp-response
+    staples a good, a revoked and a stale response to this library's client, which must take the
+    first and refuse the others with certificate_revoked and bad_certificate_status_response;
+    gnutls-cli --ocsp asks this library's server, which staples from its status store, and must
+    trust the good response and refuse the revoked one, and the response it saves must be the
+    fixture's bytes; and a gnutls-cli that is stapled nothing saves nothing.
+
+    gnutls-serv will not load a revoked or stale response unless told to ignore what it finds
+    (--ignore-ocsp-response-errors), so those cases say so. The no-staple case is asked without
+    --ocsp: with nothing stapled, gnutls-cli --ocsp looks for a responder to ask (the certificates
+    name none, and the harness must never fetch), and refuses the chain when it finds none."""
+    cases = []
+    for v, pri in (("13", P13), ("12", P12)):
+        def c(role, name, **kw):
+            kw.setdefault("version", v)
+            kw.setdefault("priority", pri)
+            kw.setdefault("rev_leaf", "server-good")
+            kw["ours"] = (["--versions", "12"] if v == "12" else []) + list(kw.get("ours", []))
+            cases.append(Case(role, "tls%s-rev-%s" % (v, name), **kw))
+        ignore = ["--ignore-ocsp-response-errors"]
+        c("client", "staple-good", staple="server-good", rev_has=["path=good:staple:1:0,"])
+        c("client", "staple-revoked", rev_leaf="server-revoked", staple="server-revoked", theirs=ignore,
+          expect="refuse", our_alert=44, rev_has=["path=revoked:staple:1:0,"])
+        c("client", "staple-stale", staple="server-good-stale", theirs=ignore, expect="refuse", our_alert=113,
+          rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        c("server", "staple-good", staple="server-good", theirs=["--ocsp"], saved="server-good",
+          theirs_has=["Certificate Status: good"], rev_has=["staple_asked=1", "sent=sent:good,none-held:-"])
+        # GnuTLS refuses the chain its staple revokes with bad_certificate (OpenSSL with
+        # certificate_revoked): its choice of alert; that it refused, and why, is the evidence.
+        c("server", "staple-revoked", rev_leaf="server-revoked", staple="server-revoked", theirs=["--ocsp"],
+          saved="server-revoked", expect="refuse", peer_alert=42,
+          theirs_has=["The certificate was revoked via OCSP"], rev_has=["sent=sent:revoked,none-held:-"])
+        c("server", "staple-none", saved="", rev_has=["staple_asked=1", "sent=no-store:-,no-store:-"])
     return cases
 
 
@@ -459,7 +515,117 @@ class Outcome:
         self.every = []   # this library's result line for each connection
 
 
+def run_rev_case(case, echo, pems):
+    """A case of population_revocation."""
+    port = base.free_port()
+    name = container_name()
+    mount = "%s:/pki:ro,z" % pems
+    now = str(int(time.time()))
+    if case.staple == "server-good-stale":
+        # A day after the stale response's thisUpdate, so it is stale however recently it was made.
+        now = str(base.ocsp_this_update(os.path.join(base.REV, case.staple + ".ocsp")) + 86400)
+    rev = base.REV
+    if case.role == "client":
+        srv = ["gnutls-serv", "--echo", "-p", str(port), "--x509certfile", "/pki/rev-%s-chain.pem" % case.rev_leaf,
+               "--x509keyfile", "/pki/rev-%s.key" % case.rev_leaf, "--priority", case.priority, "-a"]
+        if case.staple:
+            srv += ["--ocsp-response", "/pki/rev-%s.ocsp" % case.staple]
+        srv += case.theirs
+        out = tempfile.NamedTemporaryFile(prefix="gtls-gnutls-serv.", delete=False)
+        proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE] + srv,
+                                stdout=out, stderr=subprocess.STDOUT)
+        try:
+            if not base.wait_listening(port, proc):
+                return Outcome(False, "gnutls-serv did not start listening")
+            ours = [echo, "client", "--server-name", base.REV_NAME, "--time", now,
+                    "--ca", os.path.join(rev, "root.der")] + case.ours + ["127.0.0.1", str(port)]
+            try:
+                r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+                ours_text, rc = r.stdout + r.stderr, r.returncode
+            except subprocess.TimeoutExpired:
+                ours_text, rc = "(our client was still waiting)", 1
+        finally:
+            subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            out.close()
+        with open(out.name, errors="replace") as f:
+            theirs = f.read()
+        os.unlink(out.name)
+        o = Outcome(rc == 0, "" if rc == 0 else ours_text.replace("\n", " ").strip(), ours_text, theirs)
+        o.every = [base.parse_ours(ours_text, i) for i in range(len(re.findall(r"^ok suite=", ours_text, re.M)))]
+        return o
+
+    # gnutls-cli dials; this library serves, stapling from its status store.
+    work = tempfile.mkdtemp(prefix="gtls-gnutls-work.")
+    ours = [echo, "server", "--time", now, "--chain", os.path.join(rev, case.rev_leaf + ".der")]
+    if case.staple:
+        ours += ["--staple", os.path.join(rev, case.staple + ".ocsp")]
+    ours += ["--chain", os.path.join(rev, "inter.der"), "--key", os.path.join(rev, case.rev_leaf + ".pkcs8")]
+    ours += case.ours + [str(port)]
+    ours_proc = subprocess.Popen(ours, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err, theirs = "", "", ""
+    try:
+        if not base.wait_listening(port, ours_proc):
+            out, err = ours_proc.communicate(timeout=5) if ours_proc.poll() is not None else ("", "")
+            return Outcome(False, "our server did not start listening: " + (out + err).replace("\n", " "))
+        cli = ["gnutls-cli", "-V", "-p", str(port), "--x509cafile", "/pki/rev-root.pem",
+               "--sni-hostname", base.REV_NAME, "--verify-hostname", base.REV_NAME, "--priority", case.priority,
+               "--save-ocsp", "/work/saved.der"] + case.theirs + ["127.0.0.1"]
+        typist = base.Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
+                              "-v", "%s:/work:z" % work, IMAGE] + cli)
+        pat = re.compile(r"Simple Client Mode:[\s\S]*Received\[\d+\]: hello")
+        base.type_and_wait(typist, [("hello", lambda t: pat.search(t) is not None)])
+        theirs = typist.finish()
+        try:
+            out, err = ours_proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            ours_proc.kill()
+            out, err = ours_proc.communicate()
+            err += "\n(our server was still waiting)"
+        saved_path = os.path.join(work, "saved.der")
+        saved = open(saved_path, "rb").read() if os.path.exists(saved_path) else b""
+    finally:
+        subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+        if ours_proc.poll() is None:
+            ours_proc.kill()
+            ours_proc.wait()
+        shutil.rmtree(work, ignore_errors=True)
+    ours_text = out + err
+    if ours_proc.returncode != 0:
+        o = Outcome(False, ours_text.replace("\n", " ").strip() + " | gnutls: " + theirs.replace("\n", " ")[-300:],
+                    ours_text, theirs)
+    else:
+        o = Outcome(True, "", ours_text, theirs)
+        o.every = [base.parse_ours(out, i) for i in range(len(re.findall(r"^ok suite=", out, re.M)))]
+        if "Received[5]: hello" not in theirs and "Received[6]: hello" not in theirs:
+            o.ok = False
+            o.detail = "the echo did not come back to gnutls-cli: " + theirs.replace("\n", " ")[-300:]
+    o.saved = saved
+    return o
+
+
+def check_saved(case, o):
+    """The response gnutls-cli saved (--save-ocsp) must be the fixture's bytes, or nothing."""
+    if case.saved is None:
+        return []
+    want = b""
+    if case.saved:
+        with open(os.path.join(base.REV, case.saved + ".ocsp"), "rb") as f:
+            want = f.read()
+    got = getattr(o, "saved", b"")
+    if got != want:
+        return ["gnutls-cli saved %d bytes of OCSP response, wanted %s" % (
+            len(got), "the %d bytes of %s.ocsp" % (len(want), case.saved) if want else "none")]
+    return []
+
+
 def run_case(case, echo, pems):
+    if case.rev_leaf:
+        return run_rev_case(case, echo, pems)
     port = base.free_port()
     name = container_name()
     mount = "%s:/pki:ro,z" % pems
@@ -699,6 +865,9 @@ def judge(case, o):
         for text in case.ours_has:
             if text not in o.ours_text:
                 return "fail", "our output does not contain %r: %s" % (text, o.detail[:200])
+        rev_errors = base.check_rev(case, o) + check_saved(case, o)
+        if rev_errors:
+            return "fail", "; ".join(rev_errors)
         if case.expect_auth is not None:
             m = re.search(r"peer_alert=\d+ auth=(\d+)", o.ours_text)
             if not m or int(m.group(1)) != case.expect_auth:
@@ -721,6 +890,7 @@ def judge(case, o):
             errors.append("GnuTLS's output does not contain %r" % text)
     if case.expect_auth is not None:
         base.check_client_auth(case, o, errors, verified=client_verified)
+    errors += base.check_rev(case, o) + check_saved(case, o)
     if errors:
         return "fail", "; ".join(errors)
     return "pass", ""
@@ -784,6 +954,17 @@ PLANTS = {
     "client-resumed-identity": ("client-resumed-identity", ["client/tls13-clientauth-resume-require",
                                                             "client/tls12-clientauth-resume-require"]),
     "pha-server-transcript": ("pha-server-transcript", ["server/tls13-pha-require-ed", "server/tls13-pha-require-rsa"]),
+    # Revocation and OCSP stapling (population_revocation).
+    "staples-not-read": ("staples-not-read", ["client/tls13-rev-staple-good", "client/tls12-rev-staple-good"]),
+    "client-accepts-revoked": ("client-accepts-revoked", ["client/tls13-rev-staple-revoked",
+                                                          "client/tls12-rev-staple-revoked"]),
+    "bad-staple-accepted": ("bad-staple-accepted", ["client/tls13-rev-staple-stale", "client/tls12-rev-staple-stale"]),
+    "staple-reported-not-sent": ("staple-reported-not-sent", ["server/tls13-rev-staple-good",
+                                                              "server/tls12-rev-staple-good"]),
+    "revoked-staple-withheld": ("revoked-staple-withheld", ["server/tls13-rev-staple-revoked",
+                                                            "server/tls12-rev-staple-revoked"]),
+    "tls12-no-certificate-status": ("tls12-no-certificate-status", ["server/tls12-rev-staple-good"]),
+    "no-store-misreported": ("no-store-misreported", ["server/tls13-rev-staple-none", "server/tls12-rev-staple-none"]),
 }
 
 

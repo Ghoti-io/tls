@@ -4827,10 +4827,10 @@ UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-DTLS-TLS1
 UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-DTLS-TLS12
 UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-QUIC-TLS13
-UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-TLS-TLS1
-UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-TLS-TLS11
-UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-TLS-TLS12
-UNIMPLEMENTED	ExtensionTrailingData-StatusRequest-Client-TLS-TLS13
+FAIL	ExtensionTrailingData-StatusRequest-Client-TLS-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	ExtensionTrailingData-StatusRequest-Client-TLS-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	ExtensionTrailingData-StatusRequest-Client-TLS-TLS12
+FAIL	ExtensionTrailingData-StatusRequest-Client-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 UNIMPLEMENTED	ExtensionTrailingData-TrustAnchors-Certificate-Client-DTLS-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-TrustAnchors-Certificate-Client-QUIC-TLS13
 UNIMPLEMENTED	ExtensionTrailingData-TrustAnchors-Certificate-Client-TLS-TLS13
@@ -5274,22 +5274,22 @@ UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Sync
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Async
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Async-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Sync
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Sync-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS1-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Async
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Async-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Sync
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Sync-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS11-TLS-Sync-SplitHandshakeRecords
+FAIL	OCSPStapling-Client-TLS1-TLS-Async	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Sync	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS1-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Async	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Sync	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	OCSPStapling-Client-TLS11-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Async
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Async-PackHandshake
@@ -5298,14 +5298,14 @@ UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Sync
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS12-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Async
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Async-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Sync
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Sync-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS12-TLS-Sync-SplitHandshakeRecords
+FAIL	OCSPStapling-Client-TLS12-TLS-Async	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Sync	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS12-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-DTLS-Async
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-DTLS-Async-PackHandshake
@@ -5316,14 +5316,14 @@ UNIMPLEMENTED	OCSPStapling-Client-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-QUIC-Async
 UNIMPLEMENTED	OCSPStapling-Client-TLS13-QUIC-Sync
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Async
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Sync
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	OCSPStapling-Client-TLS13-TLS-Sync-SplitHandshakeRecords
+FAIL	OCSPStapling-Client-TLS13-TLS-Async	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Sync	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
+FAIL	OCSPStapling-Client-TLS13-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
 UNIMPLEMENTED	OCSPStapling-Server-TLS1-DTLS-Async
 UNIMPLEMENTED	OCSPStapling-Server-TLS1-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	OCSPStapling-Server-TLS1-DTLS-Async-PackHandshake
@@ -5870,10 +5870,10 @@ UNIMPLEMENTED	RejectEmptyOCSPResponse-DTLS-TLS1
 UNIMPLEMENTED	RejectEmptyOCSPResponse-DTLS-TLS12
 UNIMPLEMENTED	RejectEmptyOCSPResponse-DTLS-TLS13
 UNIMPLEMENTED	RejectEmptyOCSPResponse-QUIC-TLS13
-UNIMPLEMENTED	RejectEmptyOCSPResponse-TLS-TLS1
-UNIMPLEMENTED	RejectEmptyOCSPResponse-TLS-TLS11
-UNIMPLEMENTED	RejectEmptyOCSPResponse-TLS-TLS12
-UNIMPLEMENTED	RejectEmptyOCSPResponse-TLS-TLS13
+FAIL	RejectEmptyOCSPResponse-TLS-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+FAIL	RejectEmptyOCSPResponse-TLS-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
+PASS	RejectEmptyOCSPResponse-TLS-TLS12
+FAIL	RejectEmptyOCSPResponse-TLS-TLS13	wrong error: gtls: result=GTLS_ERR_CORRUPT sent=decode_error received=none; exit status 1
 FAIL	RejectPSSKeyType-Client-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	RejectPSSKeyType-Client-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	RejectPSSKeyType-Client-TLS12
@@ -6118,7 +6118,7 @@ PASS	SendEmptyRecords-Async
 PASS	SendEmptyRecords-Pass
 UNIMPLEMENTED	SendEmptySessionTicket-TLS12
 PASS	SendEmptySessionTicket-TLS13
-UNIMPLEMENTED	SendExtensionOnClientCertificate-TLS13
+FAIL	SendExtensionOnClientCertificate-TLS13	wrong error: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate received=none; exit status 1
 UNIMPLEMENTED	SendFallbackSCSV
 UNIMPLEMENTED	SendHalfHelloRequest-TLS-Async
 UNIMPLEMENTED	SendHalfHelloRequest-TLS-Async-ImplicitHandshake
@@ -6134,7 +6134,7 @@ PASS	SendInvalidRecordType
 UNIMPLEMENTED	SendInvalidRecordType-DTLS
 UNIMPLEMENTED	SendNoClientCertificateExtensions-TLS13
 UNIMPLEMENTED	SendNoExtensionsOnIntermediate-TLS13
-UNIMPLEMENTED	SendOCSPResponseOnResume-TLS12
+FAIL	SendOCSPResponseOnResume-TLS12	failure: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
 PASS	SendPostHandshakeChangeCipherSpec-TLS13
 FAIL	SendReceiveIntermediate-Client-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	SendReceiveIntermediate-Client-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
@@ -6156,7 +6156,7 @@ PASS	SendSNIWarningAlert
 UNIMPLEMENTED	SendSplitAlert-Async
 UNIMPLEMENTED	SendSplitAlert-Sync
 PASS	SendUnknownExtensionOnCertificate-TLS13
-PASS	SendUnsolicitedOCSPOnCertificate-TLS13
+FAIL	SendUnsolicitedOCSPOnCertificate-TLS13	wrong error: gtls: result=GTLS_ERR_CERT_STATUS sent=bad_certificate_status_response received=none; exit status 1
 PASS	SendUnsolicitedSCTOnCertificate-TLS13
 PASS	SendUserCanceledAlerts-TLS13
 PASS	SendUserCanceledAlerts-TooMany-TLS13
@@ -6728,22 +6728,22 @@ UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-DTLS-Sync
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Async
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Async-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Sync
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS1-TLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Async
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Async-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Sync
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS11-TLS-Sync-SplitHandshakeRecords
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Async	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Sync	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS1-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Async	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Async-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Async-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Async-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Sync	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Sync-ImplicitHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Sync-PackHandshake	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
+FAIL	ServerOCSPCallback-Decline-TLS11-TLS-Sync-SplitHandshakeRecords	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Async
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Async-PackHandshake
@@ -6752,14 +6752,14 @@ UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Sync
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-DTLS-Sync-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Async
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Async-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Sync
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS12-TLS-Sync-SplitHandshakeRecords
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Async
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Async-ImplicitHandshake
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Async-PackHandshake
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Async-SplitHandshakeRecords
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Sync
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Sync-ImplicitHandshake
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Sync-PackHandshake
+PASS	ServerOCSPCallback-Decline-TLS12-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-DTLS-Async
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-DTLS-Async-PackHandshake
@@ -6770,14 +6770,14 @@ UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-DTLS-Sync-PackHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-DTLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-QUIC-Async
 UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-QUIC-Sync
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Async
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Async-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Async-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Async-SplitHandshakeRecords
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Sync
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Sync-ImplicitHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Sync-PackHandshake
-UNIMPLEMENTED	ServerOCSPCallback-Decline-TLS13-TLS-Sync-SplitHandshakeRecords
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Async
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Async-ImplicitHandshake
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Async-PackHandshake
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Async-SplitHandshakeRecords
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Sync
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Sync-ImplicitHandshake
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Sync-PackHandshake
+PASS	ServerOCSPCallback-Decline-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ServerOCSPCallback-Fail-TLS1-DTLS-Async
 UNIMPLEMENTED	ServerOCSPCallback-Fail-TLS1-DTLS-Async-ImplicitHandshake
 UNIMPLEMENTED	ServerOCSPCallback-Fail-TLS1-DTLS-Async-PackHandshake
@@ -7790,7 +7790,7 @@ PASS	TrailingKeyShareData-TLS13
 UNIMPLEMENTED	TrailingMessageData-CertificateRequest-DTLS
 PASS	TrailingMessageData-CertificateRequest-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateStatus-DTLS
-UNIMPLEMENTED	TrailingMessageData-CertificateStatus-TLS
+PASS	TrailingMessageData-CertificateStatus-TLS
 UNIMPLEMENTED	TrailingMessageData-CertificateVerify-DTLS
 PASS	TrailingMessageData-CertificateVerify-TLS
 UNIMPLEMENTED	TrailingMessageData-ChannelID-TLS
@@ -8059,7 +8059,7 @@ UNIMPLEMENTED	VersionTooLow-DTLS
 UNIMPLEMENTED	WrongMessageType-CertificateRequest-DTLS
 PASS	WrongMessageType-CertificateRequest-TLS
 UNIMPLEMENTED	WrongMessageType-CertificateStatus-DTLS
-UNIMPLEMENTED	WrongMessageType-CertificateStatus-TLS
+PASS	WrongMessageType-CertificateStatus-TLS
 UNIMPLEMENTED	WrongMessageType-CertificateVerify-DTLS
 PASS	WrongMessageType-CertificateVerify-TLS
 UNIMPLEMENTED	WrongMessageType-ChannelID-TLS

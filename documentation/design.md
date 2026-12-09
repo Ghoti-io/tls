@@ -44,7 +44,7 @@ accepts.
 | Document | What | Deviation |
 | --- | --- | --- |
 | RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); post-handshake client authentication (4.6.2) over the record stream, off unless both ends set it ([Post-handshake authentication](#post-handshake-authentication)); no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
-| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)) | no other extension of that RFC; a server staples nothing yet and passes the extension over |
+| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)); a server acknowledges it and staples from its status store ([OCSP stapling](#ocsp-stapling)) | no other extension of that RFC |
 | RFC 7633 | must-staple: a client refuses a leaf whose TLS feature extension lists `status_request` without a satisfactory staple for it in that handshake (section 4.3.3; `certificate`'s path check applies section 4.2.2 between a certificate and its issuer) | section 4.2.3.1's allowance (evidence from elsewhere standing in for the staple) is not taken |
 | RFC 6961 | `status_request_v2` is named, so that tests can send it | deliberately not read in either role: RFC 8446 section 4.4.2.1 says a TLS 1.3 server must not act on it, and a TLS 1.2 server passes it over too; the server's flight is byte-identical with and without it |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
@@ -2557,6 +2557,54 @@ that sends a ticket to a client that did not ask; `resume-sni` and
 `resume-key-name` break the 1.2 cases beside the 1.3 ones. The rotated-key case
 has no plant of its own, as in 1.3: the key name and the AEAD refuse it alike.
 
+**Revocation and OCSP stapling are in the population, in both roles and both
+versions** (59 cases, 29 per version and one resumption). They run on a PKI of
+their own, `tests/data/revocation-oracle`, which
+`tools/oracle/make-revocation-pki.sh` makes with OpenSSL in the same image
+(nothing is fetched; its `SOURCE` lists every file): a root, an intermediate
+and an intermediate the root's CRL revokes; good, revoked and must-staple
+server leaves and a server leaf under the revoked intermediate; good and
+revoked client leaves; the intermediate's OCSP responses (good, revoked, stale
+ten minutes after it was made, and unknown) and the three CAs' CRLs. The
+harness reads every time it needs from the files, so the fixtures may be made
+again on any date. This library's client, against `s_server -status_file`,
+takes a good staple and refuses a revoked one with `certificate_revoked`, a
+stale, unknown or other certificate's one, and a must-staple leaf with none,
+with `bad_certificate_status_response`; with no staple it completes in the
+soft mode and refuses with `certificate_unknown` in the hard one, unless the
+store's CRL settles the leaf (in the path scope the intermediate must be
+settled too, and in the leaf scope it is not checked); and the store's CRLs
+refuse a revoked leaf and a revoked intermediate. Its server, against
+`s_client -status`, staples the store's response for its leaf (good or
+revoked, which `s_client` shows), withholds a stale one, sends nothing to a
+client that did not ask or from a context with no store, sends a must-staple
+leaf's staple and reports the miss when it has none, and sends no
+CertificateStatus on a TLS 1.2 resumption. In both roles a revoked client
+certificate is refused with `certificate_revoked`, by this library's server
+from its store and by `s_server -crl_check_all`, and `s_client
+-crl_check_all` refuses this library's server when the CRLs revoke its leaf or
+its intermediate. Each case reads both ends' revocation report as
+`examples/echo` prints it (the summary, the result, each path certificate's
+status, source and staple, and what the server stapled), beside OpenSSL's own
+(`OCSP Response Status`, `Cert Status: good` or `revoked`, `OCSP response: no
+response sent`, its verify error and the alert it sent or received). An
+OpenSSL client cannot staple its own status in TLS 1.3 (`s_client` has no
+option for it), so a client's staple is measured by the unit tests alone, and
+`tools/oracle/DIFFERENCES` says so. Fifteen interop plants are for it: a stale
+staple sent, a revoked one withheld, the TLS 1.2 CertificateStatus left out, a
+staple sent unasked, a staple reported but not sent, a must-staple miss not
+reported, a context without a store reported as holding nothing, a revoked
+leaf taken by the client and a revoked client certificate by the server, an
+unsatisfactory staple taken, must-staple not enforced, the soft and hard
+modes swapped, the scope ignored, and the staples or the evidence store not
+read. Every revocation case is broken by one of them except the three in
+which OpenSSL is the one that judges the chain (a revoked client certificate
+refused by `s_server`, and a revoked server leaf or intermediate refused by
+`s_client`), whose reason says so. With them the population is 357 cases (174
+with this library as the client, 183 as the server), of which 284
+interoperate and 73 are refused for their declared reasons, and those are the
+floors.
+
 A refusal is judged on **this side's own result**, not on a string: the case
 says which alert the library sent (or was sent), and a different alert, or the
 right alert for the wrong reason, fails. A full run has a floor on the cases that
@@ -2589,10 +2637,20 @@ extended master secret (`%NO_SESSION_HASH`), TLS 1.1, no common suite, group,
 scheme or ALPN protocol, a name that does not match, a server that requires the
 name it serves (`--sni-hostname-fatal`), and `gnutls-cli -e`, which
 renegotiates and meets four `no_renegotiation` warnings and then
-`unexpected_message` once `max_renegotiations` is spent. A full run is 162
-cases (83 with this library as the client, 79 as the server), of which 129
-interoperate and 33 are refused for their declared reasons. There are two
-floors: a full run must run 162 cases, and 129 of them must interoperate;
+`unexpected_message` once `max_renegotiations` is spent. OCSP stapling runs in
+both directions and versions on the OpenSSL harness's revocation PKI:
+`gnutls-serv --ocsp-response` staples a good, a revoked and a stale response
+to this library's client, which takes the first and refuses the others with
+`certificate_revoked` and `bad_certificate_status_response` (`gnutls-serv`
+loads the last two only with `--ignore-ocsp-response-errors`); and `gnutls-cli
+--ocsp --save-ocsp` asks this library's server, which staples its store's
+good or revoked response, the bytes `gnutls-cli` saves being the fixture's,
+and which `gnutls-cli` refuses with `bad_certificate` when it says revoked;
+without `--ocsp` nothing is stapled (`gnutls-cli --ocsp` with no staple would
+look for a responder to fetch from, so no case asks that). A full run is 227
+cases (111 with this library as the client, 116 as the server), of which 172
+interoperate and 55 are refused for their declared reasons. There are two
+floors: a full run must run 227 cases, and 172 of them must interoperate;
 `--anchors`, in `make test`, requires the population to have exactly that
 many cases and cases expected to interoperate, so that a case taken out
 fails there rather than only when the gate runs. The evidence is GnuTLS's own (the version, cipher, key
@@ -2607,7 +2665,7 @@ answers with an empty Certificate and completes, as RFC 8446 section 4.4.2
 and RFC 5246 section 7.4.6 require. Every other case runs `gnutls-serv -a`. What GnuTLS has no documented way
 to make happen is not a case: `gnutls-serv` has no option to send a
 HelloRequest, so this library's client refusing a renegotiation is measured
-against OpenSSL alone. Twenty-one interop plants are run against the GnuTLS
+against OpenSSL alone. Thirty-six interop plants are run against the GnuTLS
 cases (`make interop-gnutls-plants`), each breaking cases in both versions or
 roles it names: the record nonce, the client Finished, the server's
 CertificateVerify label, the KeyUpdate label, the ALPN failure, the
@@ -2617,7 +2675,10 @@ signature checked and signed over the wrong randoms, extended master secret
 not required by either end, the sentinel taken as a downgrade by a client that
 offered 1.2 alone and written by a server that cannot do 1.3, a renegotiation
 left unanswered, and a resumption without the session's master secret at either
-end. (A server that leaves the sentinel out is not among them: `gnutls-cli`
+end, and, for stapling, the staples not read, a revoked leaf taken, an
+unsatisfactory staple taken, a staple reported but not sent, a revoked one
+withheld, the TLS 1.2 CertificateStatus left out, and a context without a
+store reported as holding nothing. (A server that leaves the sentinel out is not among them: `gnutls-cli`
 with 1.2 alone does not look for it, as `s_client` does not.)
 
 **tlsfuzzer runs against the server** (`make check-tlsfuzzer`,
@@ -2627,7 +2688,7 @@ Debian 13 by digest with its Python, `python3-ecdsa` and `ca-certificates` by
 full apt version and every package in the finished image by its
 `packages.lock`, as for GnuTLS, and tlsfuzzer and tlslite-ng checked out at
 pinned commits whose tree hashes the build verifies.
-`tools/oracle/tlsfuzzer-scripts.txt` lists 142 runs, each against a fresh
+`tools/oracle/tlsfuzzer-scripts.txt` lists 174 runs, each against a fresh
 `examples/echo` server (`--keep-serving`, since a script opens a connection per
 probe and expects many to be refused; `--http`, a short web answer, since the
 scripts are written against web servers, or the plain echo for the length
@@ -2664,9 +2725,10 @@ race. Two full runs each reported 57540 probes, all as pinned, with 54249 and
 53532 passes: only the padding script's passes moved (the figures do not add up
 to the totals because the `*-random.py` and padding scripts count each
 repetition of a probe in their passes and failures and not in their totals),
-and the floors are 142 runs matching their pins and 52514 passing probes over
+and the floors are 174 runs matching their pins and 62727 passing probes over
 the runs whose passes are pinned; `--anchors`, in `make test`, requires the
-list to hold exactly 142 runs whose totals pin 52514 passes. It also requires
+list to hold exactly 174 runs whose totals pin 62727 passes. A full run on
+2026-12-09 reported 73034 probes, all as pinned, with 63448 passes. It also requires
 the image tag each `make oracle-build-*` rule builds to be the one
 `containers/IMAGES` pins.
 
@@ -2723,6 +2785,16 @@ their 1.2 hellos and have no option for the suite, so against this server
 every such probe ends at `handshake_failure` before the sentinel or the
 extension is looked at. The interop plants cover the sentinel.
 
+OCSP stapling shows in two places. This server's TLS 1.3 CertificateRequest
+carries `status_request`, which lets the client staple (RFC 8446 section
+4.4.2.1), so `test-tls13-certificate-request.py` is told to expect it (`-E
+status_request:CR`). `test-ocsp-stapling.py` runs against a server that holds
+its leaf's OCSP response in a status store (the server kind `rev-rsa`, an RSA
+leaf of the revocation PKI with its intermediate), but every hello it sends
+offers only RSA key transport or CBC suites, so its four probes are refused at
+the hello and none reaches the staple; its result is pinned as before, and the
+interop gates and the BoringSSL runner measure stapling.
+
 ### BoringSSL's test runner
 
 `make check-bogo` runs BoringSSL's protocol test runner (the Go program in
@@ -2751,8 +2823,8 @@ podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
 the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
-runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 734
-pass, 611 fail and 6771 are unimplemented. A test is
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 934
+pass, 758 fail and 6424 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
@@ -2771,7 +2843,7 @@ alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,
-734 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+934 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
 glob that matches a pinned pass is an error.
@@ -2801,7 +2873,7 @@ across reads, and the runner wants exactly one.
 are features this library does not have: TLS 1.0 and 1.1 (330
 of the failures), DTLS and QUIC, RSA key exchange and CBC suites, client
 certificates, renegotiation, session-id resumption, early data on the
-server, Encrypted ClientHello, raw public keys, a server's OCSP stapling, certificate
+server, Encrypted ClientHello, raw public keys, signed certificate timestamps, certificate
 compression, PAKE and external PSKs, ALPS, Channel ID, NPN, keying material
 exporters, and BoringSSL's own callbacks, compliance policies and
 workarounds. Some are policy: a server chooses its identity by
@@ -2881,8 +2953,45 @@ fail: the record nonce (without the sequence number, every TLS 1.3 record
 after the first under a key sealed wrong),
 the server's TLS 1.2 downgrade sentinel left out, the client's check for it
 removed, the extended master secret's label, TLS 1.2's server Finished
-label, and TLS 1.3's finished key label. `make test` checks that each
+label, and TLS 1.3's finished key label; for client authentication, the
+client CertificateVerify's context string, a TLS 1.2 client CertificateVerify
+over a short transcript, a server that takes a chain its checks refused, and
+a missing certificate refused with the wrong alert; and for OCSP stapling, a
+TLS 1.2 CertificateStatus taken with bytes after its response, one taken with
+an empty response, and a TLS 1.2 server that acknowledges `status_request`
+with nothing to staple. `make test` checks that each
 plant's text still occurs exactly once and that the rule runs every plant.
+
+**OCSP stapling.** The runner's responses are a few fixed bytes, not OCSP
+responses, so they cannot be what this library staples or takes: a status
+store takes only a response it has checked against the certificate's issuer,
+and a client checks every staple it is sent. The shim maps the flags to what
+the API has. `-enable-ocsp-stapling` changes nothing, since a client always
+asks; `-ocsp-response` sets the credential's response into a status store,
+and the test is unimplemented when the store refuses it, which the runner's
+bytes always are; `-expect-ocsp-response` checks the revocation report's
+`stapled` flag for the peer's leaf, since the API reports what the check made
+of a staple and not its bytes; a server's `-use-ocsp-callback` is the store,
+`-set-ocsp-in-callback` the store holding the response and
+`-decline-ocsp-callback` a context with no store; a client's OCSP callback,
+which would judge the staple in the library's place, and a server callback
+that fails the handshake are unimplemented, with their reasons. So the
+server's no-staple tests (`ServerOCSPCallback-Decline-*`) and the client's
+parsing tests (`TrailingMessageData-CertificateStatus-TLS`,
+`WrongMessageType-CertificateStatus-TLS`, the TLS 1.2
+`RejectEmptyOCSPResponse` and `ExtensionTrailingData-StatusRequest-Client`)
+pass, and the client's `OCSPStapling-Client-*` and
+`SendOCSPResponseOnResume-TLS12` fail with `bad_certificate_status_response`,
+because this client refuses a staple that is not an OCSP response where
+BoringSSL's hands the bytes to the application. Two TLS 1.3 tests that passed
+before stapling was built now fail, each with its reason: the client offers
+`status_request` in every ClientHello and the server's CertificateRequest
+carries it, so the runner's staple on a Certificate entry
+(`SendUnsolicitedOCSPOnCertificate-TLS13`,
+`SendExtensionOnClientCertificate-TLS13`) is solicited rather than an
+unexpected extension, and is refused as an unsatisfactory staple
+(`bad_certificate_status_response` from a client, `bad_certificate` from a
+server).
 
 A plant counts as caught only when the test fails with the shim's own error
 line, or as an unexpected success, where the shim completed a handshake it

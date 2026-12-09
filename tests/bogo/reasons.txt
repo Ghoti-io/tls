@@ -674,6 +674,20 @@ fail	ClientSkipCertificateVerify-TLS13	before the server's Finished the client's
 fail	GarbageCertificate-Server-TLS12	a client certificate that does not parse is refused with bad_certificate, the alert RFC 8446 section 6.2 gives a corrupt certificate and the one this library sends in either role for a chain it cannot read; the runner wants decode_error
 fail	GarbageCertificate-Server-TLS13	a client certificate that does not parse is refused with bad_certificate, the alert RFC 8446 section 6.2 gives a corrupt certificate and the one this library sends in either role for a chain it cannot read; the runner wants decode_error
 fail	RequestContextInHandshake-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is illegal_parameter, where the runner wants decode_error: RFC 8446 section 4.3.2 says the request's context SHALL be empty in the handshake, and a field that decodes but breaks that rule is illegal_parameter (section 6.2)
+fail	OCSPStapling-Client-TLS1-*	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	OCSPStapling-Client-TLS11-*	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerOCSPCallback-Decline-TLS1-*	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ServerOCSPCallback-Decline-TLS11-*	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-StatusRequest-Client-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	ExtensionTrailingData-StatusRequest-Client-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectEmptyOCSPResponse-TLS-TLS1	TLS 1.0 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectEmptyOCSPResponse-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runner offers only it and the handshake fails on the version
+fail	RejectEmptyOCSPResponse-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
+fail	OCSPStapling-Client-TLS12-*	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked
+fail	OCSPStapling-Client-TLS13-*	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked
+fail	SendOCSPResponseOnResume-TLS12	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked; the full handshake that would be resumed is refused so
+fail	SendUnsolicitedOCSPOnCertificate-TLS13	this client offers status_request in every ClientHello, so the runner's staple is solicited, not an unexpected extension; its bytes are not an OCSP response, and an unsatisfactory staple is refused with bad_certificate_status_response (RFC 8446 section 4.4.2.1)
+fail	SendExtensionOnClientCertificate-TLS13	this server's CertificateRequest carries status_request, which lets a client staple (RFC 8446 section 4.4.2.1), so the client's staple is solicited, not an unexpected extension; its bytes are not an OCSP response, and a server refuses an unsatisfactory client staple with bad_certificate (RFC 8446 section 6.2)
 
 unimplemented	(context)	the configuration the flags ask for is one gtls_context_new refuses
 unimplemented	*	too many flags
@@ -708,7 +722,6 @@ unimplemented	-ech-server-config	Encrypted ClientHello is not built
 unimplemented	-enable-channel-id	Channel ID is not built
 unimplemented	-enable-ech-grease	Encrypted ClientHello is not built
 unimplemented	-enable-grease	GREASE is not sent
-unimplemented	-enable-ocsp-stapling	OCSP stapling (status_request) is not built
 unimplemented	-enable-signed-cert-timestamps	signed certificate timestamps are not built
 unimplemented	-expect-advertised-alpn	the API reports no such value
 unimplemented	-expect-certificate-types	a client-authentication flag of the other role
@@ -769,7 +782,6 @@ unimplemented	-no-op-extra-handshake	an option of BoringSSL's own shim
 unimplemented	-no-server-name-ack	the API has no such callback
 unimplemented	-no-ticket	a client always asks for a ticket
 unimplemented	-no-tls13	no version this library has is left enabled
-unimplemented	-ocsp-response	OCSP stapling (status_request) is not built
 unimplemented	-on-handshaker-cipher	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-handshaker-curves	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-initial-application-settings	ALPS (application_settings) is not built
@@ -831,7 +843,6 @@ unimplemented	-use-client-ca-list	a client-authentication flag of the other role
 unimplemented	-use-custom-verify-callback	the API has no such callback
 unimplemented	-use-early-callback	the API has no such callback
 unimplemented	-use-exporter-between-reads	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
-unimplemented	-use-ocsp-callback	OCSP stapling (status_request) is not built
 unimplemented	-use-old-client-cert-callback	a client-authentication flag of the other role
 unimplemented	-use-old-client-cert-callback	the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have
 unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
@@ -843,3 +854,6 @@ unimplemented	-verify-prefs	a repeated signature scheme, which the context refus
 unimplemented	-verify-prefs	a signature scheme this library does not have
 unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
 unimplemented	-write-different-record-sizes	the API has no record size setting
+unimplemented	-ocsp-response	a status store takes only an OCSP response it has checked against the certificate's issuer, and this one is not such a response (the runner's are a few fixed bytes) or the credential's chain holds no issuer to check it against
+unimplemented	-use-ocsp-callback	a client callback that judges the stapled response in place of the library: the client checks a staple itself, and its peer policy (GTLS_PeerPolicyFn) sees the chain only after that check has accepted it
+unimplemented	-fail-ocsp-callback	a server callback that fails the handshake while choosing its staple: the status store is consulted with no callback

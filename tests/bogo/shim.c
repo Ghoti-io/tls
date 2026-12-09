@@ -213,7 +213,8 @@ static const char * result_name(GTLS_Result r) {
       "GTLS_ERR_CERT_HOST", "GTLS_ERR_CERT_EXPIRED", "GTLS_ERR_CERT_NOT_YET_VALID", "GTLS_ERR_CERT_ISSUER",
       "GTLS_ERR_CERT_PURPOSE", "GTLS_ERR_CERT_INVALID", "GTLS_ERR_FAILED", "GTLS_ERR_TRUNCATED",
       "GTLS_ERR_CLOSED", "GTLS_ERR_ALERT", "GTLS_ERR_NO_COMMON", "GTLS_ERR_ALPN", "GTLS_ERR_EARLY_REJECTED",
-      "GTLS_ERR_CERT_REQUIRED", "GTLS_ERR_POLICY",
+      "GTLS_ERR_CERT_REQUIRED", "GTLS_ERR_POLICY", "GTLS_ERR_CERT_REVOKED", "GTLS_ERR_CERT_STATUS",
+      "GTLS_ERR_CERT_UNCHECKED",
   };
   _Static_assert(sizeof names / sizeof names[0] == GTLS_RESULT_COUNT, "a result without a name");
 
@@ -240,6 +241,7 @@ typedef enum Scope { SCOPE_ALL, SCOPE_INITIAL, SCOPE_RESUME, SCOPE_RETRY } Scope
 typedef struct Cred {
   const char * cert;
   const char * key;
+  const char * ocsp;          /* -ocsp-response: its leaf's OCSP response, base64; NULL for none */
 } Cred;
 
 /** Everything one connection is configured with. */
@@ -303,6 +305,11 @@ typedef struct Conf {
   const char * expect_ca_list; /* a client's -expect-client-ca-list */
   const char * expect_cert_types; /* a client's -expect-certificate-types, base64 */
   int old_cert_cb;            /* a client's -use-old-client-cert-callback */
+  const char * expect_ocsp;   /* a client's -expect-ocsp-response, base64 */
+  int ocsp_cb;                /* -use-ocsp-callback */
+  int ocsp_cb_fail;           /* -fail-ocsp-callback */
+  int ocsp_cb_decline;        /* -decline-ocsp-callback */
+  int ocsp_cb_set;            /* -set-ocsp-in-callback */
 } Conf;
 
 typedef struct Item {
@@ -389,6 +396,10 @@ SET_BOOL(f_implicit_handshake, implicit_handshake)
 SET_BOOL(f_verify_peer, verify_peer)
 SET_BOOL(f_require_any, require_any)
 SET_BOOL(f_old_cert_cb, old_cert_cb)
+SET_BOOL(f_ocsp_cb, ocsp_cb)
+SET_BOOL(f_ocsp_cb_fail, ocsp_cb_fail)
+SET_BOOL(f_ocsp_cb_decline, ocsp_cb_decline)
+SET_BOOL(f_ocsp_cb_set, ocsp_cb_set)
 
 static int f_nothing(Conf * c, const char * name, const char * value) {
   (void)c;
@@ -562,6 +573,13 @@ static int f_cert_file(Conf * c, const char * name, const char * value) {
   return 0;
 }
 
+/** `-ocsp-response`: the OCSP response of the credential being described, for its leaf. */
+static int f_ocsp_response(Conf * c, const char * name, const char * value) {
+  (void)name;
+  current_cred(c)->ocsp = value;
+  return 0;
+}
+
 static int f_key_file(Conf * c, const char * name, const char * value) {
   (void)name;
   current_cred(c)->key = value;
@@ -628,6 +646,7 @@ SET_STR(f_expect_peer_cert_file, expect_peer_cert_file)
 SET_STR(f_use_ca_list, use_ca_list)
 SET_STR(f_expect_ca_list, expect_ca_list)
 SET_STR(f_expect_cert_types, expect_cert_types)
+SET_STR(f_expect_ocsp, expect_ocsp)
 
 #define SET_INT(fn, field, lo, hi) \
   static int fn(Conf * c, const char * name, const char * value) { \
@@ -663,7 +682,12 @@ static int f_expect_cred(Conf * c, const char * name, const char * value) {
 #define WHY_QUIC "the runner's QUIC transport is not driven: the library's QUIC interface is its message interface, which the shim does not wire to the runner's mock transport"
 #define WHY_RENEG "renegotiation is never done (RFC 5746 signalled, a HelloRequest answered with no_renegotiation)"
 #define WHY_EXPORTER "keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built"
-#define WHY_OCSP "OCSP stapling (status_request) is not built"
+/* OCSP stapling. A client always asks for a staple and checks one it is sent itself; a server
+ * staples what its status store holds, and the store takes a response only once it has checked it
+ * against the certificate's issuer. */
+#define WHY_OCSP_RESPONSE "a status store takes only an OCSP response it has checked against the certificate's issuer, and this one is not such a response (the runner's are a few fixed bytes) or the credential's chain holds no issuer to check it against"
+#define WHY_OCSP_CLIENT_CB "a client callback that judges the stapled response in place of the library: the client checks a staple itself, and its peer policy (GTLS_PeerPolicyFn) sees the chain only after that check has accepted it"
+#define WHY_OCSP_SERVER_FAIL "a server callback that fails the handshake while choosing its staple: the status store is consulted with no callback"
 #define WHY_SCT "signed certificate timestamps are not built"
 #define WHY_ALPS "ALPS (application_settings) is not built"
 #define WHY_ECH "Encrypted ClientHello is not built"
@@ -774,13 +798,17 @@ static const FlagDef FLAGS[] = {
     {"-use-exporter-between-reads", 0, NULL, WHY_EXPORTER},
     {"-export-traffic-secrets", 0, NULL, WHY_EXPORTER},
     {"-tls-unique", 0, NULL, WHY_EXPORTER},
-    {"-enable-ocsp-stapling", 0, NULL, WHY_OCSP},
-    {"-ocsp-response", 1, NULL, WHY_OCSP},
-    {"-expect-ocsp-response", 1, NULL, WHY_OCSP},
-    {"-use-ocsp-callback", 0, NULL, WHY_OCSP},
-    {"-fail-ocsp-callback", 0, NULL, WHY_OCSP},
-    {"-decline-ocsp-callback", 0, NULL, WHY_OCSP},
-    {"-set-ocsp-in-callback", 0, NULL, WHY_OCSP},
+    /* A client always offers status_request, so enabling it changes nothing. A credential's
+     * response goes into a status store (make_ctx). A server's OCSP callback is the store: one
+     * that sets the response in the callback is the store holding it, and one that declines is a
+     * context without a store. */
+    {"-enable-ocsp-stapling", 0, f_nothing, NULL},
+    {"-ocsp-response", 1, f_ocsp_response, NULL},
+    {"-expect-ocsp-response", 1, f_expect_ocsp, NULL},
+    {"-use-ocsp-callback", 0, f_ocsp_cb, NULL},
+    {"-fail-ocsp-callback", 0, f_ocsp_cb_fail, NULL},
+    {"-decline-ocsp-callback", 0, f_ocsp_cb_decline, NULL},
+    {"-set-ocsp-in-callback", 0, f_ocsp_cb_set, NULL},
     {"-enable-signed-cert-timestamps", 0, NULL, WHY_SCT},
     {"-signed-cert-timestamps", 1, NULL, WHY_SCT},
     {"-expect-signed-cert-timestamps", 1, NULL, WHY_SCT},
@@ -1173,6 +1201,14 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
     return unimplemented(c->require_any ? "-require-any-client-certificate" : "-use-client-ca-list",
         WHY_OTHER_ROLE);
   }
+  if (!c->server && (c->ocsp_cb || c->ocsp_cb_fail || c->ocsp_cb_decline || c->ocsp_cb_set)) {
+    return unimplemented(c->ocsp_cb ? "-use-ocsp-callback" : c->ocsp_cb_fail ? "-fail-ocsp-callback"
+            : c->ocsp_cb_decline ? "-decline-ocsp-callback" : "-set-ocsp-in-callback",
+        WHY_OCSP_CLIENT_CB);
+  }
+  if (c->server && c->ocsp_cb_fail) {
+    return unimplemented("-fail-ocsp-callback", WHY_OCSP_SERVER_FAIL);
+  }
   for (size_t k = 0; k < c->cred_count; k++) {
     if (c->creds[k].cert == NULL || c->creds[k].key == NULL) {
       return unimplemented("-new-x509-credential", "a credential without both a chain and a key");
@@ -1373,6 +1409,7 @@ typedef struct SeenRequest {
 typedef struct Ctx {
   GTLS_Context * context;
   GCERT_TrustStore * trust;
+  GTLS_StatusStore * status;  /* the credentials' OCSP responses (-ocsp-response), or NULL */
   Loaded ids[MAX_CREDS + 1];
   size_t id_count;
   int legacy_index;           /* where the -cert-file credential is among the identities, or -1 */
@@ -1387,6 +1424,7 @@ typedef struct Ctx {
 static void free_ctx(Ctx * x) {
   gtls_context_free(x->context);
   gcert_trust_free(x->trust);
+  gtls_status_store_free(x->status);
   for (size_t i = 0; i < x->id_count; i++) {
     free_loaded(&x->ids[i]);
   }
@@ -1570,6 +1608,43 @@ static int load_identities(const Conf * c, Ctx * x, GTLS_Identity * identity) {
   return 0;
 }
 
+/**
+ * Each credential's `-ocsp-response` into a status store, for its leaf, checked against the next
+ * certificate of its chain: the store refuses what it cannot check, and so the test is then
+ * unimplemented. A server whose OCSP callback declines staples nothing: no store. Returns 0, or
+ * the status to exit with.
+ */
+static int load_staples(const Conf * c, Ctx * x, int64_t now) {
+  if (c->server && c->ocsp_cb_decline) {
+    return 0;
+  }
+  for (size_t i = 0; i <= c->cred_count; i++) {
+    const Cred * cred = i < c->cred_count ? &c->creds[i] : &c->legacy;
+    int at = i < c->cred_count ? (int)i : x->legacy_index;
+    const Loaded * l;
+    unsigned char der[4096];
+    long len;
+
+    if (cred->ocsp == NULL || at < 0) {
+      continue;
+    }
+    l = &x->ids[at];
+    len = base64_decode(cred->ocsp, der, sizeof der);
+    if (len <= 0 || l->count < 2) {
+      return unimplemented("-ocsp-response", WHY_OCSP_RESPONSE);
+    }
+    if (x->status == NULL && gtls_status_store_new(NULL, &x->status) != GTLS_OK) {
+      say("gtls: could not make the status store\n");
+      return 1;
+    }
+    if (gtls_status_store_set(x->status, l->der[0], l->lens[0], l->der[1], l->lens[1], der, (size_t)len, NULL, now,
+            NULL) != GTLS_OK) {
+      return unimplemented("-ocsp-response", WHY_OCSP_RESPONSE);
+    }
+  }
+  return 0;
+}
+
 /** Make the context of one connection. Returns 0, or the status to exit with. */
 static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
   GTLS_ContextConfig config;
@@ -1599,6 +1674,14 @@ static int make_ctx(const Conf * c, int64_t now, Ctx * x) {
   if (load_identities(c, x, identity) != 0) {
     return 1;
   }
+  {
+    int staples = load_staples(c, x, now);
+
+    if (staples != 0) {
+      return staples;
+    }
+  }
+  config.status_store = x->status;
   if (c->server) {
     if (x->id_count == 0) {
       say("gtls: a server with no credential\n");
@@ -2123,6 +2206,16 @@ static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int
     }
     if (x->seen.type_count != (size_t)n || (n != 0 && memcmp(x->seen.types, want, (size_t)n) != 0)) {
       say("gtls: check failed: the request's certificate_types differ\n");
+      return 1;
+    }
+  }
+  if (c->expect_ocsp != NULL && n == 0) {
+    /* The API says whether the peer stapled a response for its leaf, and what the check made of it,
+     * not its bytes; a resumed connection is sent no Certificate, so nothing is stapled to it. */
+    GTLS_RevocationReport rev;
+
+    if (gtls_conn_revocation(conn, &rev) != GTLS_OK || rev.count == 0 || !rev.outcome[0].stapled) {
+      say("gtls: check failed: the peer stapled no OCSP response\n");
       return 1;
     }
   }

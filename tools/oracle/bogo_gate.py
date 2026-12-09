@@ -101,7 +101,7 @@ GO_IMAGE = ("docker.io/library/golang:1.27.4-trixie"
             "@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee")
 
 MAX_WORKERS = 4         # the runner's own concurrency, at most
-PASS_FLOOR = 915          # tests that must pass; --anchors holds it equal to results.txt's count
+PASS_FLOOR = 934          # tests that must pass; --anchors holds it equal to results.txt's count
 RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
 UNKNOWN_FLAG = "a flag this shim does not know"
 
@@ -572,6 +572,21 @@ PLANTS = {
     # A required certificate that is missing refused with handshake_failure, not certificate_required
     # (RFC 8446 section 4.4.2.4).
     "require-alert": ("require-alert", ["RequireAnyClientCertificate-TLS13"]),
+    # OCSP stapling. A TLS 1.2 CertificateStatus with bytes after its response taken (RFC 6066 section 8).
+    "certificate-status-trailing": (
+        ("src/msg/msg.c",
+         "    result = gtls_reader_bytes(&r, n, &p);\n  }\n  if (result == GTLS_OK) {\n    result = gtls_reader_end(&r);",
+         "    result = gtls_reader_bytes(&r, n, &p);\n  }\n  if (0) {\n    result = gtls_reader_end(&r);"),
+        ["TrailingMessageData-CertificateStatus-TLS"]),
+    # An empty OCSPResponse in a TLS 1.2 CertificateStatus taken (its length is <1..2^24-1>).
+    "certificate-status-empty": (
+        ("src/msg/msg.c", "  if (result == GTLS_OK && n == 0) {", "  if (0) {"),
+        ["RejectEmptyOCSPResponse-TLS-TLS12"]),
+    # A TLS 1.2 server that acknowledges status_request with nothing to staple, so the client waits for a
+    # CertificateStatus that never comes (RFC 6066 section 8).
+    "status-ack-without-staple": (
+        ("src/server/server.c", "  sp.ack_status_request = staples->der[0] != NULL;", "  sp.ack_status_request = 1;"),
+        ["ServerOCSPCallback-Decline-TLS12-TLS-Sync", "ServerOCSPCallback-Decline-TLS12-TLS-Async"]),
 }
 
 

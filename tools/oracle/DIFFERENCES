@@ -13,3 +13,21 @@
 # roles and both versions (in the handshake, declined, refused, and after it
 # under TLS 1.3) among them, agree too. The mechanism stays, because the next
 # stack or the next OpenSSL may not agree.
+#
+# Revocation and OCSP stapling (interop.py, population_revocation) agree as
+# well: OpenSSL staples what -status_file gives it, and this client takes a
+# good staple and refuses a revoked one (certificate_revoked), and a stale or
+# unknown one or a must-staple leaf without one
+# (bad_certificate_status_response); s_client -status shows the good and the
+# revoked staple this server sends, and none when the store's response is
+# stale, when it did not ask, or on a TLS 1.2 resumption; and both stacks
+# refuse, with certificate_revoked, a revoked server, client or intermediate
+# that only a CRL reveals.
+#
+# Not a case, and so not a line here: a client's staple. Under TLS 1.3 a
+# client may staple an OCSP response for its own certificate when the
+# server's CertificateRequest carries status_request (RFC 8446 section
+# 4.4.2.1), and this library's client does so from its status store, but
+# OpenSSL's s_client has no option to staple its own status, so no OpenSSL
+# client can be made to send one, and this server has nothing to be measured
+# against.

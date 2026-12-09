@@ -98,6 +98,21 @@ SCRIPT_TIMEOUT = 1200
 SCRIPT_FLOOR = 174       # runs that must match their pins, every listed one
 PROBE_PASS_FLOOR = 62727 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
+# A server kind from the revocation PKI (tests/data/revocation-oracle): an RSA leaf its intermediate
+# issued, presented with that intermediate and stapling the intermediate's OCSP response for it from a
+# status store (examples/echo --staple), for the scripts about OCSP stapling.
+REV_KIND = "rev-rsa"
+
+
+def server_identity(kind):
+    """examples/echo's options for the identity a block's server presents."""
+    if kind == REV_KIND:
+        rev = base.REV
+        return ["--chain", os.path.join(rev, "server-rsa.der"), "--staple", os.path.join(rev, "server-rsa.ocsp"),
+                "--chain", os.path.join(rev, "inter.der"), "--key", os.path.join(rev, "server-rsa.pkcs8"),
+                "--name", base.REV_NAME]
+    return ["--chain", os.path.join(PKI, kind + "-leaf.der"), "--key", os.path.join(PKI, kind + "-leaf.pkcs8"),
+            "--name", KINDS[kind]]
 
 # The block whose result depends on how the client's records are batched into the server's reads
 # unless the server is fed a record at a time (--batching), and the probe that shows it.
@@ -210,7 +225,7 @@ def read_list(path=LIST):
         if not e.script:
             problems.append("line %d: a block with no script" % e.line)
             continue
-        if e.kind not in KINDS:
+        if e.kind not in KINDS and e.kind != REV_KIND:
             problems.append("%s: unknown key kind %r" % (e.key, e.kind))
         if e.totals is None or len(e.totals) != 3:
             problems.append("%s: no `totals TOTAL PASSED FAILED`" % e.key)
@@ -453,9 +468,7 @@ def run_entry(e, echo, relay=False, drop=()):
     # `no-http` on a block's server line asks for the plain echo (a script that sends records of each
     # length and expects each back); every other block's server answers as a web server.
     http = [] if "no-http" in e.server else ["--http"]
-    ours = [echo, "server", "--keep-serving"] + http + ["--versions", "13,12",
-            "--chain", os.path.join(PKI, e.kind + "-leaf.der"), "--key", os.path.join(PKI, e.kind + "-leaf.pkcs8"),
-            "--name", KINDS[e.kind]] + \
+    ours = [echo, "server", "--keep-serving"] + http + ["--versions", "13,12"] + server_identity(e.kind) + \
         [o.replace("@PKI@", PKI) for o in e.server if o != "no-http" and o not in drop] + [str(port)]
     srv_out = tempfile.TemporaryFile()
     srv = subprocess.Popen(ours, stdout=srv_out, stderr=subprocess.STDOUT)
@@ -612,7 +625,7 @@ PLANTS = {
     # (RFC 8446 section 4.4.2.4).
     "require-alert": ("require-alert",
                       ["test-tls13-certificate-request.py -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem "
-                       "-E key_share:SH supported_versions:SH signature_algorithms_cert:CR 47:CR "
+                       "-E key_share:SH supported_versions:SH status_request:CR signature_algorithms_cert:CR 47:CR "
                        + SIGS + " [client-auth require]"]),
 }
 

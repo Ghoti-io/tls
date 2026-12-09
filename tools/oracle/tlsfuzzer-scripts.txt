@@ -2,7 +2,9 @@
 # (`make check-tlsfuzzer`), each with its result pinned. One block per run:
 #   script   the script, as published in tlsfuzzer's scripts/ directory
 #   args     its arguments, beyond the host and port
-#   server   the key kind the server presents (ed, p256, p384, rsa), then options for examples/echo;
+#   server   the key kind the server presents (ed, p256, p384, rsa; or rev-rsa, an RSA leaf of
+#            tests/data/revocation-oracle with its intermediate, stapling its OCSP response from a
+#            status store), then options for examples/echo;
 #            `no-http` asks for the plain echo instead of the short web-server answer; `@PKI@` in
 #            them names tests/data/pki (the CA a server asking for a client certificate trusts),
 #            and a script's -k and -c take that directory's keys and leaves as PEM from /pki;
@@ -6799,9 +6801,13 @@ args -d -C TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 -M -n 0
 server rsa --tickets 1
 totals 12 12 0
 
+# The server holds its leaf's OCSP response in a status store (rev-rsa), so that it would staple to
+# any hello that reached its Certificate; every hello this script sends offers only RSA key
+# transport or CBC suites, which are not built, so none does, and no probe measures the staple.
+# Stapling is measured by the interop gates (interop.py, interop_gnutls.py) and the BoGo runner.
 script test-ocsp-stapling.py
 args -d -M -n 0
-server rsa --tickets 1
+server rev-rsa --tickets 1
 totals 4 0 4
 fail renegotiate	handshake_failure
 fail renegotiate with large responder_id_list	decode_error
@@ -12942,7 +12948,7 @@ because handshake_failure	the probes that use the SHA-256 PRF offer only CBC sui
 because illegal_parameter	the probe signs its CertificateVerify with rsa_pkcs1_sha1, which this server's CertificateRequest does not offer (RFC 9155 section 3 forbids SHA-1 signatures in TLS 1.2); RFC 5246 section 7.4.8 requires an algorithm the request listed, and the server refuses the message with illegal_parameter, as RFC 8446 section 4.4.3 does for TLS 1.3
 
 script test-tls13-certificate-request.py
-args -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -E "key_share:SH supported_versions:SH signature_algorithms_cert:CR 47:CR" -s "rsa_pss_rsae_sha256 rsa_pss_rsae_sha384 rsa_pss_rsae_sha512 ecdsa_secp256r1_sha256 ecdsa_secp384r1_sha384 ed25519 rsa_pkcs1_sha256 rsa_pkcs1_sha384 rsa_pkcs1_sha512"
+args -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -E "key_share:SH supported_versions:SH status_request:CR signature_algorithms_cert:CR 47:CR" -s "rsa_pss_rsae_sha256 rsa_pss_rsae_sha384 rsa_pss_rsae_sha512 ecdsa_secp256r1_sha256 ecdsa_secp384r1_sha384 ed25519 rsa_pkcs1_sha256 rsa_pkcs1_sha384 rsa_pkcs1_sha512"
 server rsa --tickets 1 --client-auth require --ca @PKI@/rsa-ca.der
 totals 5 1 4
 fail sanity	certificate_required
@@ -12952,7 +12958,7 @@ fail sanity	certificate_required
 because certificate_required	the probe sends an empty Certificate to a server that requires one (--client-auth require); RFC 8446 section 4.4.2.4 has the server abort with certificate_required, and the run that only requests a certificate passes the same probe
 
 script test-tls13-certificate-request.py
-args -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -E "key_share:SH supported_versions:SH signature_algorithms_cert:CR 47:CR" -s "rsa_pss_rsae_sha256 rsa_pss_rsae_sha384 rsa_pss_rsae_sha512 ecdsa_secp256r1_sha256 ecdsa_secp384r1_sha384 ed25519 rsa_pkcs1_sha256 rsa_pkcs1_sha384 rsa_pkcs1_sha512"
+args -k /pki/rsa-key.pem -c /pki/rsa-leaf.pem -E "key_share:SH supported_versions:SH status_request:CR signature_algorithms_cert:CR 47:CR" -s "rsa_pss_rsae_sha256 rsa_pss_rsae_sha384 rsa_pss_rsae_sha512 ecdsa_secp256r1_sha256 ecdsa_secp384r1_sha384 ed25519 rsa_pkcs1_sha256 rsa_pkcs1_sha384 rsa_pkcs1_sha512"
 server rsa --tickets 1 --client-auth request --ca @PKI@/rsa-ca.der
 totals 5 5 0
 

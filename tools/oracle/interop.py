@@ -89,7 +89,17 @@ Post-handshake authentication (TLS 1.3): this library's server asks an
 `s_client -enable_pha` once the handshake is done (--pha), takes a
 certificate, goes on without one under request, refuses none under require,
 and does not ask a client that did not offer it; this library's client answers
-an s_server that asks when "c" is typed. Differences
+an s_server that asks when "c" is typed.
+
+Revocation and OCSP stapling are in the population in both roles and both
+versions, on the revocation PKI tests/data/revocation-oracle (made by
+tools/oracle/make-revocation-pki.sh): staples good, revoked, stale and unknown
+from `s_server -status_file` to this library's client, in the soft and the
+hard mode and the path and leaf scopes; must-staple; revoked servers, clients
+and intermediates that only a CRL reveals, refused by this library and by
+OpenSSL (-crl_check_all) alike; and `s_client -status` against this library's
+server stapling from its status store (see population_revocation). Each case
+also reads examples/echo's revocation line. Differences
 between the two stacks that are not defects are declared in DIFFERENCES: a
 disagreement that is not declared fails the run, and a declared one that no
 longer happens fails it too.
@@ -104,6 +114,7 @@ longer happens fails it too.
 
 import argparse
 import base64
+import calendar
 import hashlib
 import os
 import re
@@ -118,6 +129,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PKI = os.path.join(ROOT, "tests", "data", "pki")
+# The revocation PKI (tools/oracle/make-revocation-pki.sh; its SOURCE says what each file is).
+REV = os.path.join(ROOT, "tests", "data", "revocation-oracle")
+REV_NAME = "server.revocation.test"
 DIFFERENCES = os.path.join(HERE, "DIFFERENCES")
 
 ENGINE = os.environ.get("GHOTI_CONTAINER_ENGINE", "podman")
@@ -125,8 +139,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 298   # cases a full run must have run
-PASS_FLOOR = 251         # and how many of them must have interoperated
+POPULATION_FLOOR = 357   # cases a full run must have run
+PASS_FLOOR = 284         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -256,7 +270,8 @@ class Case:
                  rekey=False, new_server=False, rename=False, unplanted=None,
                  early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
                  expect_sni=None, expect_sentinel=None, no_session=False, client_id=None, client_auth=None,
-                 client_ca=None, pha=False, expect_auth=None):
+                 client_ca=None, pha=False, expect_auth=None, rev_leaf=None, rev_issuer="inter", staple=None,
+                 staple_time=False, status=True, rev_client=None, rev_has=(), rev_resume=False):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
@@ -348,6 +363,26 @@ class Case:
         self.client_ca = client_ca or (ca_of(client_id) if client_id else "client")
         self.pha = pha
         self.expect_auth = expect_auth
+        # Revocation and stapling (tests/data/revocation-oracle; population_revocation). `rev_leaf` is the
+        # server's leaf there and `rev_issuer` the CA that issued it, which the chain carries; `staple`
+        # the OCSP response the server staples (s_server -status_file, or this library's --staple);
+        # `staple_time` sets this library's store at the staple's own thisUpdate (--staple-time), so a
+        # response that is stale now is still taken, and then withheld; `status` is whether s_client
+        # asks for a staple (-status); `rev_client` the client's leaf, which the server checks;
+        # `rev_has` what this library's revocation line (examples/echo's `rev`) must contain, for
+        # each connection; `rev_resume`: this library's server serves two connections, and s_client
+        # offers the first's session on the second.
+        self.rev_leaf = rev_leaf
+        self.rev_issuer = rev_issuer
+        self.staple = staple
+        self.staple_time = staple_time
+        self.status = status
+        self.rev_client = rev_client
+        # Each a text for the first connection's line, or (k, text) for connection k (from 1).
+        self.rev_has = [t if isinstance(t, tuple) else (1, t) for t in rev_has]
+        self.rev_resume = rev_resume
+        if rev_leaf:
+            self.server_name = REV_NAME
 
 
 def population():
@@ -405,6 +440,7 @@ def population():
                               ours_sigalgs="ed25519", kind="ed", expect="refuse", our_alert=40))
     cases += population12()
     cases += population_client_auth()
+    cases += population_revocation()
     cases.append(Case("client", "refuse-wrong-name", server_name="other.example.com", expect="refuse",
                       our_alert=42))
     cases.append(Case("client", "refuse-unknown-anchor", no_anchor=True, expect="refuse", our_alert=48))
@@ -668,6 +704,125 @@ def population_client_auth():
     return cases
 
 
+# Why no plant in this library can break a case: OpenSSL's verdict on a chain this side presents, from
+# the CRLs OpenSSL holds. This side's revocation code takes no part in it; the case shows that the
+# fixtures revoke what they say they revoke, for a second implementation.
+OPENSSL_JUDGES = ("OpenSSL judges the chain this side presents, by the CRLs it holds; this library's revocation "
+                  "code takes no part in it")
+
+
+def population_revocation():
+    """Revocation and OCSP stapling, in both roles and both versions (RFC 6066 section 8, RFC 6960,
+    RFC 7633, RFC 8446 section 4.4.2.1), on the revocation PKI (tests/data/revocation-oracle).
+
+    This library's client meets an `s_server -status_file` that staples a good, a revoked, a stale or
+    an unknown response, or nothing, under the soft and the hard mode, and the path scope and the
+    leaf scope; a must-staple leaf with a staple and without one; a revoked server and a revoked
+    intermediate that only a CRL in its evidence store reveals; and an `s_server -crl_check` that
+    must refuse it presenting a revoked client certificate. This library's server, with a status
+    store, meets `s_client -status`, which must show the good staple and the revoked one, and none
+    when the store's response is stale, when it did not ask, and on a TLS 1.2 resumption; an
+    `s_client -crl_check_all` that must refuse a revoked server and a revoked intermediate; and a
+    client presenting a revoked certificate, which this server must refuse with the CRL in its store.
+
+    An OpenSSL client cannot staple its own status in a TLS 1.3 Certificate (s_client has no option
+    for it), so a client's staple is not in this population: DIFFERENCES says so."""
+    cases = []
+    root_crl = os.path.join(REV, "root.crl")
+    inter_crl = os.path.join(REV, "inter.crl")
+    for v in ("13", "12"):
+        prefix = "rev-" if v == "13" else "tls12-rev-"
+
+        def c(role, name, **kw):
+            kw.setdefault("rev_leaf", "server-good")
+            if v == "12":
+                kw.setdefault("versions", "12")
+                kw.setdefault("tls12", True)
+            cases.append(Case(role, prefix + name, **kw))
+        # This library's client; s_server staples what it is given (-status_file).
+        c("client", "staple-good", staple="server-good",
+          rev_has=["summary=partly", "path=good:staple:1:0,unchecked:none:0:0,not-checked:none:0:0"])
+        c("client", "staple-revoked", rev_leaf="server-revoked", staple="server-revoked", expect="refuse",
+          our_alert=44, theirs_has=["SSL alert number 44"], rev_has=["path=revoked:staple:1:0,"])
+        c("client", "staple-stale", staple="server-good-stale", expect="refuse", our_alert=113,
+          theirs_has=["SSL alert number 113"],
+          rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        c("client", "staple-unknown", staple="server-good-unknown", expect="refuse", our_alert=113,
+          theirs_has=["SSL alert number 113"],
+          rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        # A response about another certificate is no staple for this one.
+        c("client", "staple-other-certificate", staple="server-revoked", expect="refuse", our_alert=113,
+          rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        c("client", "no-staple-soft", rev_has=["summary=partly", "path=unchecked:none:0:0,unchecked:none:0:0,"])
+        c("client", "no-staple-hard", ours_extra=["--revocation", "hard"], expect="refuse", our_alert=46,
+          theirs_has=["SSL alert number 46"], rev_has=["summary=partly", "path=unchecked:none:0:0,"])
+        # Hard mode with every certificate decided: the leaf by its staple, the intermediate by the root's CRL.
+        c("client", "hard-staple-and-crl", staple="server-good",
+          ours_extra=["--revocation", "hard", "--crl", root_crl],
+          rev_has=["summary=checked", "path=good:staple:1:0,good:store:0:0,not-checked:none:0:0"])
+        # ... and with the leaf alone in scope, the staple is enough.
+        c("client", "hard-leaf-scope", staple="server-good",
+          ours_extra=["--revocation", "hard", "--revocation-scope", "leaf"],
+          rev_has=["summary=checked", "path=good:staple:1:0,not-checked:none:0:0,not-checked:none:0:0"])
+        c("client", "hard-intermediate-unchecked", staple="server-good", ours_extra=["--revocation", "hard"],
+          expect="refuse", our_alert=46, rev_has=["path=good:staple:1:0,unchecked:none:0:0,"])
+        # RFC 7633: a must-staple leaf without a staple is refused in every mode, and taken with one.
+        c("client", "must-staple-missing", rev_leaf="server-must-staple", expect="refuse", our_alert=113,
+          theirs_has=["SSL alert number 113"], rev_has=["must_staple=1"])
+        c("client", "must-staple-stapled", rev_leaf="server-must-staple", staple="server-must-staple",
+          rev_has=["must_staple=1", "path=good:staple:1:0,"])
+        # Revoked, as only the store's CRLs say.
+        c("client", "crl-revoked-server", rev_leaf="server-revoked", ours_extra=["--crl", inter_crl],
+          expect="refuse", our_alert=44, theirs_has=["SSL alert number 44"],
+          rev_has=["path=revoked:store:0:0,"])
+        c("client", "crl-good-server", ours_extra=["--crl", inter_crl, "--crl", root_crl],
+          rev_has=["summary=checked", "path=good:store:0:0,good:store:0:0,not-checked:none:0:0"])
+        c("client", "crl-revoked-intermediate", rev_leaf="server-under-revoked", rev_issuer="inter-revoked",
+          ours_extra=["--crl", root_crl], expect="refuse", our_alert=44, theirs_has=["SSL alert number 44"],
+          rev_has=["path=unchecked:none:0:0,revoked:store:0:0,"])
+        # s_server checks this client's certificate against the CRLs (-crl_check_all): a revoked one is
+        # refused, a good one taken.
+        c("client", "client-revoked-refused", rev_client="client-revoked", expect="refuse", peer_alert=44,
+          unplanted=OPENSSL_JUDGES)
+        c("client", "client-good-taken", rev_client="client-good", rev_has=["summary=partly"])
+        # This library's server, with a status store; s_client -status shows what was stapled.
+        c("server", "staple-good", staple="server-good", theirs_has=["Cert Status: good"],
+          rev_has=["staple_asked=1", "sent=sent:good,none-held:-"])
+        c("server", "staple-revoked", rev_leaf="server-revoked", staple="server-revoked",
+          theirs_has=["Cert Status: revoked"], rev_has=["staple_asked=1", "sent=sent:revoked,none-held:-"])
+        c("server", "staple-stale-withheld", staple="server-good-stale", staple_time=True,
+          theirs_has=["OCSP response: no response sent"], theirs_lacks=["Cert Status:"],
+          rev_has=["staple_asked=1", "sent=stale:good,none-held:-"])
+        c("server", "staple-not-asked", staple="server-good", status=False, theirs_lacks=["OCSP response"],
+          rev_has=["staple_asked=0", "sent=not-asked:good,none-held:-"])
+        c("server", "staple-no-store", theirs_has=["OCSP response: no response sent"],
+          rev_has=["staple_asked=1", "sent=no-store:-,no-store:-"])
+        # A must-staple leaf with nothing fresh to staple: the handshake goes on, and the miss is reported.
+        c("server", "must-staple-missed", rev_leaf="server-must-staple",
+          theirs_has=["OCSP response: no response sent"],
+          rev_has=["staple_must=1", "staple_missed=1", "sent=no-store:-,no-store:-"])
+        c("server", "must-staple-sent", rev_leaf="server-must-staple", staple="server-must-staple",
+          theirs_has=["Cert Status: good"], rev_has=["staple_must=1", "staple_missed=0", "sent=sent:good,"])
+        # s_client checks this server's path against the CRLs (-crl_check_all).
+        c("server", "crl-revoked-server-refused", rev_leaf="server-revoked", theirs_extra=["-crl_check_all"],
+          expect="refuse", peer_alert=44, unplanted=OPENSSL_JUDGES)
+        c("server", "crl-revoked-intermediate-refused", rev_leaf="server-under-revoked", rev_issuer="inter-revoked",
+          theirs_extra=["-crl_check_all"], expect="refuse", peer_alert=44, unplanted=OPENSSL_JUDGES)
+        c("server", "crl-good-server-taken", theirs_extra=["-crl_check_all"], staple="server-good",
+          theirs_has=["Cert Status: good"])
+        # This server checks the client's chain against the CRL in its store.
+        c("server", "client-revoked-refused", rev_client="client-revoked", ours_extra=["--crl", inter_crl],
+          expect="refuse", our_alert=44, rev_has=["path=revoked:store:0:0,"])
+        c("server", "client-good-taken", rev_client="client-good", ours_extra=["--crl", inter_crl],
+          rev_has=["path=good:store:0:0,"])
+    # A TLS 1.2 resumption carries no Certificate, so nothing is stapled to it (RFC 6066 section 8): the
+    # first connection staples, and s_client sees no response on the second.
+    cases.append(Case("server", "tls12-rev-resume-no-staple", rev_leaf="server-good", staple="server-good",
+                      versions="12", tls12=True, rev_resume=True,
+                      rev_has=[(1, "staple_asked=1"), (1, "sent=sent:good,none-held:-"), (2, "sent=-")]))
+    return cases
+
+
 def population12_server():
     """This library's server with TLS 1.2 enabled, against `s_client -tls1_2`."""
     cases = []
@@ -773,7 +928,54 @@ def der_to_pem(path, label, out):
         f.write("-----BEGIN %s-----\n%s-----END %s-----\n" % (label, b64, label))
 
 
+REV_CERTS = ["root", "inter", "inter-revoked", "server-good", "server-revoked", "server-must-staple",
+             "server-under-revoked", "client-good", "client-revoked"]
+REV_KEYS = ["server-good", "server-revoked", "server-must-staple", "server-under-revoked", "client-good",
+            "client-revoked"]
+REV_CRLS = ["root", "inter", "inter-revoked"]
+
+
+def make_rev_pems(directory):
+    """The revocation PKI as OpenSSL reads it: rev-NAME.pem and rev-NAME.key, each response as
+    rev-NAME.ocsp (DER, as -status_file takes it), and rev-ca-crls.pem, the root with every CRL, which
+    -CAfile loads whole, so that -crl_check_all finds a list for every certificate of a path."""
+    for n in REV_CERTS:
+        der_to_pem(os.path.join(REV, n + ".der"), "CERTIFICATE", os.path.join(directory, "rev-%s.pem" % n))
+    for n in REV_KEYS:
+        der_to_pem(os.path.join(REV, n + ".pkcs8"), "PRIVATE KEY", os.path.join(directory, "rev-%s.key" % n))
+    for f in os.listdir(REV):
+        if f.endswith(".ocsp"):
+            shutil.copy(os.path.join(REV, f), os.path.join(directory, "rev-" + f))
+    # A server's leaf and the CA that issued it, in one file, for a server that takes its chain so.
+    for leaf, issuer in (("server-good", "inter"), ("server-revoked", "inter"), ("server-must-staple", "inter"),
+                         ("server-under-revoked", "inter-revoked")):
+        with open(os.path.join(directory, "rev-%s-chain.pem" % leaf), "w") as out:
+            for n in (leaf, issuer):
+                with open(os.path.join(directory, "rev-%s.pem" % n)) as f:
+                    out.write(f.read())
+    bundle = os.path.join(directory, "rev-ca-crls.pem")
+    der_to_pem(os.path.join(REV, "root.der"), "CERTIFICATE", bundle)
+    for n in REV_CRLS:
+        der_to_pem(os.path.join(REV, n + ".crl"), "X509 CRL", bundle + ".part")
+        with open(bundle, "a") as out, open(bundle + ".part") as part:
+            out.write(part.read())
+        os.remove(bundle + ".part")
+
+
+def ocsp_this_update(path):
+    """The thisUpdate of a response about one certificate that says good, in seconds: of the
+    GeneralizedTimes it holds (producedAt, thisUpdate, nextUpdate), the second."""
+    with open(path, "rb") as f:
+        der = f.read()
+    times = re.findall(rb"\x18\x0f(\d{14})Z", der)
+    if len(times) != 3:
+        raise ValueError("%s: %d GeneralizedTimes, wanted producedAt, thisUpdate and nextUpdate"
+                         % (path, len(times)))
+    return calendar.timegm(time.strptime(times[1].decode(), "%Y%m%d%H%M%S"))
+
+
 def make_pems(directory):
+    make_rev_pems(directory)
     for kind in list(KINDS) + CLIENT_FIXTURES:
         der_to_pem(os.path.join(PKI, kind + "-leaf.der"), "CERTIFICATE", os.path.join(directory, kind + "-leaf.pem"))
         der_to_pem(os.path.join(PKI, kind + "-leaf.pkcs8"), "PRIVATE KEY", os.path.join(directory, kind + "-key.pem"))
@@ -1217,6 +1419,8 @@ def check_early(case, outcome, errors):
 
 
 def run_case(case, echo, pems, tmp):
+    if case.rev_leaf:
+        return run_rev_case(case, echo, pems, tmp)
     if case.resumption:
         return run_resume_case(case, echo, pems, tmp)
     port = free_port()
@@ -1385,6 +1589,150 @@ def run_case(case, echo, pems, tmp):
         return Outcome(True, "", ours, theirs, out + err)
     return Outcome(False, (out + err).replace("\n", " ").strip() + " | openssl: " + theirs.replace("\n", " ")[:300],
                    None, theirs, out + err)
+
+
+def rev_line(text, k):
+    """Connection k's (from 1) revocation line of examples/echo, or None."""
+    lines = re.findall(r"^rev .*$", text, re.M)
+    return lines[k - 1] if len(lines) >= k else None
+
+
+def check_rev(case, outcome):
+    """What the case says this library's revocation line must hold; a list of what it does not."""
+    errors = []
+    for k, text in case.rev_has:
+        line = rev_line(outcome.ours_text, k)
+        if line is None:
+            errors.append("connection %d printed no revocation line" % k)
+        elif text not in line:
+            errors.append("connection %d's revocation line lacks %r: %s" % (k, text, line))
+    if case.rev_resume and outcome.ok:
+        every = getattr(outcome, "every", None) or []
+        if len(every) != 2 or every[0] is None or every[1] is None or every[0].get("resumed") != 0 or \
+                every[1].get("resumed") != 1:
+            errors.append("the second connection did not resume the first: %s" % every)
+        # s_client shows the staple of the full handshake, and on the resumed one says nothing of OCSP:
+        # its status callback runs only for a CertificateStatus.
+        first, last = outcome.theirs_all[0], outcome.theirs_all[-1]
+        if "Cert Status: good" not in first:
+            errors.append("s_client did not show the first connection's staple")
+        if "Reused," not in last or "OCSP response" in last:
+            errors.append("s_client's second connection was not reused, or showed an OCSP response")
+    return errors
+
+
+def run_rev_case(case, echo, pems, tmp):
+    """A case of population_revocation: one connection (two with rev_resume), on the revocation PKI."""
+    port = free_port()
+    mount = "%s:/pki:ro,z" % pems
+    now = str(int(time.time()))
+    if case.staple == "server-good-stale":
+        # This library's end runs a day after the stale response's thisUpdate, so the response is stale
+        # however recently the fixtures were made (its nextUpdate is ten minutes after its thisUpdate).
+        now = str(ocsp_this_update(os.path.join(REV, case.staple + ".ocsp")) + 86400)
+    version = ["-tls1_2"] if case.tls12 else ["-tls1_3"]
+    if case.role == "client":
+        name = container_name()
+        srv = ["openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", "/pki/rev-%s.pem" % case.rev_leaf,
+               "-key", "/pki/rev-%s.key" % case.rev_leaf, "-cert_chain", "/pki/rev-%s.pem" % case.rev_issuer,
+               "-naccept", "1", "-rev", "-no_ticket"] + (["-tls1_2"] if case.tls12 else [])
+        if case.staple:
+            srv += ["-status_file", "/pki/rev-%s.ocsp" % case.staple]
+        if case.rev_client:
+            srv += ["-Verify", "1", "-CAfile", "/pki/rev-ca-crls.pem", "-crl_check_all", "-verify_return_error"]
+        srv += case.theirs_extra
+        theirs_out = os.path.join(tmp, "theirs.out")
+        with open(theirs_out, "w") as to:
+            proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE]
+                                    + srv, stdout=to, stderr=subprocess.STDOUT, text=True)
+        try:
+            if not wait_listening(port, proc):
+                return Outcome(False, "OpenSSL s_server did not start listening")
+            ours_cmd = [echo, "client", "--message", "hello", "--expect", "olleh", "--server-name", REV_NAME,
+                        "--time", now, "--ca", os.path.join(REV, "root.der")]
+            if case.rev_client:
+                ours_cmd += ["--chain", os.path.join(REV, case.rev_client + ".der"),
+                             "--chain", os.path.join(REV, "inter.der"),
+                             "--key", os.path.join(REV, case.rev_client + ".pkcs8")]
+            ours_cmd += echo_args(case, "client", port) + case.ours_extra + ["127.0.0.1", str(port)]
+            r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        theirs = open(theirs_out).read()
+        ours_text = r.stdout + r.stderr
+        if r.returncode == 0:
+            return Outcome(True, "", parse_ours(r.stdout), theirs, ours_text)
+        return Outcome(False, ours_text.replace("\n", " ").strip() + " | openssl: " + theirs.replace("\n", " ")[:300],
+                       None, theirs, ours_text)
+
+    # OpenSSL dials; this library serves, stapling from its status store.
+    connections = 2 if case.rev_resume else 1
+    ours_cmd = [echo, "server", "--time", now, "--chain", os.path.join(REV, case.rev_leaf + ".der")]
+    if case.staple:
+        ours_cmd += ["--staple", os.path.join(REV, case.staple + ".ocsp")]
+    ours_cmd += ["--chain", os.path.join(REV, case.rev_issuer + ".der"),
+                 "--key", os.path.join(REV, case.rev_leaf + ".pkcs8")]
+    if case.staple_time:
+        ours_cmd += ["--staple-time", str(ocsp_this_update(os.path.join(REV, case.staple + ".ocsp")))]
+    if case.rev_client:
+        ours_cmd += ["--client-auth", "require", "--ca", os.path.join(REV, "root.der")]
+    if case.rev_resume:
+        ours_cmd += ["--tickets", "1", "--connections", "2"]
+    ours_cmd += echo_args(case, "server", port) + case.ours_extra + [str(port)]
+    ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    names = []
+    results = []
+    try:
+        if not wait_listening(port, ours_proc):
+            out, err = ours_proc.communicate(timeout=5) if ours_proc.poll() is not None else ("", "")
+            return Outcome(False, "our server did not start listening: " + (out + err).replace("\n", " "))
+        for n in range(1, connections + 1):
+            name = container_name()
+            names.append(name)
+            cli = ["openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/rev-ca-crls.pem",
+                   "-servername", REV_NAME, "-verify_return_error", "-no_ign_eof"] + version
+            if case.status:
+                cli += ["-status"]
+            if case.rev_client:
+                cli += ["-cert", "/pki/rev-%s.pem" % case.rev_client, "-key", "/pki/rev-%s.key" % case.rev_client,
+                        "-cert_chain", "/pki/rev-inter.pem"]
+            if case.rev_resume:
+                cli += ["-sess_out", "/work/sess.pem"] if n == 1 else ["-sess_in", "/work/sess.pem"]
+            cli += case.theirs_extra
+            typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
+                             "-v", "%s:/work:z" % tmp, IMAGE] + cli)
+            type_and_wait(typist, [("hello", line_seen("hello"))])
+            results.append(typist.finish())
+        try:
+            out, err = ours_proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            ours_proc.kill()
+            out, err = ours_proc.communicate()
+            err += "\n(our server was still waiting)"
+    finally:
+        for n in names:
+            subprocess.run([ENGINE, "rm", "-f", n], capture_output=True)
+        if ours_proc.poll() is None:
+            ours_proc.kill()
+    theirs = results[-1] if results else ""
+    if ours_proc.returncode != 0:
+        return Outcome(False, (out + err).replace("\n", " ").strip() + " | openssl: " + theirs.replace("\n", " ")[:300],
+                       None, theirs, out + err)
+    if any("hello" not in t for t in results):
+        return Outcome(False, "the echo did not come back to s_client: " + theirs.replace("\n", " ")[:300],
+                       parse_ours(out, -1), theirs, out + err)
+    o = Outcome(True, "", parse_ours(out, -1), theirs, out + err)
+    o.every = [parse_ours(out, i) for i in range(connections)]
+    o.theirs_all = results
+    return o
 
 
 def theirs_flags(case, alpn):
@@ -1688,6 +2036,9 @@ def judge(case, outcome):
         for text in case.theirs_has:
             if text not in outcome.theirs:
                 return "fail", "OpenSSL's output does not contain %r: %s" % (text, outcome.detail[:200])
+        rev_errors = check_rev(case, outcome)
+        if rev_errors:
+            return "fail", "; ".join(rev_errors)
         if case.expect_auth is not None:
             m = re.search(r"peer_alert=\d+ auth=(\d+)", outcome.ours_text)
             if not m or int(m.group(1)) != case.expect_auth:
@@ -1715,6 +2066,7 @@ def judge(case, outcome):
             errors.append("OpenSSL's output contains %r" % text)
     if case.expect_auth is not None:
         check_client_auth(case, outcome, errors)
+    errors += check_rev(case, outcome)
     if case.identities and case.role == "server":
         # OpenSSL verified the chain it was sent against this kind's CA: it
         # got the identity the name asked for, or the handshake would have failed.
@@ -2004,6 +2356,91 @@ PLANTS = {
                               "result = gtls_transcript_update(&c->sec.pha_transcript, msg, msg_len);",
                               "result = GTLS_OK; (void)msg; (void)msg_len;",
                               ["client/pha-ed", "client/pha-p256"]),
+    # Revocation and OCSP stapling (population_revocation). This library's server: a stale staple sent,
+    # a revoked one withheld, the TLS 1.2 status_request acknowledged with no CertificateStatus, a staple
+    # sent to a client that did not ask, a staple reported sent and never sent, a must-staple miss not
+    # reported, and no store reported as a store holding nothing.
+    "stale-staple-sent": ("src/status/status.c",
+                          "  if (now >= e->send_until) {\n    return GTLS_STAPLE_WITHHELD_STALE;",
+                          "  if (0) {\n    return GTLS_STAPLE_WITHHELD_STALE;",
+                          ["server/rev-staple-stale-withheld", "server/tls12-rev-staple-stale-withheld"]),
+    "revoked-staple-withheld": ("src/status/staple.c",
+                                "    outcome = gtls_status_freshness(e, now);\n    cost = e->len + 8u;",
+                                "    outcome = gtls_status_freshness(e, now);\n    if (e->status == GCERT_REVOCATION_REVOKED) {\n"
+                                "      outcome = GTLS_STAPLE_WITHHELD_STALE;\n    }\n    cost = e->len + 8u;",
+                                ["server/rev-staple-revoked", "server/tls12-rev-staple-revoked"]),
+    "tls12-no-certificate-status": ("src/server/server.c",
+                                    "  if (result == GTLS_OK && staples->der[0] != NULL) {\n"
+                                    "    gtls_buf_init(&m, c->allocator, staples->len[0] + 8u);",
+                                    "  if (result == GTLS_OK && staples->der[0] != NULL && 0) {\n"
+                                    "    gtls_buf_init(&m, c->allocator, staples->len[0] + 8u);",
+                                    ["server/tls12-rev-staple-good", "server/tls12-rev-staple-revoked",
+                                     "server/tls12-rev-must-staple-sent", "server/tls12-rev-resume-no-staple"]),
+    "staple-sent-unasked": ("src/status/staple.c",
+                            "    if (!c->status_asked) {\n      outcome = GTLS_STAPLE_WITHHELD_NOT_ASKED;",
+                            "    if (0) {\n      outcome = GTLS_STAPLE_WITHHELD_NOT_ASKED;",
+                            ["server/rev-staple-not-asked", "server/tls12-rev-staple-not-asked"]),
+    "staple-reported-not-sent": ("src/status/staple.c", "    out->der[i] = e->der;", "    out->der[i] = NULL;",
+                                 ["server/rev-staple-good", "server/rev-must-staple-sent",
+                                  "server/rev-crl-good-server-taken", "server/tls12-rev-staple-good",
+                                  "server/tls12-rev-must-staple-sent", "server/tls12-rev-crl-good-server-taken",
+                                  "server/tls12-rev-resume-no-staple"]),
+    "must-staple-miss-unreported": ("src/status/staple.c", "    r->must_staple_missed = 1;",
+                                    "    r->must_staple_missed = 0;",
+                                    ["server/rev-must-staple-missed", "server/tls12-rev-must-staple-missed"]),
+    "no-store-misreported": ("src/status/staple.c", "      entry->outcome = GTLS_STAPLE_WITHHELD_NO_STORE;",
+                             "      entry->outcome = GTLS_STAPLE_NONE_HELD;",
+                             ["server/rev-staple-no-store", "server/tls12-rev-staple-no-store"]),
+    # The check of the peer's path, in both roles: a revoked server or client taken, an unsatisfactory
+    # staple taken, must-staple not enforced, the modes swapped, the scope ignored, and the staples or
+    # the evidence store not read.
+    "client-accepts-revoked": ("src/client/revocation.c",
+                               "  if (r->verdict == GCERT_PATH_REVOKED) {\n    *result = GTLS_ERR_CERT_REVOKED;",
+                               "  if (r->verdict == GCERT_PATH_REVOKED && c->role == GTLS_ROLE_CLIENT) {\n"
+                               "    *result = GTLS_OK;\n  } else if (r->verdict == GCERT_PATH_REVOKED) {\n"
+                               "    *result = GTLS_ERR_CERT_REVOKED;",
+                               ["client/rev-staple-revoked", "client/rev-crl-revoked-server",
+                                "client/rev-crl-revoked-intermediate", "client/tls12-rev-staple-revoked",
+                                "client/tls12-rev-crl-revoked-server", "client/tls12-rev-crl-revoked-intermediate"]),
+    "server-accepts-revoked-client": ("src/client/revocation.c",
+                                      "  if (r->verdict == GCERT_PATH_REVOKED) {\n    *result = GTLS_ERR_CERT_REVOKED;",
+                                      "  if (r->verdict == GCERT_PATH_REVOKED && c->role == GTLS_ROLE_SERVER) {\n"
+                                      "    *result = GTLS_OK;\n  } else if (r->verdict == GCERT_PATH_REVOKED) {\n"
+                                      "    *result = GTLS_ERR_CERT_REVOKED;",
+                                      ["server/rev-client-revoked-refused", "server/tls12-rev-client-revoked-refused"]),
+    "bad-staple-accepted": ("src/client/revocation.c", "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {",
+                            "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE && 0) {",
+                            ["client/rev-staple-stale", "client/rev-staple-unknown", "client/rev-staple-other-certificate",
+                             "client/tls12-rev-staple-stale", "client/tls12-rev-staple-unknown",
+                             "client/tls12-rev-staple-other-certificate"]),
+    "must-staple-not-enforced": ("src/client/revocation.c",
+                                 "  } else if (needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {",
+                                 "  } else if (0 && needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {",
+                                 ["client/rev-must-staple-missing", "client/tls12-rev-must-staple-missing"]),
+    "revocation-modes-swapped": ("src/client/revocation.c",
+                                 "  policy.soft_fail = x->revocation_mode == GTLS_REVOCATION_SOFT;",
+                                 "  policy.soft_fail = x->revocation_mode != GTLS_REVOCATION_SOFT;",
+                                 ["client/rev-no-staple-soft", "client/rev-no-staple-hard",
+                                  "client/rev-hard-intermediate-unchecked", "client/rev-client-good-taken",
+                                  "server/rev-client-good-taken", "client/tls12-rev-no-staple-soft",
+                                  "client/tls12-rev-no-staple-hard", "client/tls12-rev-hard-intermediate-unchecked",
+                                  "client/tls12-rev-client-good-taken", "server/tls12-rev-client-good-taken"]),
+    "revocation-scope-ignored": ("src/client/revocation.c",
+                                 "  in.scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;",
+                                 "  in.scope = GCERT_SCOPE_PATH;",
+                                 ["client/rev-hard-leaf-scope", "client/tls12-rev-hard-leaf-scope"]),
+    "staples-not-read": ("src/client/revocation.c",
+                         "  in.staples = p->staple_count != 0 ? p->staples : NULL;\n  in.staple_count = p->staple_count;",
+                         "  in.staples = NULL;\n  in.staple_count = 0;",
+                         ["client/rev-staple-good", "client/rev-must-staple-stapled", "client/rev-hard-staple-and-crl",
+                          "client/tls12-rev-staple-good", "client/tls12-rev-must-staple-stapled",
+                          "client/tls12-rev-hard-staple-and-crl"]),
+    "evidence-store-not-read": ("src/client/revocation.c", "  in.store = x->revocation_store;", "  in.store = NULL;",
+                                ["client/rev-crl-good-server", "client/rev-crl-revoked-server",
+                                 "client/rev-crl-revoked-intermediate", "server/rev-client-revoked-refused",
+                                 "server/rev-client-good-taken", "client/tls12-rev-crl-good-server",
+                                 "client/tls12-rev-crl-revoked-server", "client/tls12-rev-crl-revoked-intermediate",
+                                 "server/tls12-rev-client-revoked-refused", "server/tls12-rev-client-good-taken"]),
 }
 
 
@@ -2019,6 +2456,8 @@ def plant_coverage_problems(cases):
             problems.append("%s offers a ticket but no plant is required to break it" % c.name)
         if c.resumption and c.name not in broken and not c.unplanted:
             problems.append("%s resumes (or must refuse to) but no plant is required to break it" % c.name)
+        if c.rev_leaf and c.name not in broken and not c.unplanted:
+            problems.append("%s checks revocation or stapling but no plant is required to break it" % c.name)
     for need in ("early-server-never-accepts", "early-server-ignores-callback", "early-server-alpn-tie",
                  "early-server-eoed-not-awaited", "early-client-eoed-not-in-transcript", "early-client-retry-keeps-early",
                  "psk-refused", "early-skip-off", "resume-binder-transcript", "resume-client-binder",
