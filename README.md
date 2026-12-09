@@ -42,11 +42,12 @@ identities, `--client-auth request|require` has the server ask in the
 handshake, `--post-handshake-auth` and `--pha request|require` (with
 `--pha-path` under `--http`) ask after it, `--refuse-peer` installs a policy
 callback that refuses, and `--feed-records` hands the library one record at a
-time. For revocation, `--staple` gives a server's certificate an OCSP response
-to staple from a status store (`--staple-time` sets when it was stored),
-`--crl` and `--ocsp` load evidence into a revocation store, and `--revocation
+time. For revocation, `--staple` gives a certificate an OCSP response to
+staple from a status store (`--staple-time` sets when it was stored), `--crl`
+and `--ocsp` load evidence into a revocation store, and `--revocation
 soft|hard` and `--revocation-scope path|leaf` set the policy; each end prints
-what the check decided and what it stapled. The file comment lists them all. The core of the client:
+what the check decided and what it stapled. The file comment lists them all.
+The core of the client:
 
 ```c
 #include <ghoti.io/tls/tls.h>

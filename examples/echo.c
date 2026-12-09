@@ -150,11 +150,12 @@
  *                    stale at --staple-time) ends the program
  *   --staple-time S  the time the staples are set into the store at,
  *                    default --time: a response set while it was fresh is
- *                    still held, and withheld once it is stale
+ *                    still held, and withheld once it is stale (given
+ *                    only with a --staple)
  *   --crl FILE       a DER CRL for the evidence store the peer's chain is
  *                    checked with (a server's only with --client-auth or
- *                    --post-handshake-auth)
- *   --ocsp FILE      a DER OCSP response for the same store
+ *                    --post-handshake-auth; each file once)
+ *   --ocsp FILE      a DER OCSP response for the same store (each file once)
  *   --revocation MODE  soft (the default) or hard: what a certificate with
  *                    no usable evidence does to the handshake
  *   --revocation-scope S  path (the default) or leaf: which certificates of
@@ -187,8 +188,9 @@
  * fetched or local, and stapled and bad are 1 when the peer stapled a
  * response for it and when that staple was unsatisfactory. From
  * ::gtls_conn_staple_report, what this end stapled: A 1 when the peer asked
- * for a staple, B 1 when this end's leaf is must-staple, C 1 when it went
- * without a fresh staple the peer asked for, and E the chain this end sent,
+ * for a staple, B 1 when this end's leaf is must-staple, C 1 when that
+ * must-staple leaf went without a fresh staple the peer asked for (never for
+ * a leaf that is not must-staple), and E the chain this end sent,
  * leaf first, each certificate as outcome:status, where outcome is
  * none-held, sent, stale, not-yet-valid, not-asked, no-store, version or
  * limit, and status what the response held says (good, revoked, or - for
@@ -715,6 +717,30 @@ static int parse_options(int argc, char ** argv, Options * o) {
       o->client_auth == GTLS_CLIENT_AUTH_NONE && !o->post_handshake_auth) {
     return -1;
   }
+  /* The same file twice is one piece of evidence, which the store already holds the second time;
+   * a time to set staples at needs a staple. */
+  for (size_t i = 0; i < o->crl_count + o->ocsp_count; i++) {
+    for (size_t j = 0; j < i; j++) {
+      const char * a = i < o->crl_count ? o->crl[i] : o->ocsp[i - o->crl_count];
+      const char * b = j < o->crl_count ? o->crl[j] : o->ocsp[j - o->crl_count];
+
+      if (word_is(a, b)) {
+        return -1;
+      }
+    }
+  }
+  if (o->staple_time_given) {
+    int any = 0;
+
+    for (size_t k = 0; k < o->id_count; k++) {
+      for (size_t c = 0; c < o->id[k].chain_count; c++) {
+        any |= o->id[k].staple[c] != NULL;
+      }
+    }
+    if (!any) {
+      return -1;
+    }
+  }
   if (!o->staple_time_given) {
     o->staple_time = o->now;
   }
@@ -943,6 +969,12 @@ static void say_revocation(const GTLS_Conn * conn, void (*say)(const char *, ...
   static const char * const outcomes[] = {"none-held", "sent", "stale", "not-yet-valid", "not-asked",
       "no-store", "version", "limit"};
   static const char * const held[] = {"-", "good", "revoked"};
+  /* Each table names every value of its enum, the last one last. */
+  _Static_assert(sizeof summaries / sizeof summaries[0] == (size_t)GTLS_REVOCATION_BAD_STAPLE + 1u, "summaries");
+  _Static_assert(sizeof statuses / sizeof statuses[0] == (size_t)GCERT_OUTCOME_NOT_CHECKED + 1u, "statuses");
+  _Static_assert(sizeof sources / sizeof sources[0] == (size_t)GCERT_SOURCE_LOCAL_RESPONDER + 1u, "sources");
+  _Static_assert(sizeof outcomes / sizeof outcomes[0] == (size_t)GTLS_STAPLE_WITHHELD_LIMIT + 1u, "outcomes");
+  _Static_assert(sizeof held / sizeof held[0] == (size_t)GCERT_REVOCATION_REVOKED + 1u, "held");
   GTLS_RevocationReport rev;
   GTLS_StapleReport staple;
   size_t i;
@@ -952,20 +984,20 @@ static void say_revocation(const GTLS_Conn * conn, void (*say)(const char *, ...
   (void)gtls_conn_revocation(conn, &rev);
   (void)gtls_conn_staple_report(conn, &staple);
   say("rev summary=%s result=%d must_staple=%d path=",
-      (unsigned)rev.summary < 5u ? summaries[rev.summary] : "?", (int)rev.result, rev.must_staple);
+      (size_t)rev.summary < sizeof summaries / sizeof summaries[0] ? summaries[rev.summary] : "?", (int)rev.result, rev.must_staple);
   for (i = 0; i < rev.count; i++) {
     const GTLS_RevocationOutcome * e = &rev.outcome[i];
 
-    say("%s%s:%s:%d:%d", i != 0 ? "," : "", (unsigned)e->status < 5u ? statuses[e->status] : "?",
-        (unsigned)e->source < 5u ? sources[e->source] : "?", e->stapled, e->bad_staple);
+    say("%s%s:%s:%d:%d", i != 0 ? "," : "", (size_t)e->status < sizeof statuses / sizeof statuses[0] ? statuses[e->status] : "?",
+        (size_t)e->source < sizeof sources / sizeof sources[0] ? sources[e->source] : "?", e->stapled, e->bad_staple);
   }
   say("%s staple_asked=%d staple_must=%d staple_missed=%d sent=", rev.count == 0 ? "-" : "", staple.asked,
       staple.must_staple, staple.must_staple_missed);
   for (i = 0; i < staple.count; i++) {
     const GTLS_StapleEntry * e = &staple.entry[i];
 
-    say("%s%s:%s", i != 0 ? "," : "", (unsigned)e->outcome < 8u ? outcomes[e->outcome] : "?",
-        (unsigned)e->status < 3u ? held[e->status] : "?");
+    say("%s%s:%s", i != 0 ? "," : "", (size_t)e->outcome < sizeof outcomes / sizeof outcomes[0] ? outcomes[e->outcome] : "?",
+        (size_t)e->status < sizeof held / sizeof held[0] ? held[e->status] : "?");
   }
   say("%s\n", staple.count == 0 ? "-" : "");
 }
@@ -1055,6 +1087,7 @@ static int load_staples(const Options * o, Material * m) {
         return -1;
       }
       if (read_file(o->id[k].staple[c], &der, &len) != 0) {
+        m->why = "could not read a staple (--staple)";
         return -1;
       }
       r = gtls_status_store_set(m->status, m->id[k].files[c], m->id[k].lens[c], m->id[k].files[c + 1],
@@ -1086,6 +1119,7 @@ static int load_evidence(const Options * o, Material * m) {
     GCERT_Result r;
 
     if (read_file(crl ? o->crl[i] : o->ocsp[i - o->crl_count], &der, &len) != 0) {
+      m->why = crl ? "could not read a CRL (--crl)" : "could not read an OCSP response (--ocsp)";
       return -1;
     }
     r = crl ? gcert_revstore_add_crl(m->evidence, der, len, GCERT_STORE_LOADED, o->now, &stored)

@@ -387,7 +387,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing
 .PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles check-sanitizer-build
-.PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo
+.PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo echo-plants
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
 .PHONY: check-bogo bogo-plants ct-plants
 .PHONY: all install test test-quiet test-asan test-tsan test-tsan-threads check-tsan-plants test-valgrind test-valgrind-quiet test-watch uninstall watch
@@ -531,6 +531,11 @@ check-interop-anchors: ## Fail if a planted defect in the interop, tlsfuzzer or 
 check-echo: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Fail if examples/echo stops doing what the oracle gates lean on
 	@LD_LIBRARY_PATH="$(TEST_LD_PATH)" python3 tools/check-echo.py $(APP_DIR)/examples/echo$(EXE_EXTENSION)
 
+echo-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require check-echo's check to see it
+	@status=0; for p in client-staple-dropped; do \
+		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/check-echo.py --plant $$p $(APP_DIR)/examples/echo$(EXE_EXTENSION) || status=1; \
+	done; exit $$status
+
 check-controls: ## Plant every defect in tools/controls.sh in a scratch copy, incrementally, and require its test to fail (needs PREFIX; an hour or so)
 	@sh tools/controls.sh
 
@@ -621,7 +626,8 @@ check-interop-gnutls: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Run the GnuTLS
 
 interop-gnutls-plants: $(APP_DIR)/examples/echo$(EXE_EXTENSION) ## Plant a defect, one at a time, and require the GnuTLS cases to fail
 	@status=0; for p in record-nonce client-finished server-cv-label key-update-label alpn-failure no-common-scheme supported-versions resume-binder-transcript resume-client-binder resume-client-binder-retry tls12-client-finished tls12-ske-signed-randoms tls12-ems-required tls12-sentinel-only-client tls12-client-resume-master tls12-server-finished tls12-server-ske-signed-randoms tls12-server-ems-required tls12-server-no-renegotiation tls12-server-sentinel-only-dual tls12-server-resume-master client-cv-label tls12-client-cv-transcript server-takes-refused-chain require-alert server-resumed-identity tls12-server-resumed-identity client-resumed-identity pha-server-transcript \
-		staples-not-read client-accepts-revoked bad-staple-accepted staple-reported-not-sent revoked-staple-withheld tls12-no-certificate-status no-store-misreported; do \
+		staples-not-read client-accepts-revoked bad-staple-accepted staple-reported-not-sent revoked-staple-withheld tls12-no-certificate-status no-store-misreported \
+		must-staple-not-enforced evidence-store-not-read; do \
 		LD_LIBRARY_PATH="$(TEST_LD_PATH)" PREFIX="$(PREFIX)" python3 tools/oracle/interop_gnutls.py --echo $(APP_DIR)/examples/echo$(EXE_EXTENSION) --plant $$p || status=1; \
 	done; exit $$status
 
@@ -663,7 +669,8 @@ check-bogo: $(BOGO_SHIM) ## Run BoringSSL's test runner against the shim, every 
 bogo-plants: $(BOGO_SHIM) ## Plant a defect, one at a time, and require the runner tests it names to fail
 	@status=0; for p in record-nonce server-downgrade-sentinel client-downgrade-sentinel ems-label tls12-finished-label tls13-finished-label \
 		client-cv-label tls12-client-cv-transcript server-takes-refused-chain require-alert \
-		certificate-status-trailing certificate-status-empty status-ack-without-staple; do \
+		certificate-status-trailing certificate-status-empty status-ack-without-staple \
+		certificate-status-any-type sh-status-request-body; do \
 		PREFIX="$(PREFIX)" python3 tools/oracle/bogo_gate.py --shim $(BOGO_SHIM) --plant $$p || status=1; \
 	done; exit $$status
 

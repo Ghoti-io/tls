@@ -687,7 +687,11 @@ static int f_expect_cred(Conf * c, const char * name, const char * value) {
  * against the certificate's issuer. */
 #define WHY_OCSP_RESPONSE "a status store takes only an OCSP response it has checked against the certificate's issuer, and this one is not such a response (the runner's are a few fixed bytes) or the credential's chain holds no issuer to check it against"
 #define WHY_OCSP_CLIENT_CB "a client callback that judges the stapled response in place of the library: the client checks a staple itself, and its peer policy (GTLS_PeerPolicyFn) sees the chain only after that check has accepted it"
+#define WHY_OCSP_CLIENT_FAIL "a client callback that fails the handshake over the stapled response: the client checks a staple itself, and has no callback for it"
+#define WHY_OCSP_SERVER_CB_ON_CLIENT "an option of a server's OCSP callback, given to a client"
 #define WHY_OCSP_SERVER_FAIL "a server callback that fails the handshake while choosing its staple: the status store is consulted with no callback"
+#define WHY_OCSP_LEGACY "an -ocsp-response for the legacy credential, which has no -cert-file and -key-file to staple it to"
+#define WHY_OCSP_TOO_LONG "an -ocsp-response longer than the status store takes under the default limits (GTLS_Limits::max_status_response_bytes), which is what the shim's buffer for it holds"
 #define WHY_SCT "signed certificate timestamps are not built"
 #define WHY_ALPS "ALPS (application_settings) is not built"
 #define WHY_ECH "Encrypted ClientHello is not built"
@@ -1201,10 +1205,18 @@ static int build_conf(const Args * a, int n, int retry, Conf * c) {
     return unimplemented(c->require_any ? "-require-any-client-certificate" : "-use-client-ca-list",
         WHY_OTHER_ROLE);
   }
-  if (!c->server && (c->ocsp_cb || c->ocsp_cb_fail || c->ocsp_cb_decline || c->ocsp_cb_set)) {
-    return unimplemented(c->ocsp_cb ? "-use-ocsp-callback" : c->ocsp_cb_fail ? "-fail-ocsp-callback"
-            : c->ocsp_cb_decline ? "-decline-ocsp-callback" : "-set-ocsp-in-callback",
-        WHY_OCSP_CLIENT_CB);
+  /* A client's OCSP callbacks: one that judges the staple, one that fails over it, and the server's
+   * two given to a client. (A server's -use-ocsp-callback and -set-ocsp-in-callback need nothing: its
+   * status store already staples what it holds, which is what that callback does.) */
+  if (!c->server && c->ocsp_cb) {
+    return unimplemented("-use-ocsp-callback", WHY_OCSP_CLIENT_CB);
+  }
+  if (!c->server && c->ocsp_cb_fail) {
+    return unimplemented("-fail-ocsp-callback", WHY_OCSP_CLIENT_FAIL);
+  }
+  if (!c->server && (c->ocsp_cb_decline || c->ocsp_cb_set)) {
+    return unimplemented(c->ocsp_cb_decline ? "-decline-ocsp-callback" : "-set-ocsp-in-callback",
+        WHY_OCSP_SERVER_CB_ON_CLIENT);
   }
   if (c->server && c->ocsp_cb_fail) {
     return unimplemented("-fail-ocsp-callback", WHY_OCSP_SERVER_FAIL);
@@ -1611,36 +1623,55 @@ static int load_identities(const Conf * c, Ctx * x, GTLS_Identity * identity) {
 /**
  * Each credential's `-ocsp-response` into a status store, for its leaf, checked against the next
  * certificate of its chain: the store refuses what it cannot check, and so the test is then
- * unimplemented. A server whose OCSP callback declines staples nothing: no store. Returns 0, or
- * the status to exit with.
+ * unimplemented. A server whose installed OCSP callback declines staples nothing: no store.
+ * Returns 0, or the status to exit with.
  */
 static int load_staples(const Conf * c, Ctx * x, int64_t now) {
-  if (c->server && c->ocsp_cb_decline) {
+  GTLS_Limits limits;
+  unsigned char * der;
+
+  if (c->server && c->ocsp_cb && c->ocsp_cb_decline) {
     return 0;
   }
   for (size_t i = 0; i <= c->cred_count; i++) {
     const Cred * cred = i < c->cred_count ? &c->creds[i] : &c->legacy;
     int at = i < c->cred_count ? (int)i : x->legacy_index;
     const Loaded * l;
-    unsigned char der[4096];
     long len;
 
-    if (cred->ocsp == NULL || at < 0) {
+    if (cred->ocsp == NULL) {
       continue;
     }
+    if (at < 0) {
+      return unimplemented("-ocsp-response", WHY_OCSP_LEGACY);
+    }
     l = &x->ids[at];
-    len = base64_decode(cred->ocsp, der, sizeof der);
+    /* The store takes a response of up to the default limit (it is made with no policy). */
+    gtls_limits_default(&limits);
+    if (strlen(cred->ocsp) / 4u * 3u > (size_t)limits.max_status_response_bytes + 2u) {
+      return unimplemented("-ocsp-response", WHY_OCSP_TOO_LONG);
+    }
+    der = malloc((size_t)limits.max_status_response_bytes + 3u);
+    if (der == NULL) {
+      say("gtls: out of memory\n");
+      return 1;
+    }
+    len = base64_decode(cred->ocsp, der, (size_t)limits.max_status_response_bytes + 3u);
     if (len <= 0 || l->count < 2) {
+      free(der);
       return unimplemented("-ocsp-response", WHY_OCSP_RESPONSE);
     }
     if (x->status == NULL && gtls_status_store_new(NULL, &x->status) != GTLS_OK) {
+      free(der);
       say("gtls: could not make the status store\n");
       return 1;
     }
     if (gtls_status_store_set(x->status, l->der[0], l->lens[0], l->der[1], l->lens[1], der, (size_t)len, NULL, now,
             NULL) != GTLS_OK) {
+      free(der);
       return unimplemented("-ocsp-response", WHY_OCSP_RESPONSE);
     }
+    free(der);
   }
   return 0;
 }
@@ -2209,9 +2240,12 @@ static int check_connection(const Conf * c, const Ctx * x, GTLS_Conn * conn, int
       return 1;
     }
   }
-  if (c->expect_ocsp != NULL && n == 0) {
+  if (c->expect_ocsp != NULL && !gtls_conn_resumed(conn)) {
     /* The API says whether the peer stapled a response for its leaf, and what the check made of it,
-     * not its bytes; a resumed connection is sent no Certificate, so nothing is stapled to it. */
+     * not its bytes; a resumed connection is sent no Certificate, so nothing is stapled to it, but
+     * any full handshake is (a resumption the server declined among them). Every pinned test that
+     * passes this flag fails before it gets here today: the runner's response is not an OCSP
+     * response, which the client refuses. */
     GTLS_RevocationReport rev;
 
     if (gtls_conn_revocation(conn, &rev) != GTLS_OK || rev.count == 0 || !rev.outcome[0].stapled) {

@@ -87,8 +87,8 @@ DIFFERENCES = os.path.join(HERE, "DIFFERENCES.gnutls")
 IMAGE = os.environ.get("GHOTI_TLS_GNUTLS_IMAGE", "localhost/ghoti-tls-oracle-gnutls:3.8.9")
 PIN = "GnuTLS 3.8.9 nettle 3.10.1"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 227   # cases a full run must have run
-PASS_FLOOR = 172         # and how many of them must have interoperated
+POPULATION_FLOOR = 235   # cases a full run must have run
+PASS_FLOOR = 176         # and how many of them must have interoperated
 KINDS = base.KINDS
 
 # Priority strings. Each case's string is one of these with its own additions; the run prints it.
@@ -212,7 +212,13 @@ def population_revocation():
     gnutls-serv will not load a revoked or stale response unless told to ignore what it finds
     (--ignore-ocsp-response-errors), so those cases say so. The no-staple case is asked without
     --ocsp: with nothing stapled, gnutls-cli --ocsp looks for a responder to ask (the certificates
-    name none, and the harness must never fetch), and refuses the chain when it finds none."""
+    name none, and the harness must never fetch), and refuses the chain when it finds none.
+
+    This library's client also meets an unknown response (loaded with the same flag), a must-staple
+    leaf with and without its staple, and the hard mode with the intermediate settled by the root's
+    CRL. The server's other outcomes (a stale response withheld, a must-staple leaf with nothing to
+    staple) are not cases: gnutls-cli sees them only as no staple, which it can be asked about only
+    with --ocsp, and that would fetch; interop.py measures them against s_client -status."""
     cases = []
     for v, pri in (("13", P13), ("12", P12)):
         def c(role, name, **kw):
@@ -227,6 +233,17 @@ def population_revocation():
           expect="refuse", our_alert=44, rev_has=["path=revoked:staple:1:0,"])
         c("client", "staple-stale", staple="server-good-stale", theirs=ignore, expect="refuse", our_alert=113,
           rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        c("client", "staple-unknown", staple="server-good-unknown", theirs=ignore, expect="refuse", our_alert=113,
+          rev_has=["summary=bad-staple", "path=bad-staple:staple:1:1,"])
+        # RFC 7633: a must-staple leaf with no staple is refused, and taken with one.
+        c("client", "must-staple-missing", rev_leaf="server-must-staple", expect="refuse", our_alert=113,
+          rev_has=["must_staple=1"])
+        c("client", "must-staple-stapled", rev_leaf="server-must-staple", staple="server-must-staple",
+          rev_has=["must_staple=1", "path=good:staple:1:0,"])
+        # Hard mode, every certificate decided: the leaf by its staple, the intermediate by the root's CRL.
+        c("client", "hard-staple-and-crl", staple="server-good",
+          ours=["--revocation", "hard", "--crl", os.path.join(base.REV, "root.crl")],
+          rev_has=["summary=checked", "path=good:staple:1:0,good:store:0:0,not-checked:none:0:0"])
         c("server", "staple-good", staple="server-good", theirs=["--ocsp"], saved="server-good",
           theirs_has=["Certificate Status: good"], rev_has=["staple_asked=1", "sent=sent:good,none-held:-"])
         # GnuTLS refuses the chain its staple revokes with bad_certificate (OpenSSL with
@@ -955,10 +972,17 @@ PLANTS = {
                                                             "client/tls12-clientauth-resume-require"]),
     "pha-server-transcript": ("pha-server-transcript", ["server/tls13-pha-require-ed", "server/tls13-pha-require-rsa"]),
     # Revocation and OCSP stapling (population_revocation).
-    "staples-not-read": ("staples-not-read", ["client/tls13-rev-staple-good", "client/tls12-rev-staple-good"]),
+    "staples-not-read": ("staples-not-read", ["client/tls13-rev-staple-good", "client/tls12-rev-staple-good",
+                                              "client/tls13-rev-must-staple-stapled",
+                                              "client/tls12-rev-must-staple-stapled"]),
     "client-accepts-revoked": ("client-accepts-revoked", ["client/tls13-rev-staple-revoked",
                                                           "client/tls12-rev-staple-revoked"]),
-    "bad-staple-accepted": ("bad-staple-accepted", ["client/tls13-rev-staple-stale", "client/tls12-rev-staple-stale"]),
+    "bad-staple-accepted": ("bad-staple-accepted", ["client/tls13-rev-staple-stale", "client/tls12-rev-staple-stale",
+                                                    "client/tls13-rev-staple-unknown", "client/tls12-rev-staple-unknown"]),
+    "must-staple-not-enforced": ("must-staple-not-enforced", ["client/tls13-rev-must-staple-missing",
+                                                              "client/tls12-rev-must-staple-missing"]),
+    "evidence-store-not-read": ("evidence-store-not-read", ["client/tls13-rev-hard-staple-and-crl",
+                                                            "client/tls12-rev-hard-staple-and-crl"]),
     "staple-reported-not-sent": ("staple-reported-not-sent", ["server/tls13-rev-staple-good",
                                                               "server/tls12-rev-staple-good"]),
     "revoked-staple-withheld": ("revoked-staple-withheld", ["server/tls13-rev-staple-revoked",

@@ -6802,9 +6802,11 @@ server rsa --tickets 1
 totals 12 12 0
 
 # The server holds its leaf's OCSP response in a status store (rev-rsa), so that it would staple to
-# any hello that reached its Certificate; every hello this script sends offers only RSA key
-# transport or CBC suites, which are not built, so none does, and no probe measures the staple.
-# Stapling is measured by the interop gates (interop.py, interop_gnutls.py) and the BoGo runner.
+# any hello that reached its Certificate; but every hello this script sends offers only RSA key
+# transport or CBC suites, which are not built, and it has no option for the suite, so none does.
+# The switch to rev-rsa therefore measures nothing yet: no probe reaches the staple and no plant can
+# change this result. Stapling is measured by the interop gates (interop.py, interop_gnutls.py) and
+# the BoGo runner.
 script test-ocsp-stapling.py
 args -d -M -n 0
 server rev-rsa --tickets 1

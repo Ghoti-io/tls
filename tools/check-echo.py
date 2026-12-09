@@ -39,14 +39,28 @@ the built program on the loopback interface:
   - --keep-serving goes on serving when accept() fails for a lack of
     descriptors, rather than exiting;
   - the revocation options: --staple without a certificate before it or an
-    issuer after it, twice for one certificate, a server's evidence or mode
-    without a client to check, and a mode or scope that is neither of its
-    words, are usage errors; a response the status store refuses ends the
-    program with the reason; and an echo server stapling a good response to
-    an echo client, in each version, shows on both sides' revocation lines.
+    issuer after it, twice for one certificate, a server's --crl, --ocsp,
+    --revocation or --revocation-scope without a client to check,
+    --staple-time without a --staple, the same --crl or --ocsp file twice,
+    and a mode or scope that is neither of its words, are usage errors; a
+    response the status store refuses, and a --staple, --crl or --ocsp file
+    that cannot be read, end the program with the reason; an echo server
+    stapling a good response to an echo client, in each version, shows on
+    both sides' revocation lines; a client's --ocsp decides a good leaf and
+    refuses a revoked one with certificate_revoked; a response set at a past
+    --staple-time that has since gone stale is withheld; and a TLS 1.3
+    client staples its own response to a server that requires a
+    certificate, which decides the client's leaf from it.
+
+    check-echo.py --plant NAME ECHO
+
+builds a copy of the tree with a defect planted (PLANTS) and requires the
+checks it names to fail against that build and pass against ECHO. Without
+--plant, each plant's text is checked to occur exactly once.
 """
 
 import base64
+import calendar
 import hashlib
 import os
 import resource
@@ -150,8 +164,40 @@ def check_refusals(echo):
     return problems
 
 
+def ocsp_this_update(path):
+    """A good response's thisUpdate, in seconds (the second of its GeneralizedTimes)."""
+    with open(path, "rb") as f:
+        der = f.read()
+    times = []
+    at = 0
+    while len(times) < 3:
+        at = der.index(b"\x18\x0f", at) + 2
+        times.append(der[at:at + 15].decode())
+        at += 15
+    return calendar.timegm(time.strptime(times[1], "%Y%m%d%H%M%SZ"))
+
+
+def echo_pair(echo, label, server_args, client_args, now=NOW):
+    """One echo server (--keep-serving) and one echo client; (problems, client output, server output)."""
+    port = free_port()
+    srv = subprocess.Popen([echo, "server", "--keep-serving", "--time", now] + server_args + [str(port)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        if not listening(port, srv):
+            return ["%s: the server did not start listening" % label], "", ""
+        cli = subprocess.run([echo, "client", "--time", now, "--server-name", REV_NAME,
+                              "--ca", os.path.join(REV, "root.der")] + client_args + ["127.0.0.1", str(port)],
+                             capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ["%s: the client was still waiting" % label], "", ""
+    finally:
+        time.sleep(0.2)
+        stop(srv)
+    return [], cli.stdout + cli.stderr, srv.stdout.read().decode("utf-8", "replace")
+
+
 def check_revocation_options(echo):
-    """The revocation options' refusals, and a staple from one echo to another (see the docstring)."""
+    """The revocation options' refusals, and staples and evidence between two echoes (see the docstring)."""
     problems = []
     leaf, inter = os.path.join(REV, "server-good.der"), os.path.join(REV, "inter.der")
     key = ["--key", os.path.join(REV, "server-good.pkcs8")]
@@ -161,9 +207,14 @@ def check_revocation_options(echo):
                  ["server", "--chain", leaf, "--staple", good] + key + ["1"],
                  ["server", "--chain", leaf, "--staple", good, "--staple", good, "--chain", inter] + key + ["1"],
                  ["server", "--chain", leaf] + key + crl + ["1"],
+                 ["server", "--chain", leaf] + key + ["--ocsp", good, "1"],
                  ["server", "--chain", leaf] + key + ["--revocation", "hard", "1"],
+                 ["server", "--chain", leaf] + key + ["--revocation-scope", "leaf", "1"],
+                 ["server", "--chain", leaf] + key + ["--staple-time", NOW, "1"],
                  ["client", "--revocation", "sometimes", "127.0.0.1", "1"],
-                 ["client", "--revocation-scope", "chain", "127.0.0.1", "1"]):
+                 ["client", "--revocation-scope", "chain", "127.0.0.1", "1"],
+                 ["client"] + crl + crl + ["127.0.0.1", "1"],
+                 ["client", "--ocsp", good, "--ocsp", good, "127.0.0.1", "1"]):
         try:
             r = subprocess.run([echo] + args, capture_output=True, text=True, timeout=10)
         except subprocess.TimeoutExpired:
@@ -171,41 +222,66 @@ def check_revocation_options(echo):
             continue
         if r.returncode != 2 or "usage" not in r.stderr:
             problems.append("`echo %s` was not refused with a usage error (exit %d)" % (" ".join(args), r.returncode))
-    # A response that says unknown is one the status store refuses.
-    r = subprocess.run([echo, "server", "--time", NOW, "--chain", leaf, "--staple",
-                        os.path.join(REV, "server-good-unknown.ocsp"), "--chain", inter] + key + ["1"],
-                       capture_output=True, text=True, timeout=10)
-    if r.returncode != 1 or "the status store refused a staple" not in r.stderr:
-        problems.append("a staple the store refuses did not end the server with the reason (exit %d): %s"
-                        % (r.returncode, r.stderr.strip()[-200:]))
+    # A response that says unknown is one the status store refuses, and a file that cannot be read is named.
+    missing = os.path.join(REV, "no-such-file")
+    for extra, why in (([leaf, "--staple", os.path.join(REV, "server-good-unknown.ocsp"), "--chain", inter],
+                        "the status store refused a staple"),
+                       ([leaf, "--staple", missing, "--chain", inter], "could not read a staple"),
+                       ([leaf, "--client-auth", "require", "--ca", os.path.join(REV, "root.der"), "--crl", missing],
+                        "could not read a CRL"),
+                       ([leaf, "--client-auth", "require", "--ca", os.path.join(REV, "root.der"), "--ocsp", missing],
+                        "could not read an OCSP response")):
+        r = subprocess.run([echo, "server", "--time", NOW, "--chain"] + extra + key + ["1"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode != 1 or why not in r.stderr:
+            problems.append("%r: the server did not end with that reason (exit %d): %s"
+                            % (why, r.returncode, r.stderr.strip()[-200:]))
+    staple = ["--chain", leaf, "--staple", good, "--chain", inter] + key
+    hard_leaf = ["--revocation", "hard", "--revocation-scope", "leaf"]
     for versions in ("13", "12"):
-        port = free_port()
-        # --keep-serving, so that the connection that finds it listening does not end it.
-        srv = subprocess.Popen([echo, "server", "--keep-serving", "--time", NOW, "--versions", versions, "--chain",
-                                leaf, "--staple", good,
-                                "--chain", inter] + key + [str(port)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        try:
-            if not listening(port, srv):
-                problems.append("staple %s: the server did not start listening" % versions)
-                continue
-            cli = subprocess.run([echo, "client", "--time", NOW, "--versions", versions, "--server-name", REV_NAME,
-                                  "--ca", os.path.join(REV, "root.der"), "--revocation", "hard",
-                                  "--revocation-scope", "leaf", "127.0.0.1", str(port)],
-                                 capture_output=True, text=True, timeout=20)
-        except subprocess.TimeoutExpired:
-            problems.append("staple %s: the client was still waiting" % versions)
+        v = ["--versions", versions]
+        label = "staple " + versions
+        p, cli, srv = echo_pair(echo, label, v + staple, v + hard_leaf)
+        problems += p
+        want = "rev summary=checked result=0 must_staple=0 path=good:staple:1:0,not-checked:none:0:0,"
+        if not p and want not in cli:
+            problems.append("%s: the client's revocation line lacks %r: %s" % (label, want, cli.strip()[-300:]))
+        want = "staple_asked=1 staple_must=0 staple_missed=0 sent=sent:good,none-held:-"
+        if not p and want not in srv:
+            problems.append("%s: the server did not report stapling its leaf's response: %s" % (label, srv.strip()[-300:]))
+    # --ocsp: the client's evidence store decides the leaf, with no staple.
+    plain = ["--chain", leaf, "--chain", inter] + key
+    for ocsp, want in (("server-good.ocsp", "path=good:store:0:0,"), ("server-revoked.ocsp", None)):
+        label = "--ocsp " + ocsp
+        leaf_args = plain if want else ["--chain", os.path.join(REV, "server-revoked.der"), "--chain", inter,
+                                        "--key", os.path.join(REV, "server-revoked.pkcs8")]
+        p, cli, _ = echo_pair(echo, label, leaf_args, hard_leaf + ["--ocsp", os.path.join(REV, ocsp)])
+        problems += p
+        if p:
             continue
-        finally:
-            time.sleep(0.2)
-            stop(srv)
-        out = srv.stdout.read().decode("utf-8", "replace")
-        want_client = "rev summary=checked result=0 must_staple=0 path=good:staple:1:0,not-checked:none:0:0,"
-        if cli.returncode != 0 or want_client not in cli.stdout:
-            problems.append("staple %s: the client's revocation line lacks %r: %s"
-                            % (versions, want_client, (cli.stdout + cli.stderr).strip()[-300:]))
-        if "staple_asked=1 staple_must=0 staple_missed=0 sent=sent:good,none-held:-" not in out:
-            problems.append("staple %s: the server did not report stapling its leaf's response: %s"
-                            % (versions, out.strip()[-300:]))
+        if want and want not in cli:
+            problems.append("%s: the client did not decide the leaf from its store (%r): %s" % (label, want, cli.strip()[-300:]))
+        if not want and ("alert=44" not in cli or "path=revoked:store:0:0," not in cli):
+            problems.append("%s: the client did not refuse the revoked leaf with alert 44: %s" % (label, cli.strip()[-300:]))
+    # --staple-time: a response set into the store while fresh, at a handshake after it went stale, is withheld.
+    stale = os.path.join(REV, "server-good-stale.ocsp")
+    at = ocsp_this_update(stale)
+    p, cli, srv = echo_pair(echo, "--staple-time", ["--chain", leaf, "--staple", stale, "--chain", inter] + key +
+                            ["--staple-time", str(at)], [], now=str(at + 86400))
+    problems += p
+    if not p and "staple_asked=1 staple_must=0 staple_missed=0 sent=stale:good,none-held:-" not in srv:
+        problems.append("--staple-time: the server did not withhold the stale response: %s" % srv.strip()[-300:])
+    # A TLS 1.3 client stapling its own status to a server that asks for its certificate.
+    client = ["--versions", "13", "--chain", os.path.join(REV, "client-good.der"), "--staple",
+              os.path.join(REV, "client-good.ocsp"), "--chain", inter, "--key", os.path.join(REV, "client-good.pkcs8")]
+    p, cli, srv = echo_pair(echo, "client staple", ["--versions", "13"] + plain + ["--client-auth", "require", "--ca",
+                            os.path.join(REV, "root.der")] + hard_leaf, client)
+    problems += p
+    if not p and "path=good:staple:1:0," not in srv:
+        problems.append("client staple: the server did not decide the client's leaf from its staple: %s"
+                        % srv.strip()[-300:])
+    if not p and "staple_asked=1 staple_must=0 staple_missed=0 sent=sent:good,none-held:-" not in cli:
+        problems.append("client staple: the client did not report stapling its leaf's response: %s" % cli.strip()[-300:])
     return problems
 
 
@@ -381,12 +457,58 @@ def check_emfile(echo):
     return ["no descriptor limit from 4 to 15 let the server listen, so the accept() failure was not provoked"]
 
 
+# A defect, and the label of the check that must then fail: (file, text, its replacement, label).
+PLANTS = {
+    # A TLS 1.3 client that staples nothing from its status store.
+    "client-staple-dropped": ("src/client/clientauth.c", "  if (staple && count != 0) {", "  if (0) {",
+                              "client staple"),
+}
+
+
+def plant_run(name, echo):
+    """Build the plant, and require its check to fail planted and pass unplanted. Returns the exit status."""
+    sys.path.insert(0, os.path.join(ROOT, "tools", "oracle"))
+    import interop
+    rel, old, new, label = PLANTS[name]
+    scratch, planted, why = interop.build_planted(name, rel, old, new)
+    try:
+        if why:
+            print("check-echo: %s" % why, file=sys.stderr)
+            return 1
+        good = [p for p in check_revocation_options(echo) if p.startswith(label + ":")]
+        bad = [p for p in check_revocation_options(planted) if p.startswith(label + ":")]
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if good:
+        print("check-echo: plant %s: %r fails BEFORE the plant: %s" % (name, label, good[0]), file=sys.stderr)
+        return 1
+    if not bad:
+        print("check-echo: plant %s: %r still passes with the defect planted" % (name, label), file=sys.stderr)
+        return 1
+    print("check-echo: plant %s: %r passes, and fails with the defect planted (%s)" % (name, label, bad[0][:160]))
+    return 0
+
+
+def plant_anchor_problems():
+    problems = []
+    for name, (rel, old, _, _) in sorted(PLANTS.items()):
+        with open(os.path.join(ROOT, rel)) as f:
+            n = f.read().count(old)
+        if n != 1:
+            problems.append("plant %s: its text occurs %d times in %s (stale plant)" % (name, n, rel))
+    return problems
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--plant" and sys.argv[2] in PLANTS and os.path.exists(sys.argv[3]):
+        return plant_run(sys.argv[2], sys.argv[3])
     if len(sys.argv) != 2 or not os.path.exists(sys.argv[1]):
-        print("usage: check-echo.py ECHO (the built examples/echo)", file=sys.stderr)
+        print("usage: check-echo.py [--plant NAME] ECHO (the built examples/echo); plants: %s"
+              % ", ".join(sorted(PLANTS)), file=sys.stderr)
         return 2
     echo = sys.argv[1]
-    problems = check_refusals(echo)
+    problems = plant_anchor_problems()
+    problems += check_refusals(echo)
     # A bare-LF end before a later CRLF one: two requests, so two answers.
     problems += check_http(echo, "two requests, the first ended by LF", b"GET / HTTP/1.0\n\nGET / HTTP/1.0\r\n\r\n", 2)
     # 65534 bytes, then CRLF: the buffer fills there with no end in it, and the end's second CRLF comes
@@ -400,7 +522,7 @@ def main():
         print("check-echo: %s" % p, file=sys.stderr)
     if not problems:
         print("check-echo: usage refusals, --http request ends, --keep-serving past a failed accept(), a client "
-              "identity, --pha-path, and the revocation options")
+              "identity, --pha-path, and the revocation options; %d plant(s) applying exactly once" % len(PLANTS))
     return 1 if problems else 0
 
 

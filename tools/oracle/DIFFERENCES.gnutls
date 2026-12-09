@@ -12,5 +12,9 @@
 # chain its staple revokes with bad_certificate (OpenSSL and this library send
 # certificate_revoked), and gnutls-serv will not load a revoked or stale
 # response unless told to ignore what it finds (--ignore-ocsp-response-errors).
-# A gnutls-cli stapled nothing is asked without --ocsp: with it, gnutls-cli
-# would look for a responder to fetch from, and the harness never fetches.
+# The case in which this server staples nothing runs gnutls-cli without
+# --ocsp, because with --ocsp and no staple gnutls-cli would look for a
+# responder to fetch from, and the harness never fetches. For the same reason
+# there is no GnuTLS case of this server withholding a stale response or
+# leaving a must-staple leaf unstapled: gnutls-cli would see either only as no
+# staple. The OpenSSL population measures both.

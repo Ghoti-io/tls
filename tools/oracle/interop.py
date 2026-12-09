@@ -139,8 +139,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 357   # cases a full run must have run
-PASS_FLOOR = 284         # and how many of them must have interoperated
+POPULATION_FLOOR = 361   # cases a full run must have run
+PASS_FLOOR = 286         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -718,7 +718,8 @@ def population_revocation():
     This library's client meets an `s_server -status_file` that staples a good, a revoked, a stale or
     an unknown response, or nothing, under the soft and the hard mode, and the path scope and the
     leaf scope; a must-staple leaf with a staple and without one; a revoked server and a revoked
-    intermediate that only a CRL in its evidence store reveals; and an `s_server -crl_check` that
+    intermediate that only a CRL in its evidence store reveals; a good and a revoked leaf that only an
+    OCSP response in its evidence store (--ocsp) decides; and an `s_server -crl_check_all` that
     must refuse it presenting a revoked client certificate. This library's server, with a status
     store, meets `s_client -status`, which must show the good staple and the revoked one, and none
     when the store's response is stale, when it did not ask, and on a TLS 1.2 resumption; an
@@ -780,6 +781,14 @@ def population_revocation():
         c("client", "crl-revoked-intermediate", rev_leaf="server-under-revoked", rev_issuer="inter-revoked",
           ours_extra=["--crl", root_crl], expect="refuse", our_alert=44, theirs_has=["SSL alert number 44"],
           rev_has=["path=unchecked:none:0:0,revoked:store:0:0,"])
+        # Decided by an OCSP response in the store, with nothing stapled (hard mode, the leaf alone).
+        c("client", "ocsp-store-good", ours_extra=["--revocation", "hard", "--revocation-scope", "leaf", "--ocsp",
+                                                   os.path.join(REV, "server-good.ocsp")],
+          rev_has=["summary=checked", "path=good:store:0:0,"])
+        c("client", "ocsp-store-revoked", rev_leaf="server-revoked",
+          ours_extra=["--revocation", "hard", "--revocation-scope", "leaf", "--ocsp",
+                      os.path.join(REV, "server-revoked.ocsp")],
+          expect="refuse", our_alert=44, theirs_has=["SSL alert number 44"], rev_has=["path=revoked:store:0:0,"])
         # s_server checks this client's certificate against the CRLs (-crl_check_all): a revoked one is
         # refused, a good one taken.
         c("client", "client-revoked-refused", rev_client="client-revoked", expect="refuse", peer_alert=44,
@@ -1655,7 +1664,10 @@ def run_rev_case(case, echo, pems, tmp):
                              "--chain", os.path.join(REV, "inter.der"),
                              "--key", os.path.join(REV, case.rev_client + ".pkcs8")]
             ours_cmd += echo_args(case, "client", port) + case.ours_extra + ["127.0.0.1", str(port)]
-            r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+            try:
+                r = subprocess.run(ours_cmd, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                return Outcome(False, "our client was still running after %d seconds" % CASE_TIMEOUT)
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -1729,8 +1741,12 @@ def run_rev_case(case, echo, pems, tmp):
     if any("hello" not in t for t in results):
         return Outcome(False, "the echo did not come back to s_client: " + theirs.replace("\n", " ")[:300],
                        parse_ours(out, -1), theirs, out + err)
-    o = Outcome(True, "", parse_ours(out, -1), theirs, out + err)
-    o.every = [parse_ours(out, i) for i in range(connections)]
+    every = [parse_ours(out, i) for i in range(connections)] if len(re.findall(r"^ok suite=", out, re.M)) >= connections else None
+    if every is None or None in every:
+        return Outcome(False, "our server reported fewer than %d connections: %s" % (connections, out.replace("\n", " ")[:300]),
+                       None, theirs, out + err)
+    o = Outcome(True, "", every[-1], theirs, out + err)
+    o.every = every
     o.theirs_all = results
     return o
 
@@ -2408,8 +2424,14 @@ PLANTS = {
                                       "    *result = GTLS_OK;\n  } else if (r->verdict == GCERT_PATH_REVOKED) {\n"
                                       "    *result = GTLS_ERR_CERT_REVOKED;",
                                       ["server/rev-client-revoked-refused", "server/tls12-rev-client-revoked-refused"]),
-    "bad-staple-accepted": ("src/client/revocation.c", "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {",
-                            "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE && 0) {",
+    # (The handshake goes on past an unsatisfactory staple, as though it were absent.)
+    "bad-staple-accepted": ("src/client/revocation.c",
+                            "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {\n"
+                            "    *result = GTLS_ERR_CERT_STATUS;\n"
+                            "    *alert = c->role == GTLS_ROLE_SERVER ? GTLS_ALERT_BAD_CERTIFICATE\n"
+                            "                                         : GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;\n",
+                            "  } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {\n"
+                            "    *result = GTLS_OK;\n",
                             ["client/rev-staple-stale", "client/rev-staple-unknown", "client/rev-staple-other-certificate",
                              "client/tls12-rev-staple-stale", "client/tls12-rev-staple-unknown",
                              "client/tls12-rev-staple-other-certificate"]),
@@ -2440,7 +2462,9 @@ PLANTS = {
                                  "client/rev-crl-revoked-intermediate", "server/rev-client-revoked-refused",
                                  "server/rev-client-good-taken", "client/tls12-rev-crl-good-server",
                                  "client/tls12-rev-crl-revoked-server", "client/tls12-rev-crl-revoked-intermediate",
-                                 "server/tls12-rev-client-revoked-refused", "server/tls12-rev-client-good-taken"]),
+                                 "server/tls12-rev-client-revoked-refused", "server/tls12-rev-client-good-taken",
+                                 "client/rev-ocsp-store-good", "client/rev-ocsp-store-revoked",
+                                 "client/tls12-rev-ocsp-store-good", "client/tls12-rev-ocsp-store-revoked"]),
 }
 
 

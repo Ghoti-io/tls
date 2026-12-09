@@ -33,8 +33,9 @@ Every key is P-256 but server-rsa's (RSA-2048), and every certificate is valid
   its own thisUpdate, read from the file.
 - server-good-unknown.ocsp: inter's, saying unknown of server-good.
 - root.crl (revoking inter-revoked), inter.crl (revoking server-revoked and
-  client-revoked), inter-revoked.crl (empty): each CA's CRL, revocation
-  times the moment the list was made, reason keyCompromise.
+  client-revoked), inter-revoked.crl (empty): each CA's CRL, every
+  revocation dated 2023-01-01 like the OCSP responses' (the script rewrites
+  the time `openssl ca -revoke` records), reason keyCompromise.
 
 Each response and list has a thisUpdate of the moment it was made and,
 unless said otherwise above, a nextUpdate 10950 days later. The keys are drawn

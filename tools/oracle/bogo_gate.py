@@ -582,6 +582,19 @@ PLANTS = {
     "certificate-status-empty": (
         ("src/msg/msg.c", "  if (result == GTLS_OK && n == 0) {", "  if (0) {"),
         ["RejectEmptyOCSPResponse-TLS-TLS12"]),
+    # A TLS 1.2 client that reads whatever follows the Certificate as the CertificateStatus it may send,
+    # whatever its type.
+    "certificate-status-any-type": (
+        ("src/client/client.c",
+         "      if (type == GTLS_HS_CERTIFICATE_STATUS && c->status_echoed && !c->status_seen) {",
+         "      if (c->status_echoed && !c->status_seen) {"),
+        ["WrongMessageType-CertificateStatus-TLS"]),
+    # A TLS 1.2 client that takes a ServerHello's status_request with a body (it must be empty).
+    "sh-status-request-body": (
+        ("src/client/client.c",
+         "    result = gtls_msg_parse_sh_status_request(sh->status_request, sh->status_request_len);",
+         "    result = GTLS_OK;"),
+        ["ExtensionTrailingData-StatusRequest-Client-TLS-TLS12"]),
     # A TLS 1.2 server that acknowledges status_request with nothing to staple, so the client waits for a
     # CertificateStatus that never comes (RFC 6066 section 8).
     "status-ack-without-staple": (

@@ -22,7 +22,7 @@
 # reference come from one OpenSSL (any 3.4 or later works: the certificates'
 # fixed validity needs `-not_before` and `-not_after`):
 #
-#   podman run --rm --userns=keep-id -v "$PWD:$PWD:z" -w "$PWD" \
+#   podman run --rm --init --userns=keep-id -v "$PWD:$PWD:z" -w "$PWD" \
 #     localhost/ghoti-certificate-oracle-openssl:3.5.7 \
 #     sh tools/oracle/make-revocation-pki.sh
 #
@@ -47,7 +47,8 @@ cd "$work"
 
 nb=20200101000000Z
 na=20491231000000Z
-# What OpenSSL's `ca` database calls the same dates.
+# What OpenSSL's `ca` database calls the same dates, and the one revocation
+# time every response and list gives (2023-01-01).
 db_na=491231000000Z
 db_revoked=230101000000Z
 # OCSP responses and CRLs are fresh for this many days from when they are made.
@@ -184,6 +185,11 @@ EOF
     "$openssl" ca -batch -config ca.cnf -keyfile "$issuer.key" -cert "$issuer.pem" \
       -revoke "$c.pem" -crl_reason keyCompromise 2>/dev/null
   done
+  # `ca -revoke` records the moment it ran; the OCSP responses say 2023-01-01,
+  # so the list says so too.
+  awk -F '\t' -v OFS='\t' -v t="$db_revoked,keyCompromise" '$1 == "R" { $3 = t } { print }' \
+    "$issuer.crl-index" >"$issuer.crl-index.new"
+  mv "$issuer.crl-index.new" "$issuer.crl-index"
   "$openssl" ca -batch -config ca.cnf -gencrl -keyfile "$issuer.key" -cert "$issuer.pem" \
     -out "$list.pem" 2>/dev/null
   "$openssl" crl -in "$list.pem" -outform DER -out "$list"

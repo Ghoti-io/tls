@@ -685,7 +685,7 @@ fail	RejectEmptyOCSPResponse-TLS-TLS11	TLS 1.1 is not built (RFC 8996): the runn
 fail	RejectEmptyOCSPResponse-TLS-TLS13	before the server's Finished the client's send key is still the plaintext one (RFC 8446 appendix A.1), so its alert goes unencrypted and the runner, which reads under the handshake key, reports bad record MAC; the alert is the decode_error expected
 fail	OCSPStapling-Client-TLS12-*	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked
 fail	OCSPStapling-Client-TLS13-*	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked
-fail	SendOCSPResponseOnResume-TLS12	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked; the full handshake that would be resumed is refused so
+fail	SendOCSPResponseOnResume-TLS12	the runner's staple is four bytes that are not an OCSP response, and this client checks every staple it is sent and refuses an unsatisfactory one with bad_certificate_status_response (RFC 6066 section 8, RFC 8446 section 4.4.2.1), in either revocation mode; BoringSSL's client hands the bytes to the application unchecked; the first connection, the full handshake that would later be resumed, is refused for that reason, so the resumption the test is about is never reached
 fail	SendUnsolicitedOCSPOnCertificate-TLS13	this client offers status_request in every ClientHello, so the runner's staple is solicited, not an unexpected extension; its bytes are not an OCSP response, and an unsatisfactory staple is refused with bad_certificate_status_response (RFC 8446 section 4.4.2.1)
 fail	SendExtensionOnClientCertificate-TLS13	this server's CertificateRequest carries status_request, which lets a client staple (RFC 8446 section 4.4.2.1), so the client's staple is solicited, not an unexpected extension; its bytes are not an OCSP response, and a server refuses an unsatisfactory client staple with bad_certificate (RFC 8446 section 6.2)
 
@@ -715,6 +715,7 @@ unimplemented	-cnsa2-202603	BoringSSL's compliance policies are its own
 unimplemented	-curves	a group this library does not have
 unimplemented	-curves	a repeated group, which the context refuses
 unimplemented	-curves-flags	an option of BoringSSL's own shim
+unimplemented	-decline-ocsp-callback	an option of a server's OCSP callback, given to a client
 unimplemented	-defer-alps	ALPS (application_settings) is not built
 unimplemented	-dtls	DTLS is not built
 unimplemented	-ech-config-list	Encrypted ClientHello is not built
@@ -749,6 +750,8 @@ unimplemented	-export-traffic-secrets	keying material exporters (RFC 5705, RFC 8
 unimplemented	-fail-cert-callback	the API has no such callback
 unimplemented	-fail-early-callback	the API has no such callback
 unimplemented	-fail-early-callback-ech-rewind	Encrypted ClientHello is not built
+unimplemented	-fail-ocsp-callback	a server callback that fails the handshake while choosing its staple: the status store is consulted with no callback
+unimplemented	-fail-ocsp-callback	a client callback that fails the handshake over the stapled response: the client checks a staple itself, and has no callback for it
 unimplemented	-fallback-scsv	TLS_FALLBACK_SCSV is not sent: a client never falls back
 unimplemented	-false-start	False Start is not done
 unimplemented	-fips-202205	BoringSSL's compliance policies are its own
@@ -782,6 +785,9 @@ unimplemented	-no-op-extra-handshake	an option of BoringSSL's own shim
 unimplemented	-no-server-name-ack	the API has no such callback
 unimplemented	-no-ticket	a client always asks for a ticket
 unimplemented	-no-tls13	no version this library has is left enabled
+unimplemented	-ocsp-response	a status store takes only an OCSP response it has checked against the certificate's issuer, and this one is not such a response (the runner's are a few fixed bytes) or the credential's chain holds no issuer to check it against
+unimplemented	-ocsp-response	an -ocsp-response for the legacy credential, which has no -cert-file and -key-file to staple it to
+unimplemented	-ocsp-response	an -ocsp-response longer than the status store takes under the default limits (GTLS_Limits::max_status_response_bytes), which is what the shim's buffer for it holds
 unimplemented	-on-handshaker-cipher	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-handshaker-curves	the split handshake and its hints are BoringSSL's own
 unimplemented	-on-initial-application-settings	ALPS (application_settings) is not built
@@ -829,6 +835,7 @@ unimplemented	-send-channel-id	Channel ID is not built
 unimplemented	-server-supported-groups-hint	the client sends one key share, for its first group; which ones is not set by the caller
 unimplemented	-server-supports-padding	the server padding extension is not built
 unimplemented	-session-id-context	a server resumes by ticket alone and issues no session ids
+unimplemented	-set-ocsp-in-callback	an option of a server's OCSP callback, given to a client
 unimplemented	-signed-cert-timestamps	signed certificate timestamps are not built
 unimplemented	-signing-prefs	a context has one signature-scheme list (sig_algs), which it both offers and signs with: a client's signing list apart from the one it offers, or a server's CertificateRequest list apart from the one it signs with, cannot be set
 unimplemented	-signing-prefs	a repeated signature scheme, which the context refuses
@@ -843,6 +850,7 @@ unimplemented	-use-client-ca-list	a client-authentication flag of the other role
 unimplemented	-use-custom-verify-callback	the API has no such callback
 unimplemented	-use-early-callback	the API has no such callback
 unimplemented	-use-exporter-between-reads	keying material exporters (RFC 5705, RFC 8446 section 7.5) are not built
+unimplemented	-use-ocsp-callback	a client callback that judges the stapled response in place of the library: the client checks a staple itself, and its peer policy (GTLS_PeerPolicyFn) sees the chain only after that check has accepted it
 unimplemented	-use-old-client-cert-callback	a client-authentication flag of the other role
 unimplemented	-use-old-client-cert-callback	the CertificateRequest is shown to a client only through its identity-selection callback, which a client with no identity cannot have
 unimplemented	-use-ticket-aead-callback	the API takes ticket keys, not ticket callbacks, and does not renew or skip tickets
@@ -854,6 +862,3 @@ unimplemented	-verify-prefs	a repeated signature scheme, which the context refus
 unimplemented	-verify-prefs	a signature scheme this library does not have
 unimplemented	-wpa-202304	BoringSSL's compliance policies are its own
 unimplemented	-write-different-record-sizes	the API has no record size setting
-unimplemented	-ocsp-response	a status store takes only an OCSP response it has checked against the certificate's issuer, and this one is not such a response (the runner's are a few fixed bytes) or the credential's chain holds no issuer to check it against
-unimplemented	-use-ocsp-callback	a client callback that judges the stapled response in place of the library: the client checks a staple itself, and its peer policy (GTLS_PeerPolicyFn) sees the chain only after that check has accepted it
-unimplemented	-fail-ocsp-callback	a server callback that fails the handshake while choosing its staple: the status store is consulted with no callback
