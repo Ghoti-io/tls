@@ -1,0 +1,42 @@
+Made by tools/oracle/make-revocation-pki.sh, with OpenSSL 3.5 (`openssl req`,
+`openssl x509`, `openssl ca -revoke` and `-gencrl`, `openssl ocsp`), in the
+image the interop gate runs OpenSSL from. Nothing is fetched. These are the
+certificates and the revocation evidence the interop harnesses
+(tools/oracle/interop.py, interop_gnutls.py, tlsfuzzer_gate.py) give OpenSSL,
+GnuTLS and examples/echo for the revocation and OCSP stapling cases, and that
+tools/check-echo.py runs examples/echo on.
+
+Every key is P-256 but server-rsa's (RSA-2048), and every certificate is valid
+2020-01-01 to 2049-12-31. Certificates are DER, keys unencrypted PKCS#8 DER.
+
+- root.der: a self-signed CA (serial 1, keyCertSign and cRLSign).
+- inter.der, inter-revoked.der: CAs the root signed (serials 2 and 3); the
+  root's CRL revokes inter-revoked.
+- server-good.der, server-revoked.der, server-must-staple.der, server-rsa.der:
+  server leaves inter signed (serials 0x10, 0x11, 0x12, 0x14), each naming
+  server.revocation.test, with keyUsage digitalSignature and
+  extendedKeyUsage serverAuth; server-must-staple's TLS feature extension
+  lists status_request (RFC 7633). inter revokes server-revoked.
+- server-under-revoked.der: the same, signed by inter-revoked (serial 0x13).
+- client-good.der, client-revoked.der: client leaves inter signed (serials
+  0x20 and 0x21, extendedKeyUsage clientAuth); inter revokes client-revoked.
+- <leaf>.pkcs8: each leaf's private key.
+- server-good.ocsp, server-revoked.ocsp, server-must-staple.ocsp,
+  server-rsa.ocsp, client-good.ocsp, client-revoked.ocsp: OCSP responses
+  inter signed itself (ResponderID by name, no certificates in them), saying
+  each leaf is good, or (server-revoked, client-revoked) revoked on
+  2023-01-01 for keyCompromise.
+- server-good-stale.ocsp: inter's, saying server-good is good, with a
+  nextUpdate ten minutes after its thisUpdate: stale once those ten minutes
+  and the clock skew a checker allows have passed (fifteen minutes with this
+  library's default skew). The interop cases set it into a status store at
+  its own thisUpdate, read from the file.
+- server-good-unknown.ocsp: inter's, saying unknown of server-good.
+- root.crl (revoking inter-revoked), inter.crl (revoking server-revoked and
+  client-revoked), inter-revoked.crl (empty): each CA's CRL, revocation
+  times the moment the list was made, reason keyCompromise.
+
+Each response and list has a thisUpdate of the moment it was made and,
+unless said otherwise above, a nextUpdate 10950 days later. The keys are drawn
+fresh each time the script runs; the harnesses read every name and time they
+need out of the files, so the fixtures may be made again at any date.

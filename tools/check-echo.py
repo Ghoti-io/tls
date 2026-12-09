@@ -37,7 +37,13 @@ the built program on the loopback interface:
   - --http answers a request whose end straddles the point at which its
     64 KiB buffer fills with no end in it;
   - --keep-serving goes on serving when accept() fails for a lack of
-    descriptors, rather than exiting.
+    descriptors, rather than exiting;
+  - the revocation options: --staple without a certificate before it or an
+    issuer after it, twice for one certificate, a server's evidence or mode
+    without a client to check, and a mode or scope that is neither of its
+    words, are usage errors; a response the status store refuses ends the
+    program with the reason; and an echo server stapling a good response to
+    an echo client, in each version, shows on both sides' revocation lines.
 """
 
 import base64
@@ -54,6 +60,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKI = os.path.join(ROOT, "tests", "data", "pki")
+REV = os.path.join(ROOT, "tests", "data", "revocation-oracle")
+REV_NAME = "server.revocation.test"
 KIND = "p256"
 NAME = "www.example.com"
 REPLY = b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n"
@@ -139,6 +147,65 @@ def check_refusals(echo):
             continue
         if r.returncode != 2 or "usage" not in r.stderr:
             problems.append("`echo %s` was not refused with a usage error (exit %d)" % (" ".join(args), r.returncode))
+    return problems
+
+
+def check_revocation_options(echo):
+    """The revocation options' refusals, and a staple from one echo to another (see the docstring)."""
+    problems = []
+    leaf, inter = os.path.join(REV, "server-good.der"), os.path.join(REV, "inter.der")
+    key = ["--key", os.path.join(REV, "server-good.pkcs8")]
+    good = os.path.join(REV, "server-good.ocsp")
+    crl = ["--crl", os.path.join(REV, "inter.crl")]
+    for args in (["server", "--staple", good, "--chain", leaf] + key + ["1"],
+                 ["server", "--chain", leaf, "--staple", good] + key + ["1"],
+                 ["server", "--chain", leaf, "--staple", good, "--staple", good, "--chain", inter] + key + ["1"],
+                 ["server", "--chain", leaf] + key + crl + ["1"],
+                 ["server", "--chain", leaf] + key + ["--revocation", "hard", "1"],
+                 ["client", "--revocation", "sometimes", "127.0.0.1", "1"],
+                 ["client", "--revocation-scope", "chain", "127.0.0.1", "1"]):
+        try:
+            r = subprocess.run([echo] + args, capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            problems.append("`echo %s` was taken and ran, rather than being refused" % " ".join(args))
+            continue
+        if r.returncode != 2 or "usage" not in r.stderr:
+            problems.append("`echo %s` was not refused with a usage error (exit %d)" % (" ".join(args), r.returncode))
+    # A response that says unknown is one the status store refuses.
+    r = subprocess.run([echo, "server", "--time", NOW, "--chain", leaf, "--staple",
+                        os.path.join(REV, "server-good-unknown.ocsp"), "--chain", inter] + key + ["1"],
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode != 1 or "the status store refused a staple" not in r.stderr:
+        problems.append("a staple the store refuses did not end the server with the reason (exit %d): %s"
+                        % (r.returncode, r.stderr.strip()[-200:]))
+    for versions in ("13", "12"):
+        port = free_port()
+        # --keep-serving, so that the connection that finds it listening does not end it.
+        srv = subprocess.Popen([echo, "server", "--keep-serving", "--time", NOW, "--versions", versions, "--chain",
+                                leaf, "--staple", good,
+                                "--chain", inter] + key + [str(port)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            if not listening(port, srv):
+                problems.append("staple %s: the server did not start listening" % versions)
+                continue
+            cli = subprocess.run([echo, "client", "--time", NOW, "--versions", versions, "--server-name", REV_NAME,
+                                  "--ca", os.path.join(REV, "root.der"), "--revocation", "hard",
+                                  "--revocation-scope", "leaf", "127.0.0.1", str(port)],
+                                 capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            problems.append("staple %s: the client was still waiting" % versions)
+            continue
+        finally:
+            time.sleep(0.2)
+            stop(srv)
+        out = srv.stdout.read().decode("utf-8", "replace")
+        want_client = "rev summary=checked result=0 must_staple=0 path=good:staple:1:0,not-checked:none:0:0,"
+        if cli.returncode != 0 or want_client not in cli.stdout:
+            problems.append("staple %s: the client's revocation line lacks %r: %s"
+                            % (versions, want_client, (cli.stdout + cli.stderr).strip()[-300:]))
+        if "staple_asked=1 staple_must=0 staple_missed=0 sent=sent:good,none-held:-" not in out:
+            problems.append("staple %s: the server did not report stapling its leaf's response: %s"
+                            % (versions, out.strip()[-300:]))
     return problems
 
 
@@ -328,11 +395,12 @@ def main():
     problems += check_emfile(echo)
     problems += check_client_identity(echo)
     problems += check_pha_path(echo)
+    problems += check_revocation_options(echo)
     for p in problems:
         print("check-echo: %s" % p, file=sys.stderr)
     if not problems:
         print("check-echo: usage refusals, --http request ends, --keep-serving past a failed accept(), a client "
-              "identity, and --pha-path")
+              "identity, --pha-path, and the revocation options")
     return 1 if problems else 0
 
 

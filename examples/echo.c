@@ -138,6 +138,28 @@
  *                    connection; if the server refuses them it sends them
  *                    again as ordinary data (client)
  *
+ * Revocation and OCSP stapling (status.h, and the revocation settings of
+ * context.h):
+ *   --staple FILE    a DER OCSP response for the certificate of the --chain
+ *                    just given, kept in a status store the context staples
+ *                    from: a server's to its chain, a client's to the chain
+ *                    it answers a TLS 1.3 CertificateRequest with. The
+ *                    certificate's issuer is the --chain that follows it,
+ *                    which must be given. A response the store refuses
+ *                    (unusable, about another certificate, unknown, or
+ *                    stale at --staple-time) ends the program
+ *   --staple-time S  the time the staples are set into the store at,
+ *                    default --time: a response set while it was fresh is
+ *                    still held, and withheld once it is stale
+ *   --crl FILE       a DER CRL for the evidence store the peer's chain is
+ *                    checked with (a server's only with --client-auth or
+ *                    --post-handshake-auth)
+ *   --ocsp FILE      a DER OCSP response for the same store
+ *   --revocation MODE  soft (the default) or hard: what a certificate with
+ *                    no usable evidence does to the handshake
+ *   --revocation-scope S  path (the default) or leaf: which certificates of
+ *                    the peer's path are checked
+ *
  * On success it prints one line, `ok`, then what was negotiated: the suite,
  * group and ALPN protocol, the resumption and early-data counts, `sni=1` when
  * the server acknowledged the name (a client) or `sni=0`, the version as its
@@ -148,6 +170,29 @@
  * after the handshake; and exits 0
  * (one line for each connection, when there are several). On failure it
  * prints `failed`, the reason, the alerts and `auth=`, and exits 1.
+ *
+ * After each connection's line (on standard output after `ok`, on standard
+ * error after `failed`), it prints what revocation found and what was
+ * stapled, as one line:
+ *
+ *   rev summary=S result=N must_staple=M path=P staple_asked=A
+ *       staple_must=B staple_missed=C sent=E
+ *
+ * (one line, wrapped here). From ::gtls_conn_revocation, the check of the
+ * peer's path: S the summary (not-run, checked, partly, resumed,
+ * bad-staple), N the ::GTLS_Result it decided as a number, M 1 for a
+ * must-staple leaf, and P the path, leaf first and the anchor last, each
+ * certificate as status:source:stapled:bad, where status is unchecked,
+ * good, revoked, bad-staple or not-checked, source none, staple, store,
+ * fetched or local, and stapled and bad are 1 when the peer stapled a
+ * response for it and when that staple was unsatisfactory. From
+ * ::gtls_conn_staple_report, what this end stapled: A 1 when the peer asked
+ * for a staple, B 1 when this end's leaf is must-staple, C 1 when it went
+ * without a fresh staple the peer asked for, and E the chain this end sent,
+ * leaf first, each certificate as outcome:status, where outcome is
+ * none-held, sent, stale, not-yet-valid, not-asked, no-store, version or
+ * limit, and status what the response held says (good, revoked, or - for
+ * none). An empty list is `-`.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -221,6 +266,7 @@ typedef struct Options {
   int port;
   struct {
     const char * chain[MAX_FILES];
+    const char * staple[MAX_FILES];   /* the OCSP response for chain[i], or NULL */
     size_t chain_count;
     const char * key;
     const char * name;
@@ -270,6 +316,15 @@ typedef struct Options {
   const char * pha_path;
   int refuse_peer;
   int name_given;
+  int64_t staple_time;
+  int staple_time_given;
+  const char * crl[MAX_FILES];
+  size_t crl_count;
+  const char * ocsp[MAX_FILES];
+  size_t ocsp_count;
+  GTLS_RevocationMode revocation_mode;
+  GTLS_RevocationScope revocation_scope;
+  int revocation_given;   /* --revocation or --revocation-scope */
 } Options;
 
 /* A server's replay store, for --replay once. The library keeps none: this is
@@ -498,6 +553,38 @@ static int parse_options(int argc, char ** argv, Options * o) {
       } else {
         o->client_auth = mode;
       }
+    } else if (word_is(a, "--staple")) {
+      size_t k = o->id_count - 1;
+
+      if (o->id[k].chain_count == 0 || o->id[k].staple[o->id[k].chain_count - 1] != NULL) {
+        return -1;
+      }
+      o->id[k].staple[o->id[k].chain_count - 1] = v;
+    } else if (word_is(a, "--staple-time")) {
+      o->staple_time = (int64_t)atoll(v);
+      o->staple_time_given = 1;
+    } else if (word_is(a, "--crl") && o->crl_count < MAX_FILES) {
+      o->crl[o->crl_count++] = v;
+    } else if (word_is(a, "--ocsp") && o->ocsp_count < MAX_FILES) {
+      o->ocsp[o->ocsp_count++] = v;
+    } else if (word_is(a, "--revocation")) {
+      if (word_is(v, "soft")) {
+        o->revocation_mode = GTLS_REVOCATION_SOFT;
+      } else if (word_is(v, "hard")) {
+        o->revocation_mode = GTLS_REVOCATION_HARD;
+      } else {
+        return -1;
+      }
+      o->revocation_given = 1;
+    } else if (word_is(a, "--revocation-scope")) {
+      if (word_is(v, "path")) {
+        o->revocation_scope = GTLS_REVOCATION_SCOPE_PATH;
+      } else if (word_is(v, "leaf")) {
+        o->revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+      } else {
+        return -1;
+      }
+      o->revocation_given = 1;
     } else if (word_is(a, "--pha-path")) {
       o->pha_path = v;
     } else if (word_is(a, "--ca") && o->ca_count < MAX_FILES) {
@@ -614,6 +701,22 @@ static int parse_options(int argc, char ** argv, Options * o) {
   if ((o->pha != GTLS_CLIENT_AUTH_NONE && !o->post_handshake_auth) ||
       (o->pha_path != NULL && (o->pha == GTLS_CLIENT_AUTH_NONE || !o->http))) {
     return -1;
+  }
+  /* A staple needs its certificate's issuer, the --chain after it. A server checks a chain only
+   * from a client it asks for one, so its evidence and its revocation settings come with that. */
+  for (size_t k = 0; k < o->id_count; k++) {
+    for (size_t c = 0; c < o->id[k].chain_count; c++) {
+      if (o->id[k].staple[c] != NULL && c + 1 >= o->id[k].chain_count) {
+        return -1;
+      }
+    }
+  }
+  if (o->server && (o->crl_count != 0 || o->ocsp_count != 0 || o->revocation_given) &&
+      o->client_auth == GTLS_CLIENT_AUTH_NONE && !o->post_handshake_auth) {
+    return -1;
+  }
+  if (!o->staple_time_given) {
+    o->staple_time = o->now;
   }
   if (o->expect == NULL) {
     o->expect = o->message;
@@ -829,6 +932,44 @@ static int flush_out(GTLS_Conn * conn, int fd) {
   }
 }
 
+/**
+ * The revocation and stapling line (see the file comment), through @p say:
+ * standard output after a connection's `ok`, standard error after `failed`.
+ */
+static void say_revocation(const GTLS_Conn * conn, void (*say)(const char *, ...)) {
+  static const char * const summaries[] = {"not-run", "checked", "partly", "resumed", "bad-staple"};
+  static const char * const statuses[] = {"unchecked", "good", "revoked", "bad-staple", "not-checked"};
+  static const char * const sources[] = {"none", "staple", "store", "fetched", "local"};
+  static const char * const outcomes[] = {"none-held", "sent", "stale", "not-yet-valid", "not-asked",
+      "no-store", "version", "limit"};
+  static const char * const held[] = {"-", "good", "revoked"};
+  GTLS_RevocationReport rev;
+  GTLS_StapleReport staple;
+  size_t i;
+
+  memset(&rev, 0, sizeof rev);
+  memset(&staple, 0, sizeof staple);
+  (void)gtls_conn_revocation(conn, &rev);
+  (void)gtls_conn_staple_report(conn, &staple);
+  say("rev summary=%s result=%d must_staple=%d path=",
+      (unsigned)rev.summary < 5u ? summaries[rev.summary] : "?", (int)rev.result, rev.must_staple);
+  for (i = 0; i < rev.count; i++) {
+    const GTLS_RevocationOutcome * e = &rev.outcome[i];
+
+    say("%s%s:%s:%d:%d", i != 0 ? "," : "", (unsigned)e->status < 5u ? statuses[e->status] : "?",
+        (unsigned)e->source < 5u ? sources[e->source] : "?", e->stapled, e->bad_staple);
+  }
+  say("%s staple_asked=%d staple_must=%d staple_missed=%d sent=", rev.count == 0 ? "-" : "", staple.asked,
+      staple.must_staple, staple.must_staple_missed);
+  for (i = 0; i < staple.count; i++) {
+    const GTLS_StapleEntry * e = &staple.entry[i];
+
+    say("%s%s:%s", i != 0 ? "," : "", (unsigned)e->outcome < 8u ? outcomes[e->outcome] : "?",
+        (unsigned)e->status < 3u ? held[e->status] : "?");
+  }
+  say("%s\n", staple.count == 0 ? "-" : "");
+}
+
 static void report_failure(const GTLS_Conn * conn) {
   GTLS_ClientAuthStatus auth = GTLS_CLIENT_AUTH_NOT_REQUESTED;
 
@@ -836,6 +977,7 @@ static void report_failure(const GTLS_Conn * conn) {
   say_err("failed\n%s\nalert=%u peer_alert=%u auth=%d\n",
       gtls_result_string(gtls_conn_failure(conn)), gtls_conn_alert(conn),
       gtls_conn_peer_alert(conn), (int)auth);
+  say_revocation(conn, say_err);
 }
 
 /** The client-authentication part of the result line (see the file comment). */
@@ -891,7 +1033,72 @@ typedef struct Material {
   GCERT_TrustStore * trust;
   IdMaterial id[MAX_IDS];
   size_t id_count;   /* identities loaded: a server's, or a client's (0 when it has none) */
+  GTLS_StatusStore * status;          /* the staples (--staple), or NULL */
+  GCERT_RevocationStore * evidence;   /* the CRLs and OCSP responses (--crl, --ocsp), or NULL */
+  const char * why;                   /* why loading failed, when it was not the files */
 } Material;
+
+/** Set every --staple into a status store, at --staple-time. Returns 0, or -1 with m->why set. */
+static int load_staples(const Options * o, Material * m) {
+  for (size_t k = 0; k < m->id_count; k++) {
+    for (size_t c = 0; c < o->id[k].chain_count; c++) {
+      unsigned char * der = NULL;
+      size_t len = 0;
+      GTLS_StatusSetReport report;
+      GTLS_Result r;
+
+      if (o->id[k].staple[c] == NULL) {
+        continue;
+      }
+      if (m->status == NULL && gtls_status_store_new(NULL, &m->status) != GTLS_OK) {
+        m->why = "could not make the status store";
+        return -1;
+      }
+      if (read_file(o->id[k].staple[c], &der, &len) != 0) {
+        return -1;
+      }
+      r = gtls_status_store_set(m->status, m->id[k].files[c], m->id[k].lens[c], m->id[k].files[c + 1],
+          m->id[k].lens[c + 1], der, len, NULL, o->staple_time, &report);
+      free(der);
+      if (r != GTLS_OK) {
+        m->why = "the status store refused a staple (--staple)";
+        return -1;
+      }
+    }
+  }
+  return 0;
+}
+
+/** Load every --crl and --ocsp into an evidence store, at --time. Returns 0, or -1. */
+static int load_evidence(const Options * o, Material * m) {
+  if (o->crl_count == 0 && o->ocsp_count == 0) {
+    return 0;
+  }
+  if (gcert_revstore_new(NULL, NULL, &m->evidence) != GCERT_OK) {
+    m->why = "could not make the evidence store";
+    return -1;
+  }
+  for (size_t i = 0; i < o->crl_count + o->ocsp_count; i++) {
+    int crl = i < o->crl_count;
+    unsigned char * der = NULL;
+    size_t len = 0;
+    int stored = 0;
+    GCERT_Result r;
+
+    if (read_file(crl ? o->crl[i] : o->ocsp[i - o->crl_count], &der, &len) != 0) {
+      return -1;
+    }
+    r = crl ? gcert_revstore_add_crl(m->evidence, der, len, GCERT_STORE_LOADED, o->now, &stored)
+            : gcert_revstore_add_ocsp(m->evidence, der, len, GCERT_STORE_LOADED, o->now, &stored);
+    free(der);
+    if (r != GCERT_OK || !stored) {
+      m->why = crl ? "the evidence store did not take a CRL (--crl)"
+                   : "the evidence store did not take an OCSP response (--ocsp)";
+      return -1;
+    }
+  }
+  return 0;
+}
 
 static int load_material(const Options * o, Material * m) {
   size_t i;
@@ -936,7 +1143,7 @@ static int load_material(const Options * o, Material * m) {
       free(der);
     }
   }
-  return 0;
+  return load_staples(o, m) != 0 || load_evidence(o, m) != 0 ? -1 : 0;
 }
 
 static void free_material(Material * m) {
@@ -954,6 +1161,8 @@ static void free_material(Material * m) {
     gcert_key_free(m->id[k].key);
   }
   gcert_trust_free(m->trust);
+  gtls_status_store_free(m->status);
+  gcert_revstore_free(m->evidence);
 }
 
 /**
@@ -1012,6 +1221,10 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
   }
   config.post_handshake_auth = o->post_handshake_auth;
   config.peer_policy = o->refuse_peer ? refuse_peer : NULL;
+  config.status_store = m->status;
+  config.revocation_store = m->evidence;
+  config.revocation_mode = o->revocation_mode;
+  config.revocation_scope = o->revocation_scope;
   if (m->id_count != 0) {
     size_t k;
 
@@ -1398,6 +1611,7 @@ static int run_connection(const Options * o, GTLS_Context * context, int fd, int
       say_out(" sni=%d version=%04x", sni, (unsigned)gtls_conn_version(conn));
       say_client_auth(conn);
       say_out("\n");
+      say_revocation(conn, say_out);
     }
     fflush(stdout);
   }
@@ -1422,8 +1636,9 @@ int main(int argc, char ** argv) {
     return 2;
   }
   if (load_material(&o, &m) != 0) {
+    status = fail(m.why != NULL ? m.why : "could not load the certificates or the key");
     free_material(&m);
-    return fail("could not load the certificates or the key");
+    return status;
   }
   memset(&ticket_key, 0, sizeof ticket_key);
   if (build_context(&o, &m, &ticket_key, 1, &context) != 0) {
