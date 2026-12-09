@@ -325,9 +325,9 @@ typedef enum GTLS_RevocationSummary {
   GTLS_REVOCATION_CHECKED,
   /**
    * At least one certificate in scope was left unchecked
-   * (::GCERT_OUTCOME_UNCHECKED; or a must-staple leaf whose staple the
-   * budget left unjudged, whose outcome then says ::GCERT_REVOCATION_LIMIT),
-   * and no staple was unsatisfactory. Under ::GTLS_REVOCATION_SOFT such a
+   * (::GCERT_OUTCOME_UNCHECKED; or a must-staple leaf whose staple waits
+   * on its delegated responder's status, whose outcome then says so though
+   * another source decided it good), and no staple was unsatisfactory. Under ::GTLS_REVOCATION_SOFT such a
    * handshake goes on unless must-staple refused it; under
    * ::GTLS_REVOCATION_HARD it is refused.
    */
@@ -345,7 +345,7 @@ typedef enum GTLS_RevocationSummary {
 /** @brief What the revocation check found for one certificate of the server's path. */
 typedef struct GTLS_RevocationOutcome {
   GCERT_OutcomeStatus status;     ///< GOOD, REVOKED, UNCHECKED, BAD_STAPLE, or NOT_CHECKED (the anchor, or an intermediate under ::GTLS_REVOCATION_SCOPE_LEAF).
-  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all. ::GCERT_REVOCATION_LIMIT on a must-staple leaf whose staple the budget left unjudged, whatever decided its status.
+  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all. On a must-staple leaf whose staple waits on its delegated responder's status, ::GCERT_REVOCATION_RESPONDER_UNCHECKED (or ::GCERT_REVOCATION_SIGNER_UNCHECKED) even when another source decided it good.
   GCERT_EvidenceSource source;    ///< Where the deciding evidence came from (staple, store, local responder); ::GCERT_SOURCE_NONE when none decided.
   int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
   int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
@@ -752,7 +752,9 @@ typedef struct GTLS_ContextConfig {
    * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, and so
    * does an unsatisfactory staple, and a leaf whose TLS feature extension
    * lists `status_request` (must-staple) that came without a satisfactory
-   * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`). A
+   * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`; or
+   * ::GTLS_ERR_CERT_UNCHECKED, `certificate_unknown`, when the staple waits
+   * on its delegated responder's status or the budget cut it short). A
    * certificate with no usable evidence is what ::revocation_mode decides.
    * ::gtls_conn_revocation reports the outcome. A resumed handshake receives
    * no chain and checks nothing.

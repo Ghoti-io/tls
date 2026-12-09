@@ -860,8 +860,8 @@ default from the other's.
 | --- | --- | --- |
 | a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
 | an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
-| a must-staple leaf whose staple is absent or judged unusable, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
-| a must-staple leaf whose staple the budget left unjudged, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
+| a must-staple leaf whose staple is absent or unsatisfactory, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
+| a must-staple leaf whose staple the budget left unjudged, or that waits on its delegated responder's status, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` (`GCERT_PATH_UNCHECKED_HARD`) | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | the same under `GTLS_REVOCATION_SOFT` (`GCERT_PATH_UNCHECKED_SOFT`), or every certificate decided good (`GCERT_PATH_CHECKED`) | go on, to `peer_policy` | |
 
@@ -871,20 +871,25 @@ every mode, as section 4.3.3 requires of a client, and a good answer in the
 store does not stand in for it: section 4.2.3.1 lets a client accept
 "through other means", and this library does
 not take that allowance, because a must-staple certificate is its operator
-asking that a missing staple be treated as an attack. The staple must have
-been usable on its own. The path check combines it with the store's answers
-and reports the deciding one, so when the store's answer decided (it expires
-later) or a locally trusted responder's did, the staple is judged once more
-with nothing else as evidence, within what is left of the budget. A staple
-that waits on its delegated responder's own status is not unsatisfactory to
-the path check (a fetch could repair it), and it does not satisfy
-must-staple. A staple that is absent or judged unusable refuses the
-handshake as `GTLS_ERR_CERT_STATUS` and `bad_certificate_status_response`;
-one that `max_revocation_checks` left unjudged (the first pass ran out
-before reading it, or nothing was left for the second) was never found
-bad, so the handshake is refused as `GTLS_ERR_CERT_UNCHECKED` and
-`certificate_unknown` instead, in every mode, and the leaf's outcome says
-`GCERT_REVOCATION_LIMIT`. An intermediate's TLS feature extension constrains the path
+asking that a missing staple be treated as an attack. The staple must be
+usable on its own. The path check combines it with the store's answers and
+reports the deciding one, and, whichever source decided (the store's answer
+when it expires later, or a locally trusted responder's), it also reports
+what the leaf's staple says on its own (`GCERT_RevocationOutcome::staple_status`),
+read with all the evidence the check holds, so a delegated responder's
+status from the store counts for the staple. Must-staple is decided from
+that alone: a usable staple satisfies it; one that is absent or
+unsatisfactory refuses the handshake as `GTLS_ERR_CERT_STATUS` and
+`bad_certificate_status_response`. A staple that waits on its delegated
+responder's own status is not unsatisfactory (a fetch could repair it) and
+does not satisfy must-staple either, and one that `max_revocation_checks`
+cut short was never judged; neither was found bad, so the handshake is
+refused as `GTLS_ERR_CERT_UNCHECKED` and `certificate_unknown` instead, in
+every mode, and the leaf's outcome gives the reason:
+`GCERT_REVOCATION_LIMIT` for the budget, and the responder's
+(`GCERT_REVOCATION_RESPONDER_UNCHECKED`, or `GCERT_REVOCATION_SIGNER_UNCHECKED`
+when that was already the leaf's reason) for one waiting on it, even when
+another source vouched for the leaf. An intermediate's TLS feature extension constrains the path
 (`certificate` applies section 4.2.2 at every link) and asks no staple for
 the intermediate itself, since the RFC defines no such requirement.
 
@@ -1099,7 +1104,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a CertificateStatus without an acknowledgement, a second one, or one anywhere but right after the Certificate (before it, or after the ServerKeyExchange) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, either version) a certificate on the server's validated path shown revoked, by a staple or the store, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` |
 | (client, either version) an unsatisfactory staple (unparseable, a bad signature, about another certificate, stale, not yet valid, unknown), beside a good answer from the store too, in either mode; a must-staple leaf whose staple is absent or judged unusable, whatever the store says | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` |
-| (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence; (either mode) a must-staple leaf whose staple `max_revocation_checks` left unjudged | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
+| (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence; (either mode) a must-staple leaf whose staple `max_revocation_checks` left unjudged or that waits on its delegated responder's status | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
 | (client, either version) the revocation check could not be made (the allocator failed, a path past the check's own bounds) | `GTLS_ERR_OOM`; `GTLS_ERR_LIMIT`; `GTLS_ERR_INTERNAL` | `internal_error` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a CertificateVerify that does not verify over the transcript through the client's Certificate under the client's context string | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
@@ -1973,14 +1978,15 @@ and for revocation, the offer in every hello, the check at each version's
 possession point, the issuer each staple is checked against (the
 intermediates' order, and an intermediate's staple not judged against the
 leaf), an unsatisfactory staple refused under soft, must-staple (honored,
-and its staple judged without the store), each rule of a TLS 1.2
+whichever source decided, and a delegated responder's status from the store
+counted for the staple), each rule of a TLS 1.2
 CertificateStatus (the acknowledgement, once, never before the Certificate)
 and the acknowledgement's empty body, leaf scope (passed to the check, and
 the outcome that says what it left out), both modes on no evidence (hard
 refuses, a zeroed context connects), the context's refusals (a server's
-before its values are judged), must-staple's budget (a staple left
-unjudged in either pass is unchecked, not bad, and the second pass gets
-only what is left), the summary (partly checked, a bad staple), the report
+before its values are judged), must-staple's unchecked cases (a staple
+the budget left unjudged, or one waiting on its responder, is unchecked,
+not bad, and the leaf's outcome says which), the summary (partly checked, a bad staple), the report
 zeroed when the check itself fails and shown to the policy callback, and
 the wipes of the kept staples and of the parsed path.
 A planted copy that does not compile has caught nothing, and `controls.sh` says

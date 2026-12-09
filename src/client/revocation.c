@@ -125,77 +125,11 @@ static GTLS_Result from_gcert(GCERT_Result r) {
       : r == GCERT_ERR_LIMIT ? GTLS_ERR_LIMIT : GTLS_ERR_INTERNAL;
 }
 
-/* What must-staple found of the leaf's staple. */
-typedef enum StapleVerdict {
-  STAPLE_USABLE,    /* judged satisfactory */
-  STAPLE_UNUSABLE,  /* absent, or judged unsatisfactory or unusable */
-  STAPLE_UNJUDGED   /* the budget ran out before it was judged */
-} StapleVerdict;
-
-/*
- * Whether the leaf's staple is usable: what must-staple asks for. The path
- * check's outcome says so whenever the staple decided it, was found
- * unsatisfactory, or nothing decided; a good or revoked answer from the store,
- * or one whose source is a locally trusted responder, can hide whether the
- * staple beside it was usable, and then the staple is checked once more with
- * nothing else as evidence, within what is left of the budget. A staple the
- * budget left unread was never judged, which is not the same as bad.
- */
-static GCERT_Result leaf_staple_verdict(GTLS_Conn * c, const GCERT_RevocationCheck * full,
-    const GCERT_RevocationResult * r, const GCERT_RevocationAnswer * leaf_staple,
-    int64_t now, StapleVerdict * verdict) {
-  const GCERT_RevocationOutcome * o = &r->outcomes[0];
-  GCERT_RevocationCheck alone;
-  GCERT_RevocationResult * r2 = NULL;
-  GCERT_Result result;
-  uint32_t budget = c->limits.max_revocation_checks;
-
-  *verdict = STAPLE_UNUSABLE;
-  if (leaf_staple == NULL || o->bad_staple) {
-    return GCERT_OK;
-  }
-  if (o->status != GCERT_OUTCOME_GOOD && o->status != GCERT_OUTCOME_REVOKED) {
-    /* A usable staple would have decided it: this one was left unread by
-     * the budget, or is waiting on a responder's own status. */
-    if (o->reason == GCERT_REVOCATION_LIMIT) {
-      *verdict = STAPLE_UNJUDGED;
-    }
-    return GCERT_OK;
-  }
-  if (o->source == GCERT_SOURCE_STAPLE) {
-    *verdict = STAPLE_USABLE;
-    return GCERT_OK;
-  }
-  if (r->checks >= budget) {
-    *verdict = STAPLE_UNJUDGED; /* nothing left to judge it with */
-    return GCERT_OK;
-  }
-  alone = *full;
-  alone.staples = leaf_staple;
-  alone.staple_count = 1;
-  alone.store = NULL;
-  alone.scope = GCERT_SCOPE_LEAF;
-  alone.max_revocation_checks = budget - r->checks;
-  result = gcert_revocation_check_path(&alone, now, &r2);
-  if (result == GCERT_OK) {
-    const GCERT_RevocationOutcome * o2 = &r2->outcomes[0];
-    if (!o2->bad_staple &&
-        (o2->status == GCERT_OUTCOME_GOOD || o2->status == GCERT_OUTCOME_REVOKED)) {
-      *verdict = STAPLE_USABLE;
-    } else if (!o2->bad_staple && o2->reason == GCERT_REVOCATION_LIMIT) {
-      *verdict = STAPLE_UNJUDGED;
-    }
-  }
-  gcert_revocation_result_free(r2);
-  return result;
-}
-
 GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   const GTLS_Context * x = c->context;
   GCERT_X509 * path = NULL;
   size_t recv[REV_PATH_MAX];
   GCERT_RevocationAnswer answers[REV_PATH_MAX];
-  GCERT_RevocationAnswer * leaf_staple = NULL;
   int stapled[REV_PATH_MAX];
   size_t answer_count = 0;
   GCERT_RevocationCheck in;
@@ -209,7 +143,7 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   size_t j;
   int needs_staple;
   int corrupt = 0;
-  StapleVerdict staple = STAPLE_USABLE;
+  GCERT_StapleStatus staple = GCERT_STAPLE_USABLE;
   GCERT_Result gr;
   GTLS_Result result = GTLS_OK;
   unsigned alert = GTLS_ALERT_NONE;
@@ -279,9 +213,6 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
       answers[answer_count].len = staple_len;
       answers[answer_count].nonce = NULL;
       answers[answer_count].nonce_len = 0;
-      if (i == 0) {
-        leaf_staple = &answers[answer_count];
-      }
       stapled[i] = 1;
       answer_count++;
       break;
@@ -343,15 +274,19 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     }
   }
   if (needs_staple && r->verdict != GCERT_PATH_REVOKED) {
-    gr = leaf_staple_verdict(c, &in, r, leaf_staple, now, &staple);
-    if (gr != GCERT_OK) {
-      result = from_gcert(gr);
-      goto done;
-    }
-    if (staple == STAPLE_UNJUDGED) {
-      /* Not a bad staple: one the budget left unjudged, so the leaf's
-       * must-staple is unmet for want of checks, and says so. */
-      report->outcome[0].reason = GCERT_REVOCATION_LIMIT;
+    /* What the leaf's staple says on its own, whichever source decided the
+     * leaf: the check read it with all its evidence, the store's word on a
+     * delegated responder included. One the budget cut short already left
+     * the leaf unchecked for the limit. One waiting on its responder's own
+     * status leaves must-staple unmet even when another source vouched for
+     * the leaf, and the leaf's outcome says so. */
+    staple = r->outcomes[0].staple_status;
+    if (staple == GCERT_STAPLE_PENDING) {
+      GTLS_RevocationOutcome * leaf = &report->outcome[0];
+      if (leaf->reason != GCERT_REVOCATION_RESPONDER_UNCHECKED &&
+          leaf->reason != GCERT_REVOCATION_SIGNER_UNCHECKED) {
+        leaf->reason = GCERT_REVOCATION_RESPONDER_UNCHECKED;
+      }
       if (report->summary == GTLS_REVOCATION_CHECKED) {
         report->summary = GTLS_REVOCATION_PARTLY;
       }
@@ -362,19 +297,20 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
    * without a usable staple (RFC 7633 section 4.3.3: the client MUST treat
    * it as a hard failure; section 4.2.3.1's allowance of other means is not
    * taken), whatever else vouched for it, refused as a bad staple when the
-   * staple was absent or judged unusable and as unchecked when the budget
-   * left it unjudged; then, under hard fail, a certificate with no usable
-   * evidence. */
+   * staple was absent or unsatisfactory and as unchecked when the budget
+   * left it unjudged or it waits on its responder's status; then, under
+   * hard fail, a certificate with no usable evidence. */
   if (r->verdict == GCERT_PATH_REVOKED) {
     result = GTLS_ERR_CERT_REVOKED;
     alert = GTLS_ALERT_CERTIFICATE_REVOKED;
   } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {
     result = GTLS_ERR_CERT_STATUS;
     alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
-  } else if (needs_staple && staple == STAPLE_UNUSABLE) {
+  } else if (needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {
     result = GTLS_ERR_CERT_STATUS;
     alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
-  } else if (needs_staple && staple == STAPLE_UNJUDGED) {
+  } else if (needs_staple &&
+      (staple == GCERT_STAPLE_UNJUDGED || staple == GCERT_STAPLE_PENDING)) {
     result = GTLS_ERR_CERT_UNCHECKED;
     alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
   } else if (r->verdict == GCERT_PATH_UNCHECKED_HARD) {

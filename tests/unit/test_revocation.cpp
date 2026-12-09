@@ -338,8 +338,8 @@ TEST(Revocation13, AMustStapleLeafWithAGoodStapleConnects) {
   EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
 }
 
-/* The store's answer outlasts the staple, so it decides; the staple is still
- * judged on its own, and is usable, so must-staple is satisfied. */
+/* The store's answer outlasts the staple, so it decides; the check still
+ * reports the staple usable on its own, so must-staple is satisfied. */
 TEST(Revocation13, AMustStapleLeafsStapleIsJudgedOnItsOwnWhenTheStoreDecides) {
   Msg13 t;
   t.o.chain = {must_staple_leaf(), t.w.pki.inter};
@@ -353,147 +353,119 @@ TEST(Revocation13, AMustStapleLeafsStapleIsJudgedOnItsOwnWhenTheStoreDecides) {
   EXPECT_EQ(r.outcome[0].stapled, 1);
 }
 
-/* A staple from a delegated responder whose own status nobody vouched for
- * is not unsatisfactory (a fetch could still make it usable), and the store
- * decides the leaf good; but the staple, judged alone, is not usable, so a
- * must-staple leaf is refused. */
-TEST(Revocation13, AMustStapleLeafsStapleThatIsNotUsableOnItsOwnIsRefusedBesideAGoodStore) {
-  Msg13 t;
-  CertSpec rs;
-  rs.subject = "responder";
-  rs.issuer = "inter";
-  rs.key_tag = 8;
-  rs.signer_tag = 2;
-  rs.serial = 11;
-  rs.extra_exts = {revb::ocsp_signing_ext()};
-  Bytes responder = make_cert(rs);
-  t.o.chain = {must_staple_leaf(), t.w.pki.inter};
-  revb::Response resp;
-  resp.responder_name = "responder";
-  resp.signer_tag = 8;
-  resp.certs = {responder};
-  resp.singles.push_back(revb::single_for(t.w.pki.inter, t.o.chain[0]));
-  t.o.staples = {revb::build(resp)};
-  t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
-  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS);
-  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
-  GTLS_RevocationReport r = report_of(t.w.conn);
-  ASSERT_EQ(r.count, 3u);
-  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
-  EXPECT_EQ(r.outcome[0].bad_staple, 0) << "not unsatisfactory: unusable until its responder is checked";
+/** A delegated responder the intermediate certified (tag 8, serial 11),
+ * and a staple it signed saying @p leaf is good. */
+struct Delegated {
+  Bytes responder;
+  Bytes staple;
+  Delegated(const Pki & k, const Bytes & leaf) {
+    CertSpec rs;
+    rs.subject = "responder";
+    rs.issuer = "inter";
+    rs.key_tag = 8;
+    rs.signer_tag = 2;
+    rs.serial = 11;
+    rs.extra_exts = {revb::ocsp_signing_ext()};
+    responder = make_cert(rs);
+    revb::Response resp;
+    resp.responder_name = "responder";
+    resp.signer_tag = 8;
+    resp.certs = {responder};
+    resp.singles.push_back(revb::single_for(k.inter, leaf));
+    staple = revb::build(resp);
+  }
+};
 
+/* A staple from a delegated responder whose own status nothing here
+ * answers is pending, not unsatisfactory (a fetch could make it usable),
+ * and the store decides the leaf good; must-staple is unmet for want of
+ * evidence, so the refusal is unchecked (46), in every mode, and the leaf's
+ * reason names the responder. */
+TEST(Revocation13, AMustStapleLeafsStapleWaitingOnItsResponderIsUnchecked) {
+  for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+    Msg13 t;
+    t.w.cfg.revocation_mode = mode;
+    t.o.chain = {must_staple_leaf(), t.w.pki.inter};
+    Delegated d(t.w.pki, t.o.chain[0]);
+    t.o.staples = {d.staple};
+    t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
+    t.store.crl(root_crl());
+    EXPECT_EQ(t.go(), GTLS_ERR_CERT_UNCHECKED) << mode;
+    expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    ASSERT_EQ(r.count, 3u);
+    EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD) << "the store vouched";
+    EXPECT_EQ(r.outcome[0].bad_staple, 0) << "pending, not unsatisfactory";
+    EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_RESPONDER_UNCHECKED);
+    EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+  }
   /* The same staple without must-staple: the store decides, and it connects. */
   Msg13 u;
-  revb::Response plain = resp;
-  plain.singles = {revb::single_for(u.w.pki.inter, u.w.pki.leaf)};
-  u.o.staples = {revb::build(plain)};
+  Delegated d(u.w.pki, u.w.pki.leaf);
+  u.o.staples = {d.staple};
   u.store.ocsp(leaf_ocsp(u.w.pki));
   EXPECT_EQ(u.go(), GTLS_OK) << result_name(gtls_conn_failure(u.w.conn));
 }
 
-/* A must-staple leaf whose good staple sits beside a store answer that
- * decides (it expires later), with too few verifications left to judge the
- * staple on its own: the staple was never found bad, so the refusal is
- * unchecked (46), not bad_certificate_status_response, in every mode, and
- * the leaf's outcome says the budget did it. */
-TEST(Revocation13, AMustStapleLeafsStapleTheBudgetLeftUnjudgedIsUncheckedNotBad) {
-  for (uint32_t budget : {2u, 3u}) {
-    for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
-      SCOPED_TRACE(::testing::Message() << "budget " << budget << " mode " << mode);
-      Msg13 t;
-      t.w.limits.max_revocation_checks = budget;
-      t.w.cfg.revocation_mode = mode;
-      t.o.chain = {must_staple_leaf(), t.w.pki.inter};
-      t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0])};
-      t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0], GCERT_OCSP_GOOD,
-          kNow - 600, kNow + 3 * kDay));
-      t.store.crl(root_crl());
-      EXPECT_EQ(t.go(), GTLS_ERR_CERT_UNCHECKED);
-      expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
-      GTLS_RevocationReport r = report_of(t.w.conn);
-      ASSERT_EQ(r.count, 3u);
-      EXPECT_EQ(r.must_staple, 1);
-      EXPECT_EQ(r.outcome[0].bad_staple, 0);
-      EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
-      EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
-      EXPECT_EQ(r.result, GTLS_ERR_CERT_UNCHECKED);
-    }
-  }
-}
-
-/* The second pass gets what is left of the budget, never a new budget: a
- * delegated responder's staple needs two verifications (the responder's
- * certificate, then the response) and only one is left, so the staple is
- * unjudged (46). Given the whole budget again it would be judged, and found
- * waiting on its responder's status (113). */
-TEST(Revocation13, AMustStapleLeafsSecondPassGetsOnlyWhatIsLeftOfTheBudget) {
-  uint32_t first_pass = 0;
-  for (int round = 0; round < 2; round++) {
-    Msg13 t;
-    CertSpec rs;
-    rs.subject = "responder";
-    rs.issuer = "inter";
-    rs.key_tag = 8;
-    rs.signer_tag = 2;
-    rs.serial = 11;
-    rs.extra_exts = {revb::ocsp_signing_ext()};
-    revb::Response resp;
-    resp.responder_name = "responder";
-    resp.signer_tag = 8;
-    resp.certs = {make_cert(rs)};
-    t.o.chain = {must_staple_leaf(), t.w.pki.inter};
-    resp.singles.push_back(revb::single_for(t.w.pki.inter, t.o.chain[0]));
-    t.o.staples = {revb::build(resp)};
-    t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
-    t.store.crl(root_crl());
-    if (round == 1) {
-      t.w.limits.max_revocation_checks = first_pass + 1;
-    }
-    GTLS_Result res = t.go();
-    GTLS_RevocationReport r = report_of(t.w.conn);
-    if (round == 0) {
-      EXPECT_EQ(res, GTLS_ERR_CERT_STATUS);
-      first_pass = r.checks;
-      ASSERT_GT(first_pass, 0u);
-    } else {
-      EXPECT_EQ(r.checks, first_pass) << "the first pass spent the same";
-      EXPECT_EQ(res, GTLS_ERR_CERT_UNCHECKED);
-      expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
-      EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
-    }
-  }
-}
-
-/* The first pass itself can run out before the leaf's staple is judged: a
- * delegated responder's staple costs two verifications and the budget is
- * one, so the leaf is left unchecked for the limit, and so is its
- * must-staple (46), never called a bad staple. */
-TEST(Revocation13, AMustStapleLeafsStapleTheFirstPassCouldNotPayForIsUnchecked) {
+/* The same delegated staple when the store also holds the intermediate's
+ * CRL, which says the responder is not revoked: the staple is usable on its
+ * own with that evidence, so must-staple is met though the store's answer
+ * for the leaf is the one that decided. */
+TEST(Revocation13, AMustStapleLeafsDelegatedStapleWhoseResponderTheStoreClearsConnects) {
   for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
     Msg13 t;
     t.w.cfg.revocation_mode = mode;
-    t.w.limits.max_revocation_checks = 1;
-    CertSpec rs;
-    rs.subject = "responder";
-    rs.issuer = "inter";
-    rs.key_tag = 8;
-    rs.signer_tag = 2;
-    rs.serial = 11;
-    rs.extra_exts = {revb::ocsp_signing_ext()};
-    revb::Response resp;
-    resp.responder_name = "responder";
-    resp.signer_tag = 8;
-    resp.certs = {make_cert(rs)};
     t.o.chain = {must_staple_leaf(), t.w.pki.inter};
-    resp.singles.push_back(revb::single_for(t.w.pki.inter, t.o.chain[0]));
-    t.o.staples = {revb::build(resp)};
-    EXPECT_EQ(t.go(false), GTLS_ERR_CERT_UNCHECKED) << mode;
-    expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    Delegated d(t.w.pki, t.o.chain[0]);
+    t.o.staples = {d.staple};
+    t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0], GCERT_OCSP_GOOD, kNow - 600,
+        kNow + 3 * kDay));
+    t.store.crl(revb::crl("inter", 2, {}));
+    t.store.crl(root_crl());
+    ASSERT_EQ(t.go(), GTLS_OK) << mode << " " << result_name(gtls_conn_failure(t.w.conn));
     GTLS_RevocationReport r = report_of(t.w.conn);
-    ASSERT_EQ(r.count, 3u);
-    EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
-    EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
-    EXPECT_EQ(r.outcome[0].bad_staple, 0);
+    EXPECT_EQ(r.must_staple, 1);
+    EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE) << "the answer that expires last decided";
+    EXPECT_EQ(r.outcome[0].stapled, 1);
+    EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  }
+}
+
+/* The budget can run out before the leaf's staple is read in full: a
+ * delegated responder's staple costs two verifications and the budget is
+ * one, so the staple is unjudged and the leaf left unchecked for the limit,
+ * beside a store answer that would have vouched. Must-staple is unmet for
+ * want of checks, so the refusal is unchecked (46), in every mode, never a
+ * bad staple. The control: the same leaf without must-staple connects under
+ * soft fail. */
+TEST(Revocation13, AMustStapleLeafsStapleTheBudgetLeftUnjudgedIsUncheckedNotBad) {
+  for (int needs : {1, 0}) {
+    for (GTLS_RevocationMode mode : {GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD}) {
+      SCOPED_TRACE(::testing::Message() << "must-staple " << needs << " mode " << mode);
+      Msg13 t;
+      t.w.limits.max_revocation_checks = 1;
+      t.w.cfg.revocation_mode = mode;
+      t.o.chain = {needs ? must_staple_leaf() : t.w.pki.leaf, t.w.pki.inter};
+      Delegated d(t.w.pki, t.o.chain[0]);
+      t.o.staples = {d.staple};
+      t.store.ocsp(revb::ocsp(t.w.pki.inter, "inter", 2, t.o.chain[0]));
+      t.store.crl(root_crl());
+      GTLS_Result res = t.go();
+      GTLS_RevocationReport r = report_of(t.w.conn);
+      ASSERT_EQ(r.count, 3u);
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+      EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
+      EXPECT_EQ(r.outcome[0].bad_staple, 0);
+      EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+      if (!needs && mode == GTLS_REVOCATION_SOFT) {
+        EXPECT_EQ(res, GTLS_OK) << result_name(gtls_conn_failure(t.w.conn));
+        continue;
+      }
+      EXPECT_EQ(res, GTLS_ERR_CERT_UNCHECKED);
+      expect_failed(t.w.conn, GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      EXPECT_EQ(r.must_staple, needs);
+      EXPECT_EQ(r.result, GTLS_ERR_CERT_UNCHECKED);
+    }
   }
 }
 
@@ -943,7 +915,7 @@ TEST(RevocationAllocation, FailingEachAllocationIsOomTheReportZeroedAndNothingLe
     EXPECT_EQ(alloc.live, 0) << "allocation " << n;
   }
   EXPECT_TRUE(completed);
-  EXPECT_GT(in_check, 4) << "the sweep reached inside the check and its second pass";
+  EXPECT_GT(in_check, 4) << "the sweep reached inside the check";
   EXPECT_GE(kept_failed, 1) << "the sweep failed the allocation that keeps the staples";
 }
 
