@@ -749,6 +749,17 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       config->psk_identity_len != 0) {
     return GTLS_ERR_UNSUPPORTED;
   }
+  if (config->role == GTLS_ROLE_SERVER &&
+      (config->revocation_mode != GTLS_REVOCATION_SOFT ||
+          config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
+          config->revocation_policy != NULL || config->revocation_store != NULL ||
+          config->revocation_responders != NULL ||
+          config->revocation_responder_count != 0)) {
+    /* A server staples nothing and checks no client's revocation yet: a
+     * setting that would do nothing is refused rather than ignored, before
+     * its values are judged, whatever they are. */
+    return GTLS_ERR_UNSUPPORTED;
+  }
   if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||
       (unsigned)config->revocation_scope > GTLS_REVOCATION_SCOPE_LEAF ||
       (config->revocation_policy != NULL &&
@@ -764,15 +775,6 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     if (config->revocation_responders[i].responder == NULL) {
       return GTLS_ERR_INVALID;
     }
-  }
-  if (config->role == GTLS_ROLE_SERVER &&
-      (config->revocation_mode != GTLS_REVOCATION_SOFT ||
-          config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
-          config->revocation_policy != NULL || config->revocation_store != NULL ||
-          config->revocation_responder_count != 0)) {
-    /* A server staples nothing and checks no client's revocation yet: a
-     * setting that would do nothing is refused rather than ignored. */
-    return GTLS_ERR_UNSUPPORTED;
   }
   if (config->role == GTLS_ROLE_CLIENT) {
     /* A client's identities answer a CertificateRequest: the list, or the

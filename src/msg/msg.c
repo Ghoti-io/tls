@@ -530,8 +530,13 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
     gtls_buf_end(out, at, 2);
   }
   if (p->status_request) {
+    GTLS_Result built;
+
     ext_begin(out, GTLS_EXT_STATUS_REQUEST, &at);
-    (void)gtls_msg_build_status_request(NULL, 0, NULL, 0, out);
+    built = gtls_msg_build_status_request(NULL, 0, NULL, 0, out);
+    if (built != GTLS_OK) {
+      return built;
+    }
     gtls_buf_end(out, at, 2);
   }
   ext_begin(out, GTLS_EXT_SUPPORTED_GROUPS, &at);

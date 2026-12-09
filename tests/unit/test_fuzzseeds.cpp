@@ -131,6 +131,80 @@ void run_kind(const char * kind) {
 
 }  // namespace
 
+/* The resume seeds that flip one byte at a fixed offset of the client's
+ * bytes mean a field: the last byte of the hello, the early record's header,
+ * body or tag, the EndOfEarlyData record's body or tag, the Finished after
+ * it. A hello that grows moves every one of them, and the seed then flips
+ * something else and still runs clean, so where each lands is checked here,
+ * against the records an unflipped run sends. */
+struct Record {
+  size_t start, end;
+  unsigned type;
+};
+
+/** The records the client sends in an unflipped resume run of @p base. */
+std::vector<Record> client_records(const std::vector<uint8_t> & base) {
+  std::vector<std::vector<unsigned char>> log(2);
+  gtlsfuzz::wire_log() = &log;
+  gtlsfuzz::resume_one(base.data(), base.size());
+  gtlsfuzz::wire_log() = nullptr;
+  const std::vector<unsigned char> & wire = log[0];
+  std::vector<Record> records;
+  for (size_t at = 0; at + 5 <= wire.size();) {
+    const size_t len = (static_cast<size_t>(wire[at + 3]) << 8) | wire[at + 4];
+    records.push_back(Record{at, at + 5 + len, wire[at]});
+    at += 5 + len;
+  }
+  return records;
+}
+
+TEST(FuzzSeeds, EachResumeOffsetSeedFlipsTheFieldItIsNamedFor) {
+  /* The early seeds end in mode 0x20, a server that takes the early data, so
+   * that the client sends EndOfEarlyData; the hello is the same either way. */
+  const std::vector<uint8_t> accepted = {0x0f, 0, 0x20};
+  const std::vector<Record> records = client_records(accepted);
+  std::string layout;
+  for (const Record & r : records) {
+    layout += " " + std::to_string(r.type) + "@[" + std::to_string(r.start) + "," + std::to_string(r.end) + ")";
+  }
+  ASSERT_GE(records.size(), 4u) << "the hello, the early record, EndOfEarlyData, the Finished:" << layout;
+  const Record & hello = records[0];
+  const Record & early = records[1];
+  const Record & eoed = records[2];
+  const Record & fin = records[3];
+  ASSERT_EQ(hello.type, 22u) << layout;
+  ASSERT_EQ(early.type, 23u) << layout;
+  ASSERT_EQ(eoed.end - eoed.start, 5u + 4u + 1u + 16u) << "EndOfEarlyData, sealed:" << layout;
+  struct Want {
+    const char * seed;
+    size_t lo, hi;   /* the field: [lo, hi) */
+  };
+  const Want wants[] = {
+      {"flip-hello-last-byte", hello.end - 1, hello.end},
+      {"flip-early-header", early.start, early.start + 5},
+      {"flip-early-body", early.start + 5, early.end - 16},
+      {"flip-early-tag", early.end - 16, early.end},
+      {"flip-end-of-early-data", eoed.start + 5, eoed.end - 16},
+      {"flip-end-of-early-data-tag", eoed.end - 16, eoed.end},
+      {"flip-finished-after-the-end", fin.start + 5, fin.end},
+  };
+  for (const Want & w : wants) {
+    const gtlsfuzz::Bytes seed =
+        read(gtlstest::data_dir() + "/../fuzz/corpus/resume/seed-" + w.seed);
+    ASSERT_GE(seed.size(), 4u) << w.seed;
+    if (std::string(w.seed) != "flip-hello-last-byte") {
+      ASSERT_EQ(seed.size(), 6u) << w.seed;
+      EXPECT_EQ(seed[4], 0u) << w.seed;
+      EXPECT_EQ(seed[5], 0x20u) << w.seed << ": a server that takes the early data";
+    }
+    const unsigned v = (static_cast<unsigned>(seed[1]) << 8) | seed[2];
+    EXPECT_EQ(v >> 15, 0u) << w.seed << ": the client's bytes";
+    const size_t at = v & 0x7fffu;
+    EXPECT_TRUE(at >= w.lo && at < w.hi)
+        << w.seed << " flips byte " << at << ", outside [" << w.lo << ", " << w.hi << "):" << layout;
+  }
+}
+
 TEST(FuzzSeeds, TheCorpusIsThereAndNotEmpty) {
   for (const Harness & h : kHarnesses) {
     EXPECT_GE(seeds(h.kind).size(), h.min_seeds) << h.kind;

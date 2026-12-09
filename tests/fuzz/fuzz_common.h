@@ -42,6 +42,14 @@ inline unsigned & visited() {
   return mask;
 }
 
+/** When set, the two-endpoint pumps append what each end sent, before any
+ * flip, to [0] (the client's) and [1] (the server's): the offsets a flip
+ * names count in these, so a test can say which field a seed's flip lands in. */
+inline std::vector<std::vector<unsigned char>> *& wire_log() {
+  static std::vector<std::vector<unsigned char>> * log = nullptr;
+  return log;
+}
+
 inline void die(const char * what) {
   std::fprintf(stderr, "invariant broken: %s\n", what);
   std::abort();
@@ -3031,6 +3039,9 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
           if (n == 0) continue;
           moved = true;
           Bytes wire(p, p + n);
+          if (wire_log() != nullptr) {
+            (*wire_log())[dir].insert((*wire_log())[dir].end(), wire.begin(), wire.end());
+          }
           for (const Flip & f : flips) {
             if (f.dir == dir && f.at >= sent[dir] && f.at < sent[dir] + n) wire[f.at - sent[dir]] ^= f.xor_;
           }
@@ -3084,6 +3095,9 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       if (n == 0) continue;
       moved = true;
       Bytes wire(p, p + n);
+      if (wire_log() != nullptr) {
+        (*wire_log())[dir].insert((*wire_log())[dir].end(), wire.begin(), wire.end());
+      }
       for (const Flip & f : flips) {
         if (f.dir == dir && f.at >= sent[dir] && f.at < sent[dir] + n) wire[f.at - sent[dir]] ^= f.xor_;
       }

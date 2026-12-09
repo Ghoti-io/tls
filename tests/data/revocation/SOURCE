@@ -1,6 +1,7 @@
-Made by tools/make-revocation-fixtures.sh, with OpenSSL 3.5, so that the
-client's revocation check is tested on evidence from a producer other than
-this library's own test builders (tests/revocation_build.h). Every key is
+Made by tools/make-revocation-fixtures.sh, with OpenSSL 3.5 (it needs 3.4
+or later), so that the client's revocation check is tested on evidence from
+a producer other than this library's own test builders
+(tests/revocation_build.h). Every key is
 P-256, and every certificate is valid 2020-01-01 to 2049-12-31:
 
 - root.der: a self-signed CA (serial 1, keyCertSign and cRLSign).
@@ -15,10 +16,23 @@ P-256, and every certificate is valid 2020-01-01 to 2049-12-31:
   on 2023-01-01 for keyCompromise.
 - staple-leaf-good.ocsp: the intermediate's, saying the must-staple leaf is
   good.
+- leaf-no-next-update.ocsp: the intermediate's, saying the leaf is good,
+  without nextUpdate.
+- staple-leaf-revoked.ocsp: the intermediate's, saying the must-staple leaf
+  was revoked on 2023-01-01 for keyCompromise.
+- staple-leaf-stale.ocsp: the intermediate's, saying the must-staple leaf is
+  good, with a nextUpdate one minute after its thisUpdate, so stale an hour
+  later.
+- responder.der: a delegated OCSP responder the intermediate certified
+  (serial 0x12, extendedKeyUsage OCSPSigning, id-pkix-ocsp-nocheck).
+- staple-leaf-delegated.ocsp: that responder's, saying the must-staple leaf
+  is good, with the responder's certificate in the response's certs.
 - inter-good.ocsp: the root's, saying the intermediate is good.
 - root-empty.crl, root-revokes-inter.crl: the root's CRLs, the first listing
   nothing and the second the intermediate (2023-01-01, keyCompromise).
+- inter-empty.crl, inter-revokes-leaf.crl: the intermediate's CRLs, the first
+  listing nothing and the second the leaf (2023-01-01, keyCompromise).
 
-Each response and list has a thisUpdate of the moment it was made and a
-nextUpdate 10950 days later. The tests read those times out of the files, so
+Each response and list has a thisUpdate of the moment it was made and,
+unless said otherwise above, a nextUpdate 10950 days later. The tests read those times out of the files, so
 the fixtures may be made again at any date and nothing else changes.

@@ -984,22 +984,29 @@ def main():
     rs["flip-hello-ticket"] = bytes([0x0f]) + flip(0, 300, 1)
     rs["flip-hello-age"] = bytes([0x0f]) + flip(0, 420, 1)
     rs["flip-hello-binder"] = bytes([0x0f]) + flip(0, 470, 1)
-    rs["flip-hello-last-byte"] = bytes([0x0f]) + flip(0, 508, 1)
+    # The ClientHello of a resumption is 517 bytes (test_fuzzseeds checks the
+    # offsets named for a field against the records an unflipped run sends).
+    rs["flip-hello-last-byte"] = bytes([0x0f]) + flip(0, 516, 1)
     rs["flip-server-hello"] = bytes([0x0f]) + flip(1, 60, 1)
     rs["flip-server-flight"] = bytes([0x0f]) + flip(1, 120, 1)
     rs["flip-retry-hello"] = bytes([0x1f]) + flip(0, 100, 1)
     rs["flip-retry-second-hello"] = bytes([0x1f]) + flip(0, 700, 1)
     rs["flip-retry-second-binder"] = bytes([0x1f]) + flip(0, 1000, 1)
     rs["flip-two"] = bytes([0x0f]) + flip(0, 300, 1) + flip(1, 200, 2)
-    # The early data: the client resumes and sends 200 bytes behind its hello (about 510
-    # bytes), then EndOfEarlyData (26) and its Finished. A byte changed in the early
-    # record's header, body or tag, in EndOfEarlyData or in the Finished behind it.
-    rs["flip-early-header"] = bytes([0x0f]) + flip(0, 511, 1)
-    rs["flip-early-body"] = bytes([0x0f]) + flip(0, 600, 1)
-    rs["flip-early-tag"] = bytes([0x0f]) + flip(0, 728, 1)
-    rs["flip-end-of-early-data"] = bytes([0x0f]) + flip(0, 740, 1)
-    rs["flip-end-of-early-data-tag"] = bytes([0x0f]) + flip(0, 755, 1)
-    rs["flip-finished-after-the-end"] = bytes([0x0f]) + flip(0, 770, 1)
+    # The early data: the client resumes and sends 200 bytes behind its hello (517 bytes,
+    # so the early record is [517, 739)), then, once a server that takes it (mode 0x20)
+    # has answered, EndOfEarlyData ([739, 765)) and its Finished ([765, 823)). A byte
+    # changed in the early record's header, body or tag, in EndOfEarlyData or its tag, or
+    # in the Finished behind it. Without mode 0x20 the server declines the early data and
+    # the client sends no EndOfEarlyData for these to reach.
+    def accepted(*flips):
+        return bytes([0x0f]) + b"".join(flips) + bytes([0, 0x20])
+    rs["flip-early-header"] = accepted(flip(0, 519, 1))
+    rs["flip-early-body"] = accepted(flip(0, 600, 1))
+    rs["flip-early-tag"] = accepted(flip(0, 736, 1))
+    rs["flip-end-of-early-data"] = accepted(flip(0, 748, 1))
+    rs["flip-end-of-early-data-tag"] = accepted(flip(0, 763, 1))
+    rs["flip-finished-after-the-end"] = accepted(flip(0, 778, 1))
     rs["flip-early-in-chunks"] = bytes([0x4f]) + flip(0, 600, 1)
     rs["flip-early-after-retry"] = bytes([0x1f]) + flip(0, 560, 1)
     rs["flip-server-end-answer"] = bytes([0x0f]) + flip(1, 100, 1)

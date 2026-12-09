@@ -438,14 +438,17 @@ GTLS_API GTLS_Result gtls_conn_peer_chain(const GTLS_Conn * conn, GTLS_PeerChain
  * possession of its key and before ::GTLS_ContextConfig::peer_policy (see
  * ::GTLS_ContextConfig::revocation_mode). Once the handshake has completed,
  * @p out has an outcome for every certificate of the validated path, in the
- * order of ::GTLS_PeerChain::path and then the anchor, the summary
- * (::GTLS_REVOCATION_CHECKED, or ::GTLS_REVOCATION_PARTLY when a certificate
- * in scope was left unchecked under ::GTLS_REVOCATION_SOFT), and whether the
- * leaf required a staple (must-staple). A resumed connection reports
- * ::GTLS_REVOCATION_RESUMED: it received no chain, and checked nothing.
- * Before the handshake completes, on a server's connection (a server checks
- * no client's revocation yet), and when a test's verdict stood in for the
- * chain check, it reports ::GTLS_REVOCATION_NOT_RUN with no outcomes.
+ * order of ::GTLS_PeerChain::path and then the anchor, the summary (see
+ * ::GTLS_RevocationSummary), and whether the leaf required a staple
+ * (must-staple). A resumed connection reports ::GTLS_REVOCATION_RESUMED: it
+ * received no chain, and checked nothing. On a server's connection (a server
+ * checks no client's revocation yet), when a test's verdict stood in for the
+ * chain check, and whenever the connection is neither connected nor failed,
+ * it reports ::GTLS_REVOCATION_NOT_RUN with no outcomes, even when the check
+ * has already run: under TLS 1.2 it runs at the ServerHelloDone, and under
+ * TLS 1.3 after the server's Finished, both before the handshake completes.
+ * A ::GTLS_PeerPolicyFn, which runs in between, sees the same report through
+ * ::GTLS_PeerChain::revocation.
  *
  * On a failed connection it reports what the check found, if it ran: the
  * outcome that refused the handshake (::GTLS_RevocationReport::result is the

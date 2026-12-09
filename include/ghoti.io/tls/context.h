@@ -312,27 +312,40 @@ typedef enum GTLS_RevocationScope {
 /** @brief What a connection's revocation check found, as a whole (::GTLS_RevocationReport::summary). */
 typedef enum GTLS_RevocationSummary {
   /**
-   * No check ran: the handshake has not completed (or failed before the
-   * check), the connection is a server's (a server checks no client's
-   * revocation yet), or a test's verdict stood in for the chain check.
+   * Nothing to report: no check ran (the handshake failed before it, the
+   * connection is a server's, which checks no client's revocation yet, or
+   * a test's verdict stood in for the chain check), or
+   * ::gtls_conn_revocation was asked before the handshake completed, which
+   * it answers this way even when the check has already run (a
+   * ::GTLS_PeerPolicyFn sees that outcome through
+   * ::GTLS_PeerChain::revocation instead).
    */
   GTLS_REVOCATION_NOT_RUN = 0,
-  /** Every certificate in scope was decided: good, or revoked. */
+  /** Every certificate in scope was decided, good or revoked, and no staple was unsatisfactory. */
   GTLS_REVOCATION_CHECKED,
   /**
-   * At least one certificate in scope was left without a usable answer
-   * (::GCERT_OUTCOME_UNCHECKED or ::GCERT_OUTCOME_BAD_STAPLE): under
-   * ::GTLS_REVOCATION_SOFT such a handshake goes on.
+   * At least one certificate in scope was left unchecked
+   * (::GCERT_OUTCOME_UNCHECKED; or a must-staple leaf whose staple the
+   * budget left unjudged, whose outcome then says ::GCERT_REVOCATION_LIMIT),
+   * and no staple was unsatisfactory. Under ::GTLS_REVOCATION_SOFT such a
+   * handshake goes on unless must-staple refused it; under
+   * ::GTLS_REVOCATION_HARD it is refused.
    */
   GTLS_REVOCATION_PARTLY,
   /** A resumed connection: it received no chain, so nothing was checked. */
-  GTLS_REVOCATION_RESUMED
+  GTLS_REVOCATION_RESUMED,
+  /**
+   * A staple was unsatisfactory (GTLS_RevocationOutcome::bad_staple), which
+   * refuses the handshake in every mode, whatever else vouched for the
+   * certificate.
+   */
+  GTLS_REVOCATION_BAD_STAPLE
 } GTLS_RevocationSummary;
 
 /** @brief What the revocation check found for one certificate of the server's path. */
 typedef struct GTLS_RevocationOutcome {
   GCERT_OutcomeStatus status;     ///< GOOD, REVOKED, UNCHECKED, BAD_STAPLE, or NOT_CHECKED (the anchor, or an intermediate under ::GTLS_REVOCATION_SCOPE_LEAF).
-  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all.
+  GCERT_RevocationReason reason;  ///< With no usable evidence, why; ::GCERT_REVOCATION_NONE otherwise, and when there was no evidence at all. ::GCERT_REVOCATION_LIMIT on a must-staple leaf whose staple the budget left unjudged, whatever decided its status.
   GCERT_EvidenceSource source;    ///< Where the deciding evidence came from (staple, store, local responder); ::GCERT_SOURCE_NONE when none decided.
   int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
   int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
@@ -403,11 +416,15 @@ typedef struct GTLS_PeerChain {
   int resumed;                                    ///< 1 on a resumed connection, which received no chain (a server's may report the leaf a ticket carried). 0 for a chain the client sent after the handshake, on a resumed connection too.
   int post_handshake;                             ///< 1 for a chain a client sent in answer to a post-handshake CertificateRequest (::gtls_conn_request_client_auth).
   /**
-   * A client's revocation check of the server's path, as
-   * ::gtls_conn_revocation reports it, which has run by the time a
-   * ::GTLS_PeerPolicyFn is called. NULL when no check ran: a server's
-   * connection, a resumed one, or a test's verdict in place of the chain
-   * check.
+   * A client's revocation check of the server's path, which has run by the
+   * time a ::GTLS_PeerPolicyFn is called. It points at the connection's own
+   * report, the one ::gtls_conn_revocation copies out once the handshake has
+   * completed (and before it, while ::gtls_conn_revocation still says
+   * ::GTLS_REVOCATION_NOT_RUN, this is the only way to see it): valid, like
+   * @p der, until ::gtls_conn_free, and never changed after the check.
+   * ::gtls_conn_peer_chain copies this pointer, not the report. NULL when no
+   * check ran: a server's connection, a resumed one, a failure before the
+   * check, or a test's verdict in place of the chain check.
    */
   const GTLS_RevocationReport * revocation;
 } GTLS_PeerChain;

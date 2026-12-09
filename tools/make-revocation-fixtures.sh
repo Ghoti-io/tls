@@ -17,13 +17,23 @@
 #
 #   tools/make-revocation-fixtures.sh [output directory]
 #
-# Needs OpenSSL 3. What it makes is described in tests/data/revocation/SOURCE.
+# Needs OpenSSL 3.4 or later: the certificates' fixed validity is set with
+# the -not_before and -not_after options of `openssl req` and `openssl x509`,
+# which 3.4 added. The script asks the tool for them rather than reading its
+# version. What it makes is described in tests/data/revocation/SOURCE.
 
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-"$root/tests/data/revocation"}
 openssl=${OPENSSL:-openssl}
+for cmd in req x509; do
+  if ! "$openssl" "$cmd" -help 2>&1 | grep -q -- '-not_before'; then
+    echo "make-revocation-fixtures: $openssl $cmd has no -not_before option;" \
+      "this needs OpenSSL 3.4 or later ($("$openssl" version 2>/dev/null || echo "no version"))" >&2
+    exit 1
+  fi
+done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -80,6 +90,21 @@ ca inter root 2
 leaf leaf inter 16 ""
 leaf staple-leaf inter 17 "tlsfeature=status_request"
 
+# A delegated OCSP responder the intermediate certified (RFC 6960 section
+# 4.2.2.2): extendedKeyUsage OCSPSigning, and id-pkix-ocsp-nocheck, so that
+# a client needs no status for the responder itself.
+key responder
+cat >responder.ext <<EXT
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=OCSPSigning
+noCheck=ignored
+authorityKeyIdentifier=keyid
+EXT
+"$openssl" req -new -key responder.key -subj "/CN=revocation test responder" -out responder.csr
+"$openssl" x509 -req -in responder.csr -CA inter.pem -CAkey inter.key -sha256 \
+  -set_serial 18 -not_before $nb -not_after $na -extfile responder.ext -out responder.pem
+
 # The issuer's database for `openssl ocsp` and `openssl ca`: $1 issuer, then
 # "V serial" or "R serial" lines.
 index() {
@@ -96,18 +121,34 @@ index() {
 }
 
 # An OCSP response from issuer $1 (signing it itself) for certificate $2,
-# into $3.
+# into $3. $4 is how long it is fresh: "-ndays N", "-nmin N", or "none" for
+# a response without nextUpdate.
 ocsp() {
+  fresh=${4:-"-ndays $days"}
+  [ "$fresh" = none ] && fresh=
   "$openssl" ocsp -issuer "$1.pem" -cert "$2.pem" -no_nonce -reqout "$2.req"
+  # shellcheck disable=SC2086
   "$openssl" ocsp -index "$1.index" -rsigner "$1.pem" -rkey "$1.key" -CA "$1.pem" \
-    -reqin "$2.req" -respout "$3" -ndays $days -resp_no_certs >/dev/null
+    -reqin "$2.req" -respout "$3" $fresh -resp_no_certs >/dev/null
+}
+# The same from the delegated responder, its certificate in the response's
+# certs.
+delegated() {
+  "$openssl" ocsp -issuer "$1.pem" -cert "$2.pem" -no_nonce -reqout "$2.req"
+  "$openssl" ocsp -index "$1.index" -rsigner responder.pem -rkey responder.key -CA "$1.pem" \
+    -reqin "$2.req" -respout "$3" -ndays $days >/dev/null
 }
 
 index inter "V 10" "V 11"
 ocsp inter leaf leaf-good.ocsp
 ocsp inter staple-leaf staple-leaf-good.ocsp
-index inter "R 10"
+ocsp inter leaf leaf-no-next-update.ocsp none
+# Fresh for a minute: stale an hour later, past any default clock skew.
+ocsp inter staple-leaf staple-leaf-stale.ocsp "-nmin 1"
+delegated inter staple-leaf staple-leaf-delegated.ocsp
+index inter "R 10" "R 11"
 ocsp inter leaf leaf-revoked.ocsp
+ocsp inter staple-leaf staple-leaf-revoked.ocsp
 index root "V 02"
 ocsp root inter inter-good.ocsp
 
@@ -130,13 +171,18 @@ index root
 crl root root-empty.crl
 index root "R 02"
 crl root root-revokes-inter.crl
+index inter
+crl inter inter-empty.crl
+index inter "R 10"
+crl inter inter-revokes-leaf.crl
 
 mkdir -p "$out"
-for c in root inter leaf staple-leaf; do
+for c in root inter leaf staple-leaf responder; do
   "$openssl" x509 -in "$c.pem" -outform DER -out "$out/$c.der"
 done
 for k in leaf staple-leaf; do
   "$openssl" pkcs8 -topk8 -nocrypt -in "$k.key" -outform DER -out "$out/$k.pkcs8"
 done
-cp leaf-good.ocsp leaf-revoked.ocsp staple-leaf-good.ocsp inter-good.ocsp \
-  root-empty.crl root-revokes-inter.crl "$out/"
+cp leaf-good.ocsp leaf-revoked.ocsp leaf-no-next-update.ocsp staple-leaf-good.ocsp \
+  staple-leaf-revoked.ocsp staple-leaf-stale.ocsp staple-leaf-delegated.ocsp inter-good.ocsp \
+  root-empty.crl root-revokes-inter.crl inter-empty.crl inter-revokes-leaf.crl "$out/"

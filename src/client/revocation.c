@@ -23,7 +23,8 @@
  *
  * A client's revocation check of the server's validated path, both versions:
  * the staples it keeps, the call to ::gcert_revocation_check_path once the
- * server has proven possession of its key, must-staple (RFC 7633), the
+ * server has proven possession of its key, must-staple (RFC 7633 section
+ * 4.3.3), the
  * verdict's result and alert, and the report ::gtls_conn_revocation gives.
  * Nothing is fetched.
  */
@@ -36,8 +37,6 @@
 #include <ghoti.io/cutil/allocator.h>
 #include <ghoti.io/security/secret.h>
 
-#include <stddef.h>
-#include <stdint.h>
 #include <string.h>
 
 /* A validated path is at most the intermediates a GCERT_Chain holds, the
@@ -45,66 +44,6 @@
 #define REV_PATH_MAX (GCERT_X509_CHAIN_MAX + 2u)
 
 _Static_assert(REV_PATH_MAX <= GTLS_REVOCATION_OUTCOMES_MAX, "a path fits the report");
-
-/* `certificate` copies what it reads (a certificate's DER among it, which
- * TLS 1.3 protected) into blocks it frees without wiping. The check is
- * given this allocator, over the connection's, which keeps each block's size
- * in front of it and wipes the block before it is freed. */
-typedef union WipeHeader {
-  max_align_t align;
-  size_t size;
-} WipeHeader;
-
-static void * wipe_malloc(void * ctx, size_t size) {
-  WipeHeader * h;
-  if (size > SIZE_MAX - sizeof *h) {
-    return NULL;
-  }
-  h = gcu_allocator_malloc((const GTLS_Allocator *)ctx, sizeof *h + size);
-  if (h == NULL) {
-    return NULL;
-  }
-  h->size = size;
-  return h + 1;
-}
-
-static void wipe_free(void * ctx, void * ptr) {
-  WipeHeader * h;
-  if (ptr == NULL) {
-    return;
-  }
-  h = (WipeHeader *)ptr - 1;
-  (void)gsec_wipe(h, sizeof *h + h->size);
-  gcu_allocator_free((const GTLS_Allocator *)ctx, h);
-}
-
-static void * wipe_calloc(void * ctx, size_t nitems, size_t size) {
-  void * p;
-  if (size != 0 && nitems > SIZE_MAX / size) {
-    return NULL;
-  }
-  p = wipe_malloc(ctx, nitems * size);
-  if (p != NULL) {
-    memset(p, 0, nitems * size);
-  }
-  return p;
-}
-
-static void * wipe_realloc(void * ctx, void * ptr, size_t size) {
-  void * p;
-  size_t old;
-  if (ptr == NULL) {
-    return wipe_malloc(ctx, size);
-  }
-  p = wipe_malloc(ctx, size);
-  if (p == NULL) {
-    return NULL;
-  }
-  old = ((WipeHeader *)ptr - 1)->size;
-  memcpy(p, ptr, old < size ? old : size);
-  wipe_free(ctx, ptr);
-  return p;
-}
 
 GTLS_Result gtls_conn_keep_staples(GTLS_Conn * c, const unsigned char * const * staples,
     const size_t * staple_lens, size_t count) {
@@ -186,54 +125,66 @@ static GTLS_Result from_gcert(GCERT_Result r) {
       : r == GCERT_ERR_LIMIT ? GTLS_ERR_LIMIT : GTLS_ERR_INTERNAL;
 }
 
+/* What must-staple found of the leaf's staple. */
+typedef enum StapleVerdict {
+  STAPLE_USABLE,    /* judged satisfactory */
+  STAPLE_UNUSABLE,  /* absent, or judged unsatisfactory or unusable */
+  STAPLE_UNJUDGED   /* the budget ran out before it was judged */
+} StapleVerdict;
+
 /*
- * Whether the leaf's staple, judged alone, is usable: what must-staple asks
- * for. The path check's outcome says so whenever the staple decided it or
- * nothing did; a good answer from the store, or one whose source is a locally
- * trusted responder, can hide whether the staple beside it was usable, and
- * then the staple is checked once more with nothing else as evidence, within
- * what is left of the budget.
+ * Whether the leaf's staple is usable: what must-staple asks for. The path
+ * check's outcome says so whenever the staple decided it, was found
+ * unsatisfactory, or nothing decided; a good or revoked answer from the store,
+ * or one whose source is a locally trusted responder, can hide whether the
+ * staple beside it was usable, and then the staple is checked once more with
+ * nothing else as evidence, within what is left of the budget. A staple the
+ * budget left unread was never judged, which is not the same as bad.
  */
-static GCERT_Result leaf_staple_usable(GTLS_Conn * c, const GCERT_RevocationCheck * full,
+static GCERT_Result leaf_staple_verdict(GTLS_Conn * c, const GCERT_RevocationCheck * full,
     const GCERT_RevocationResult * r, const GCERT_RevocationAnswer * leaf_staple,
-    int64_t now, int * usable) {
+    int64_t now, StapleVerdict * verdict) {
   const GCERT_RevocationOutcome * o = &r->outcomes[0];
   GCERT_RevocationCheck alone;
-  GCERT_RevocationPolicy hard;
   GCERT_RevocationResult * r2 = NULL;
   GCERT_Result result;
   uint32_t budget = c->limits.max_revocation_checks;
 
-  *usable = 0;
+  *verdict = STAPLE_UNUSABLE;
   if (leaf_staple == NULL || o->bad_staple) {
     return GCERT_OK;
   }
   if (o->status != GCERT_OUTCOME_GOOD && o->status != GCERT_OUTCOME_REVOKED) {
-    /* A usable staple would have decided it: this one is waiting on a
-     * responder's own status, or was left unread by the budget. */
+    /* A usable staple would have decided it: this one was left unread by
+     * the budget, or is waiting on a responder's own status. */
+    if (o->reason == GCERT_REVOCATION_LIMIT) {
+      *verdict = STAPLE_UNJUDGED;
+    }
     return GCERT_OK;
   }
   if (o->source == GCERT_SOURCE_STAPLE) {
-    *usable = 1;
+    *verdict = STAPLE_USABLE;
     return GCERT_OK;
   }
   if (r->checks >= budget) {
-    return GCERT_OK; /* nothing left to judge it with, so not shown usable */
+    *verdict = STAPLE_UNJUDGED; /* nothing left to judge it with */
+    return GCERT_OK;
   }
   alone = *full;
-  hard = *full->policy;
-  hard.soft_fail = 0;
   alone.staples = leaf_staple;
   alone.staple_count = 1;
   alone.store = NULL;
   alone.scope = GCERT_SCOPE_LEAF;
-  alone.policy = &hard;
   alone.max_revocation_checks = budget - r->checks;
   result = gcert_revocation_check_path(&alone, now, &r2);
   if (result == GCERT_OK) {
-    *usable = !r2->outcomes[0].bad_staple &&
-        (r2->outcomes[0].status == GCERT_OUTCOME_GOOD ||
-            r2->outcomes[0].status == GCERT_OUTCOME_REVOKED);
+    const GCERT_RevocationOutcome * o2 = &r2->outcomes[0];
+    if (!o2->bad_staple &&
+        (o2->status == GCERT_OUTCOME_GOOD || o2->status == GCERT_OUTCOME_REVOKED)) {
+      *verdict = STAPLE_USABLE;
+    } else if (!o2->bad_staple && o2->reason == GCERT_REVOCATION_LIMIT) {
+      *verdict = STAPLE_UNJUDGED;
+    }
   }
   gcert_revocation_result_free(r2);
   return result;
@@ -258,9 +209,8 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   size_t j;
   int needs_staple;
   int corrupt = 0;
-  int usable = 0;
+  StapleVerdict staple = STAPLE_USABLE;
   GCERT_Result gr;
-  GTLS_Allocator wiping;
   GTLS_Result result = GTLS_OK;
   unsigned alert = GTLS_ALERT_NONE;
 
@@ -350,12 +300,9 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
   in.policy = &policy;
   in.scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
   in.max_revocation_checks = c->limits.max_revocation_checks;
-  wiping.ctx = (void *)(uintptr_t)c->allocator;
-  wiping.malloc_fn = wipe_malloc;
-  wiping.calloc_fn = wipe_calloc;
-  wiping.realloc_fn = wipe_realloc;
-  wiping.free_fn = wipe_free;
-  in.alloc = &wiping;
+  /* certificate wipes the result and the memory it keeps when it frees
+   * them; the tests that scan freed blocks hold it to that. */
+  in.alloc = c->allocator;
   gr = gcert_revocation_check_path(&in, now, &r);
   if (gr != GCERT_OK) {
     result = from_gcert(gr);
@@ -388,30 +335,48 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     out->stapled = i + 1u < n ? stapled[i] : 0;
     out->bad_staple = o->bad_staple;
     out->staple_reason = o->staple_reason;
-    if (o->status == GCERT_OUTCOME_UNCHECKED || o->status == GCERT_OUTCOME_BAD_STAPLE) {
+    if (o->status == GCERT_OUTCOME_UNCHECKED && report->summary != GTLS_REVOCATION_BAD_STAPLE) {
       report->summary = GTLS_REVOCATION_PARTLY;
+    }
+    if (o->bad_staple || o->status == GCERT_OUTCOME_BAD_STAPLE) {
+      report->summary = GTLS_REVOCATION_BAD_STAPLE;
     }
   }
   if (needs_staple && r->verdict != GCERT_PATH_REVOKED) {
-    gr = leaf_staple_usable(c, &in, r, leaf_staple, now, &usable);
+    gr = leaf_staple_verdict(c, &in, r, leaf_staple, now, &staple);
     if (gr != GCERT_OK) {
       result = from_gcert(gr);
       goto done;
     }
+    if (staple == STAPLE_UNJUDGED) {
+      /* Not a bad staple: one the budget left unjudged, so the leaf's
+       * must-staple is unmet for want of checks, and says so. */
+      report->outcome[0].reason = GCERT_REVOCATION_LIMIT;
+      if (report->summary == GTLS_REVOCATION_CHECKED) {
+        report->summary = GTLS_REVOCATION_PARTLY;
+      }
+    }
   }
   /* From the most severe: a revocation anywhere; then an unsatisfactory
    * staple, in every mode (RFC 6066 section 8); then a must-staple leaf
-   * without a usable staple (RFC 7633 section 4.3.3), whatever else vouched
-   * for it; then, under hard fail, a certificate with no usable evidence. */
+   * without a usable staple (RFC 7633 section 4.3.3: the client MUST treat
+   * it as a hard failure; section 4.2.3.1's allowance of other means is not
+   * taken), whatever else vouched for it, refused as a bad staple when the
+   * staple was absent or judged unusable and as unchecked when the budget
+   * left it unjudged; then, under hard fail, a certificate with no usable
+   * evidence. */
   if (r->verdict == GCERT_PATH_REVOKED) {
     result = GTLS_ERR_CERT_REVOKED;
     alert = GTLS_ALERT_CERTIFICATE_REVOKED;
   } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {
     result = GTLS_ERR_CERT_STATUS;
     alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
-  } else if (needs_staple && !usable) {
+  } else if (needs_staple && staple == STAPLE_UNUSABLE) {
     result = GTLS_ERR_CERT_STATUS;
     alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+  } else if (needs_staple && staple == STAPLE_UNJUDGED) {
+    result = GTLS_ERR_CERT_UNCHECKED;
+    alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
   } else if (r->verdict == GCERT_PATH_UNCHECKED_HARD) {
     result = GTLS_ERR_CERT_UNCHECKED;
     alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;

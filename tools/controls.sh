@@ -1165,7 +1165,20 @@ rev12-check-skipped	src/client/client.c	result = gtls_conn_check_revocation(c, n
 rev12-echo-body	src/client/client.c	result = gtls_msg_parse_sh_status_request(sh->status_request, sh->status_request_len);	result = GTLS_OK;	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/StatusRequestWithABody
 rev-hello-offer	src/client/client.c	p.status_request = 1;	p.status_request = 0;	testRevocation	RevocationOffer.*
 rev-config-soft-fail	src/client/context.c	(config->revocation_policy->soft_fail != 0 \|\|	(0 \|\|	testRevocation	RevocationConfig.*
-rev-config-server	src/client/context.c	    return GTLS_ERR_UNSUPPORTED;\n  }\n  if (config->role == GTLS_ROLE_CLIENT) {\n    /* A client's identities	  }\n  if (config->role == GTLS_ROLE_CLIENT) {\n    /* A client's identities	testRevocation	RevocationConfig.*
+rev-config-server	src/client/context.c	    return GTLS_ERR_UNSUPPORTED;\n  }\n  if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD \|\|	  }\n  if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD \|\|	testRevocation	RevocationConfig.*
+rev-wipe-staples	src/client/client.c	(void)gsec_wipe(c->staples, c->staples_len); /* as the chain they came with */	(void)0;	testRevocation	RevocationWipe.KeptStaplesAreWipedWhenTheConnectionIsFreed
+rev-wipe-path	src/client/revocation.c	(void)gsec_wipe(path, n * sizeof *path);	(void)n;	testRevocation	Revocation13Stream.TheParsedPathAndTheChecksMemoryAreWipedBeforeTheyAreFreed
+rev-must-staple-budget-spent	src/client/revocation.c	if (r->checks >= budget) {	if (0) {	testRevocation	Revocation13.AMustStapleLeafsStapleTheBudgetLeftUnjudgedIsUncheckedNotBad
+rev-must-staple-budget-remaining	src/client/revocation.c	alone.max_revocation_checks = budget - r->checks;	alone.max_revocation_checks = budget;	testRevocation	Revocation13.AMustStapleLeafsSecondPassGetsOnlyWhatIsLeftOfTheBudget
+rev-must-staple-first-pass-limit	src/client/revocation.c	    if (o->reason == GCERT_REVOCATION_LIMIT) {\n      *verdict = STAPLE_UNJUDGED;	    if (0) {\n      *verdict = STAPLE_UNJUDGED;	testRevocation	Revocation13.AMustStapleLeafsStapleTheFirstPassCouldNotPayForIsUnchecked
+rev-must-staple-second-pass-limit	src/client/revocation.c	} else if (!o2->bad_staple \&\& o2->reason == GCERT_REVOCATION_LIMIT) {	} else if (0) {	testRevocation	Revocation13.AMustStapleLeafsSecondPassGetsOnlyWhatIsLeftOfTheBudget
+rev-must-staple-unjudged-unchecked	src/client/revocation.c	} else if (needs_staple \&\& staple == STAPLE_UNJUDGED) {	} else if (0) {	testRevocation	Revocation13.AMustStapleLeafsStapleTheBudgetLeftUnjudgedIsUncheckedNotBad
+rev-must-staple-unjudged-reason	src/client/revocation.c	report->outcome[0].reason = GCERT_REVOCATION_LIMIT;	(void)0;	testRevocation	Revocation13.AMustStapleLeafsStapleTheBudgetLeftUnjudgedIsUncheckedNotBad
+rev-summary-partly	src/client/revocation.c	if (o->status == GCERT_OUTCOME_UNCHECKED \&\& report->summary != GTLS_REVOCATION_BAD_STAPLE) {	if (0) {	testRevocation	Both/Revocation13Modes.NoEvidenceIsUncheckedUnderSoftAndRefusedUnderHard/*
+rev-summary-bad-staple	src/client/revocation.c	      report->summary = GTLS_REVOCATION_BAD_STAPLE;	      (void)0;	testRevocation	Both/Revocation13Modes.AStaleStapleBesideAGoodStoreIsBadCertificateStatus/*
+rev-report-zeroed-on-error	src/client/revocation.c	    memset(report, 0, sizeof *report);\n    alert = GTLS_ALERT_INTERNAL_ERROR;	    alert = GTLS_ALERT_INTERNAL_ERROR;	testRevocation	RevocationAllocation.*
+rev-peer-chain-report	src/client/clientauth.c	out->revocation = c->revocation;	(void)0;	testRevocation	Revocation12.ThePolicyCallbackSeesTheOutcomeAtTheServerHelloDone
+rev-config-server-first	src/client/context.c	  if (config->role == GTLS_ROLE_SERVER \&\&\n      (config->revocation_mode != GTLS_REVOCATION_SOFT \|\|	  if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD) {\n    return GTLS_ERR_INVALID;\n  }\n  if (config->role == GTLS_ROLE_SERVER \&\&\n      (config->revocation_mode != GTLS_REVOCATION_SOFT \|\|	testRevocation	RevocationConfig.AServerContextRefusesEveryRevocationSetting
 PLANTS
 }
 
