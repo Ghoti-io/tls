@@ -50,8 +50,8 @@ std::atomic<unsigned> policy_calls{0};
 std::atomic<unsigned> select_calls{0};
 /** Handshakes whose client found the server's leaf stapled: the store was read across the threads. */
 std::atomic<unsigned> stapled_handshakes{0};
-/** Full handshakes whose client decided the server's leaf good: the evidence store was read too. */
-std::atomic<unsigned> checked_handshakes{0};
+/** Full handshakes whose client decided the intermediate from the evidence store: the store was read. */
+std::atomic<unsigned> store_checked_handshakes{0};
 
 int count_policy(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
   (void)user;
@@ -162,9 +162,10 @@ std::string one(const GTLS_Context * cctx, const GTLS_Context * sctx, const std:
       if (gtls_conn_revocation(c, &rev) == GTLS_OK && rev.count != 0 && rev.outcome[0].stapled) {
         stapled_handshakes.fetch_add(1, std::memory_order_relaxed);
       }
-      if (offer == nullptr && gtls_conn_revocation(c, &rev) == GTLS_OK && rev.count != 0 &&
-          rev.outcome[0].status == GCERT_OUTCOME_GOOD) {
-        checked_handshakes.fetch_add(1, std::memory_order_relaxed);
+      if (offer == nullptr && gtls_conn_revocation(c, &rev) == GTLS_OK && rev.count >= 2u &&
+          rev.outcome[0].status == GCERT_OUTCOME_GOOD && rev.outcome[1].status == GCERT_OUTCOME_GOOD &&
+          rev.outcome[1].source == GCERT_SOURCE_STORE) {
+        store_checked_handshakes.fetch_add(1, std::memory_order_relaxed);
       }
     }
   }
@@ -181,8 +182,10 @@ struct Shared {
   GTLS_StatusStore * store = nullptr;
   Bytes good, other;                  /* two good responses about the server's leaf, a client reads either */
   /* One evidence store both contexts check against: the intermediate's list
-   * of the server's leaf, loaded, and room for four entries, so the fetched
-   * responses a thread adds while the handshakes run are evicted. */
+   * of the server's leaf and the root's of the intermediate, loaded, and
+   * room for four entries, so the fetched responses a thread adds while the
+   * handshakes run are evicted. Nothing staples the intermediate, so its
+   * outcome comes from the store. */
   GCERT_RevocationStore * evidence = nullptr;
 
   explicit Shared(bool v12) {
@@ -198,6 +201,9 @@ struct Shared {
     EXPECT_EQ(gcert_revstore_new(&lim, nullptr, &evidence), GCERT_OK);
     const Bytes list = revb::crl("inter", 2, {});
     EXPECT_EQ(gcert_revstore_add_crl(evidence, list.data(), list.size(), GCERT_STORE_LOADED, kNow, nullptr),
+        GCERT_OK);
+    const Bytes roots = revb::crl("root", 1, {});
+    EXPECT_EQ(gcert_revstore_add_crl(evidence, roots.data(), roots.size(), GCERT_STORE_LOADED, kNow, nullptr),
         GCERT_OK);
     m.p.ccfg.revocation_store = evidence;
     m.p.scfg.revocation_store = evidence;
@@ -236,7 +242,7 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   const unsigned policy_before = policy_calls.load();
   const unsigned select_before = select_calls.load();
   const unsigned stapled_before = stapled_handshakes.load();
-  const unsigned checked_before = checked_handshakes.load();
+  const unsigned checked_before = store_checked_handshakes.load();
 
   std::vector<std::string> errors(kThreads);
   std::vector<std::thread> threads;
@@ -276,12 +282,14 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   });
   /* And one adds fetched responses about the server's leaf to the evidence
    * store the handshakes read, which evicts the ones before them, and drops
-   * what has expired. */
+   * what has expired; at least kMinAdds of them, whenever the handshakes
+   * end, so that it has evicted whatever the scheduling. */
   std::string evidence_error;
   std::thread fetcher([&] {
     const Bytes & leaf = sh.m.server_cred->chain[0];
     const Bytes & inter = sh.m.server_cred->chain[1];
-    for (unsigned r = 0; !done.load() && evidence_error.empty(); r++) {
+    const unsigned kMinAdds = 16;   /* each distinct, two loaded entries in four: evictions */
+    for (unsigned r = 0; (!done.load() || r < kMinAdds) && evidence_error.empty(); r++) {
       const Bytes answer = revb::ocsp(inter, "inter", 2, leaf, GCERT_OCSP_GOOD, kNow - 3600 - (int64_t)(r % 64u));
       if (gcert_revstore_add_ocsp(sh.evidence, answer.data(), answer.size(), GCERT_STORE_FETCHED, now, nullptr) !=
           GCERT_OK) {
@@ -322,8 +330,8 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   EXPECT_EQ(evidence_error, "");
   GCERT_RevocationStoreStats stats;
   ASSERT_EQ(gcert_revstore_stats(sh.evidence, &stats), GCERT_OK);
-  EXPECT_GT(stats.evicted, 0u) << "the fetched responses were never evicted while the handshakes ran";
-  EXPECT_EQ(stats.loaded, 1u) << "the loaded list was evicted";
+  EXPECT_GT(stats.evicted, 0u) << "the fetched responses were never evicted";
+  EXPECT_EQ(stats.loaded, 2u) << "a loaded list was evicted";
   EXPECT_EQ(store_error, "");
   EXPECT_EQ(reader_error, "");
   for (unsigned t = 0; t < kThreads; t++) {
@@ -335,9 +343,9 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   EXPECT_EQ(select_calls.load() - select_before, kThreads * ((kRounds + 1u) / 2u));
   /* Some full handshake was stapled: the store was read, not only written. */
   EXPECT_GT(stapled_handshakes.load() - stapled_before, 0u);
-  /* Every full handshake's client decided the server's leaf, from the staple
-   * or the evidence store. */
-  EXPECT_EQ(checked_handshakes.load() - checked_before, kThreads * (kRounds / 2u));
+  /* Every full handshake's client decided the server's leaf (from the staple
+   * or the store) and the intermediate from the evidence store. */
+  EXPECT_EQ(store_checked_handshakes.load() - checked_before, kThreads * ((kRounds + 1u) / 2u));
 }
 
 INSTANTIATE_TEST_SUITE_P(BothVersions, Threads, ::testing::Values(false, true),
