@@ -514,7 +514,7 @@ GTLS_Result gtls_server_on_client_certificate_verify(GTLS_Conn * c,
   return result;
 }
 
-GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now) {
+GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now, unsigned cont) {
   GTLS_Result result;
 
   if (!c->cert_requested) {
@@ -523,10 +523,24 @@ GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now) {
   /* The client's path, for revocation, now that its CertificateVerify and
    * Finished have verified, and before the policy sees the outcome. A
    * refusal is the certificate's: under request as under require, a chain
-   * sent and refused is never taken for none (it runs only on a chain). */
-  result = gtls_conn_check_revocation(c, now);
+   * sent and refused is never taken for none (it runs only on a chain).
+   * The check may suspend the handshake for evidence the caller fetches;
+   * the policy then runs when it resumes. */
+  result = gtls_conn_check_revocation(c, now, cont, NULL, 0);
   if (result != GTLS_OK) {
     return refused(c, result);
+  }
+  if (gtls_conn_suspended(c)) {
+    return GTLS_OK;
+  }
+  return gtls_server_accept_client(c);
+}
+
+GTLS_Result gtls_server_accept_client(GTLS_Conn * c) {
+  GTLS_Result result;
+
+  if (!c->cert_requested) {
+    return GTLS_OK;
   }
   result = gtls_conn_run_peer_policy(c);
   if (result != GTLS_OK) {
@@ -535,6 +549,10 @@ GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now) {
   }
   c->cauth = c->cauth_next;
   return GTLS_OK;
+}
+
+GTLS_Result gtls_server_client_refused(GTLS_Conn * c, GTLS_Result result) {
+  return refused(c, result);
 }
 
 /* ------------------------------------------------ a client's choice */

@@ -84,12 +84,13 @@ no RSA key transport and no 3DES. Where it is looser (TLS 1.0 and 1.1 for
 some systems, CBC, CCM and DHE suites), this library follows RFC 8996 and
 RFC 9325 instead. A client checks the server's path for revocation in
 both versions, as its sections 3.2.2, 3.5.1, 4.2.2 and 4.5.1 require, and
-asks for a staple (its sections 3.4.1.5 and 4.4.1.5); see
-[Revocation](#revocation), which maps each clause. Two things it requires
-of a server are not built: stapling its own status, and the revocation
-check of a client's certificate when it authenticates clients (its
-sections 3.2.2 and 3.5.1); until they are, a server that needs the second
-checks the chain its `peer_policy` is shown. `status_request_v2` (RFC 6961)
+asks for a staple (its sections 3.4.1.5 and 4.4.1.5); a server staples its
+own status and checks the path of a client it authenticates in the
+handshake; and with `revocation_fetch` either end obtains a status nothing
+local decides from the certificate's own responder or distribution point,
+through the caller. See [Revocation](#revocation), which maps each clause.
+A chain a client sends after the handshake is not checked yet.
+`status_request_v2` (RFC 6961)
 is not read in either role, and a TLS 1.3 server must not act on it (RFC
 8446 section 4.4.2.1).
 
@@ -798,8 +799,10 @@ A client checks every certificate of the server's validated path but the
 anchor for revocation, once per full handshake, through `certificate`'s
 `gcert_revocation_check_path`, and a server that asks for client
 certificates checks the client's path the same way (below, under "A
-server's check of its client"). Nothing here fetches: the evidence is what
-the peer stapled and what the caller loaded.
+server's check of its client"). The library does no I/O: the evidence is
+what the peer stapled, what the caller loaded, and, with `revocation_fetch`,
+what the caller fetched while the handshake waited (below, under
+"Fetching").
 
 **Where.** The check runs once the server has proven possession of its key,
 and just before `peer_policy`: under TLS 1.3 once the server's
@@ -833,8 +836,10 @@ and so no check runs.
   `revocation_responders` are its locally trusted OCSP responders.
 - `revocation_policy` sets the clock skew, the age limit for an answer
   without nextUpdate, whether one is required, and delta CRLs. Its
-  `require_nonce` has no effect: it applies only to an answer this client
-  fetched.
+  `require_nonce` applies to an OCSP answer the caller fetched (below,
+  under "Fetching"), and makes every request carry a nonce; a staple or a
+  stored answer was not asked for by this connection, so it is not held to
+  one.
 - `max_revocation_checks` bounds the signature verifications. A certificate
   its evidence cannot be paid for is left unchecked, never read as checked.
 
@@ -952,11 +957,112 @@ every setting only client authentication reads; one with
 `GTLS_ERR_UNSUPPORTED`, because a chain sent after the handshake is not
 checked for revocation yet and a revoked client would authenticate there.
 
+**Fetching.** `revocation_fetch` (`GTLS_REVOCATION_FETCH_OFF` by default)
+lets the handshake wait while the caller fetches what the check could not
+find locally. It is valid for a client, and for a server that asks for
+client certificates in the handshake; a server context without that is
+`GTLS_ERR_INVALID`, and one with `post_handshake_auth`
+`GTLS_ERR_UNSUPPORTED`, as every revocation setting. A value past
+`GTLS_REVOCATION_FETCH_NONCE` is `GTLS_ERR_INVALID`.
+
+*Where it suspends.* The check runs where it always runs: after the peer
+has proven possession of its key, and before `peer_policy`. When the local
+evidence leaves a certificate in scope undecided (unchecked under either
+mode, or a must-staple leaf whose staple waits on its delegated responder's
+status), the path check names something to fetch, fetching is on, and
+`max_revocation_checks` is not spent, the handshake suspends instead of
+deciding. A revocation or an unsatisfactory staple the local evidence
+already shows refuses at once, since no fetched answer could undo it. A
+handshake suspends at most once: the rerun decides.
+
+*While suspended.* `gtls_conn_revocation_wanted` lists the wants, one for
+each certificate (depth 0) or delegated OCSP responder (depth 1) whose
+status is wanted, never the anchor's:
+
+- `position` in `GTLS_PeerChain::path`, `depth`, the certificate, and its
+  issuer: at depth 0 the next certificate of the path; at depth 1, the
+  responder's issuer when the next path certificate issued it, else none.
+- At depth 0 the DER OCSP request (RFC 6960 section 4.1), with a nonce of
+  `GCERT_OCSP_NONCE_LEN` bytes (RFC 8954) under
+  `GTLS_REVOCATION_FETCH_NONCE` or `require_nonce`, and none otherwise, as
+  RFC 5019 section 2.1 prefers. Depth 1 takes a CRL only.
+- The URLs the certificate names, OCSP first (authority information
+  access), then CRL distribution points and delta CRLs, each marked
+  `fetchable` only when its scheme is `http:` (case aside). RFC 5280 sections
+  4.2.1.13 and 4.2.2.1 name HTTP and LDAP here; an `https:` URL would need a
+  TLS connection whose server's status is the kind of thing being fetched,
+  and an `ldap:` one is out of this contract. Every URL is reported as
+  written, so a caller can see why nothing was fetchable.
+- The bounds: `max_ocsp_bytes` is `GTLS_Limits::max_status_response_bytes`
+  at depth 0 (0 at depth 1), `max_crl_bytes` is `GCERT_CRL_BYTES_DEFAULT`.
+
+While suspended, nothing goes out and nothing is read. Every feed, on the
+record stream and on the message interface, returns `GTLS_OK` and holds its
+bytes unread, in order; what is held counts with the handshake's own bytes
+against `max_handshake_total`, and past it the feed fails the connection
+with `GTLS_ERR_LIMIT` and `decode_error`. Bytes after the suspending message
+in the feed that carried it are `unexpected_message`, as they would be
+without fetching. A client sends neither its Finished (TLS 1.3) nor its
+second flight (TLS 1.2); a server sends no NewSessionTicket under TLS 1.3,
+and under TLS 1.2 neither its ticket nor its ChangeCipherSpec and Finished:
+a ticket carries the client's identity, so none is issued before that
+identity's verdict. `gtls_conn_close` is `GTLS_ERR_INVALID`,
+`gtls_conn_stream_eof` fails the connection as truncated, and
+`gtls_conn_free` releases everything, the kept result and the answers
+included. `gtls_conn_revocation` still says `GTLS_REVOCATION_NOT_RUN`.
+
+*Answering.* `gtls_conn_revocation_answer` hands in one DER answer for a
+want (`GCERT_EVIDENCE_OCSP`, depth 0 only, or `GCERT_EVIDENCE_CRL`), copied;
+over the want's bound it is `GTLS_ERR_LIMIT` and the want is marked
+unavailable, nothing of it kept. An answer that cannot be copied is
+`GTLS_ERR_OOM` and leaves the want open and the connection suspended.
+`gtls_conn_revocation_unavailable` says nothing could be had. Each want is
+closed once. `gtls_conn_revocation_resume` is `GTLS_ERR_INVALID` while any
+want is open; otherwise it reruns the check at the time it is given, with
+the fetched answers beside the staples and the store, spending what the
+first run left of `max_revocation_checks`. A fetched answer is evidence
+like any other: judged by its signature, its times, its nonce (a fetched
+OCSP answer that echoes another nonce is unusable, and with
+`require_nonce` so is one that echoes none) and its issuer, never taken on
+the caller's word. The usable ones go into `revocation_store`, so the next
+handshake finds them there and does not suspend. The verdict is then the
+tables' above: an unavailable want is a certificate without evidence,
+refused under hard as `certificate_unknown` (46) and reported unchecked
+under soft. Accepted, the handshake goes on from where it stopped, and the
+held bytes are processed in order as if they had arrived then; over the
+record stream, what does not fit the application buffer waits and is read
+by later calls to `gtls_conn_stream_feed`, one with no new bytes included.
+The report gives each certificate's `fetched` and `fetched_signer` (none,
+answered, unavailable), and `checks` counts both runs.
+
+*The adapter contract.* What fetches is the caller's, or a separate
+adapter's; this library does no I/O, never blocks and keeps no timer. An
+adapter that fetches for these wants:
+
+- walks a want's URLs in order and passes over every one not `fetchable`;
+- sends an OCSP request by GET to the URL `gcert_ocsp_request_url` builds
+  when that URL is 255 bytes or fewer (RFC 5019 section 5), and otherwise
+  by POST of the DER request with `Content-Type: application/ocsp-request`
+  (RFC 6960 appendix A.1);
+- fetches a CRL by GET;
+- uses plain HTTP only, and follows no redirect to another scheme;
+- reads no more of a body than the want's bound, and gives up on a URL
+  whose body is longer;
+- turns a timeout, a refused connection, a status other than 200, or a
+  body over the bound into the next URL, and the last of them into
+  `gtls_conn_revocation_unavailable`;
+- hands in what it got without judging it: the check judges every answer,
+  so an adapter never marks anything good, and an answer it should not
+  have trusted is refused here rather than believed.
+
+The test fetcher, `tests/fetcher.h`, is that contract over a table of
+fixtures instead of a network, and logs each GET, POST and skip.
+
 **NIST SP 800-52 Rev. 2, clause by clause.**
 
 | Clause | What it asks | Here |
 | --- | --- | --- |
-| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates in the handshake checks the client's path, the same way. A chain sent after the handshake is not checked yet, so a server context with `post_handshake_auth` refuses the revocation settings (`GTLS_ERR_UNSUPPORTED`) and does not meet these clauses for that chain |
+| 3.2.2, 4.2.2 | obtain revocation status for the peer's certificate | a client checks the server's path; a server that asks for client certificates in the handshake checks the client's path, the same way. With `revocation_fetch` a status the staples and the store do not decide is obtained from the certificate's own OCSP responder or CRL distribution point, through the caller (above, under "Fetching"), so these clauses are met without the caller loading every answer ahead of time. A chain sent after the handshake is not checked yet, so a server context with `post_handshake_auth` refuses the revocation settings (`GTLS_ERR_UNSUPPORTED`) and does not meet these clauses for that chain |
 | 3.5.1, 4.5.1 | path validation checks every certificate of the path for revocation | `GTLS_REVOCATION_SCOPE_PATH`, the default, checks every certificate but the anchor; `GTLS_REVOCATION_SCOPE_LEAF` checks the leaf alone and does **not** meet these clauses |
 | 3.4.1.5 | a server supports `status_request` (OCSP stapling) | a server with a `status_store` staples each fresh response it holds, under TLS 1.2 the leaf's in a CertificateStatus and under TLS 1.3 every certificate's on its own entry (see OCSP stapling, below); without a store it staples nothing and says so in `gtls_conn_staple_report` |
 | 4.4.1.5 | a client offers `status_request` and uses the staples | every ClientHello offers it and the staples are checked; a server's TLS 1.3 CertificateRequest asks the client for its own |
@@ -965,14 +1071,14 @@ checked for revocation yet and a revoked client would authenticate there.
 What a client does when a certificate's status cannot be determined is
 `revocation_mode`'s: soft by default, so that a context that sets nothing
 keeps connecting; a deployment that follows the guideline strictly sets
-`GTLS_REVOCATION_HARD` with a store, or refuses an unchecked leaf in its
-`peer_policy`.
+`GTLS_REVOCATION_HARD` with `revocation_fetch` and a store, or refuses an
+unchecked leaf in its `peer_policy`.
 
-**Not here.** Fetching evidence (the path check names what to fetch, and
-nothing reads it yet; the status store is filled by the caller), a check of
-a chain sent in answer to a request after the handshake, and a bound on how
-long a resumed session's check stands are later stages. A resumption checks
-nothing today, and its report says so.
+**Not here.** The I/O of fetching (the caller's, or an adapter's, under the
+contract above; the status store a server staples from is filled the same
+way), a check of a chain sent in answer to a request after the handshake,
+and a bound on how long a resumed session's check stands. A resumption
+checks nothing, fetches nothing, and its report says so.
 
 ## OCSP stapling
 
@@ -2977,10 +3083,10 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 (the callback is the seam; the store is the caller's, and a ticket not used
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
-secret; DTLS; the rest of revocation in the handshake (no fetching of
-evidence; no stapling by a server, and no `status_request` in a
-CertificateRequest; no CRL or OCSP check of the client's chain: a server
-that must refuse a revoked client certificate does it in its `peer_policy`,
-which sees the chain and the path); the `http` adapter.
+secret; DTLS; I/O of any kind (revocation evidence is fetched by the
+caller while the handshake waits, under Revocation); a revocation check of
+a chain a client sends after the handshake (a server context with
+`post_handshake_auth` refuses the revocation settings); the `http`
+adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client
 certificate (a client context's `chain` and `key`, refused today).

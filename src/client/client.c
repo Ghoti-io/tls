@@ -110,6 +110,8 @@ GTLS_Result gtls_conn_fail(GTLS_Conn * c, GTLS_Result result, unsigned alert) {
       (void)gsec_wipe(c->early_sent.data, c->early_sent.cap);
     }
     c->early_sent.len = 0;
+    /* A suspension ends with the connection, and what it held with it. */
+    gtls_conn_revocation_drop(c);
   }
   return result;
 }
@@ -221,6 +223,10 @@ GTLS_Result gtls_conn_alloc(const GTLS_Context * context, GTLS_Conn ** out) {
       c->limits.max_app_buffer > GTLS_RECORD_PLAIN_MAX
           ? c->limits.max_app_buffer
           : GTLS_RECORD_PLAIN_MAX);
+  /* What is fed while the handshake is suspended for revocation evidence,
+   * bounded with the handshake (gtls_conn_hold). */
+  gtls_buf_init(&c->held_msg, allocator, c->limits.max_handshake_total);
+  gtls_buf_init(&c->held_rec, allocator, c->limits.max_handshake_total);
   /* Sized when early data is offered or accepted: nothing before then. */
   gtls_buf_init(&c->early_in, allocator, 0);
   gtls_buf_init(&c->early_sent, allocator, 0);
@@ -307,6 +313,7 @@ void gtls_conn_free(GTLS_Conn * c) {
     (void)gsec_wipe(c->staples, c->staples_len); /* as the chain they came with */
   }
   gcu_allocator_free(allocator, c->staples);
+  gtls_conn_revocation_drop(c);
   gcu_allocator_free(allocator, c->revocation);
   gcu_allocator_free(allocator, c->client_sni);
   /* The one wipe of the connection: its secrets are in it, and wiping them
@@ -1543,28 +1550,18 @@ static GTLS_Result on_certificate_verify(GTLS_Conn * c,
   return GTLS_OK;
 }
 
-static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
+/**
+ * The server's Finished has verified and its path passed the revocation
+ * check (at once, or once the handshake resumed with what the caller
+ * fetched): the caller's policy, and then this client's flight.
+ */
+static GTLS_Result client13_after_check(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
   size_t hlen = gtls_hash_len(hash);
   GTLS_Result result;
 
-  result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
-  if (result == GTLS_OK) {
-    result = gtls_finished_check(hash, c->sec.schedule.s_hs, c->scratch.th, msg + 4,
-        msg_len - 4u, &c->scratch.mac);
-  }
-  if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
-        ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
-  }
-  /* The server is authenticated: its path is checked for revocation, and
-   * then the caller's policy may still refuse its chain, before anything of
-   * this client's goes out. */
-  result = gtls_conn_check_revocation(c, now);
-  if (result == GTLS_OK) {
-    result = gtls_conn_run_peer_policy(c);
-  }
+  result = gtls_conn_run_peer_policy(c);
   if (result != GTLS_OK) {
     return result;
   }
@@ -1660,14 +1657,52 @@ static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
   return GTLS_OK;
 }
 
+static GTLS_Result on_finished_inner(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now) {
+  GTLS_Hash hash = gtls_suite_hash((uint32_t)c->suite);
+  GTLS_Result result;
+
+  result = gtls_transcript_snapshot(&c->sec.transcript, hash, c->scratch.th);
+  if (result == GTLS_OK) {
+    result = gtls_finished_check(hash, c->sec.schedule.s_hs, c->scratch.th, msg + 4,
+        msg_len - 4u, &c->scratch.mac);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, result == GTLS_ERR_FINISHED
+        ? GTLS_ALERT_DECRYPT_ERROR : GTLS_ALERT_INTERNAL_ERROR);
+  }
+  /* The server is authenticated: its path is checked for revocation, and
+   * then the caller's policy may still refuse its chain, before anything of
+   * this client's goes out. The check may suspend the handshake here for
+   * evidence the caller fetches; the rest then runs when it resumes. */
+  result = gtls_conn_check_revocation(c, now, GTLS_REV_CLIENT13, msg, msg_len);
+  if (result != GTLS_OK || gtls_conn_suspended(c)) {
+    return result;
+  }
+  return client13_after_check(c, msg, msg_len, now);
+}
+
+/** The temporaries of the server's Finished's handler, wiped on every path out. */
+static void finished_wipe(GTLS_Conn * c) {
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
+  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+}
+
 static GTLS_Result on_finished(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_Result result = on_finished_inner(c, msg, msg_len, now);
 
   /* The one place the temporaries of the handler are wiped, on every path out. */
-  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
-  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
-  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+  finished_wipe(c);
+  return result;
+}
+
+GTLS_Result gtls_client13_after_revocation(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now) {
+  GTLS_Result result = client13_after_check(c, msg, msg_len, now);
+
+  finished_wipe(c);
   return result;
 }
 
@@ -1830,11 +1865,10 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
  * plaintext messages in the clear, then ChangeCipherSpec, then the Finished
  * under the new keys; the read keys wait for the server's ChangeCipherSpec.
  */
+static GTLS_Result client12_after_check(GTLS_Conn * c);
+
 static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
-  GTLS_Hash hash = hash12(c);
-  uint32_t suite = (uint32_t)c->suite12;
-  GTLS_Buf cke;
   GTLS_Result result;
 
   result = gtls_msg_parse_server_hello_done(msg + 4, msg_len - 4u);
@@ -1851,11 +1885,26 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   /* The server is authenticated: its chain checked and its ServerKeyExchange
    * signed. Its path is checked for revocation, and then the caller's policy
    * may still refuse its chain, before anything of this client's goes out,
-   * its certificate included. */
-  result = gtls_conn_check_revocation(c, now);
-  if (result == GTLS_OK) {
-    result = gtls_conn_run_peer_policy(c);
+   * its certificate included. The check may suspend the handshake here for
+   * evidence the caller fetches; the rest then runs when it resumes. */
+  result = gtls_conn_check_revocation(c, now, GTLS_REV_CLIENT12, NULL, 0);
+  if (result != GTLS_OK || gtls_conn_suspended(c)) {
+    return result;
   }
+  return client12_after_check(c);
+}
+
+/**
+ * The server's ServerHelloDone is in and its path passed the revocation
+ * check: the caller's policy, then this client's flight.
+ */
+static GTLS_Result client12_after_check(GTLS_Conn * c) {
+  GTLS_Hash hash = hash12(c);
+  uint32_t suite = (uint32_t)c->suite12;
+  GTLS_Buf cke;
+  GTLS_Result result;
+
+  result = gtls_conn_run_peer_policy(c);
   if (result == GTLS_OK) {
     result = gtls_client_send_certificate12(c);
   }
@@ -1936,15 +1985,29 @@ static GTLS_Result on_server_hello_done_inner(GTLS_Conn * c, const unsigned char
   return GTLS_OK;
 }
 
+/** The temporaries of the ServerHelloDone's handler, wiped on every path out. */
+static void server_hello_done_wipe(GTLS_Conn * c) {
+  (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
+  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+}
+
 static GTLS_Result on_server_hello_done(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_Result result = on_server_hello_done_inner(c, msg, msg_len, now);
 
   /* The one place the temporaries of the handler are wiped, on every path out. */
-  (void)gsec_wipe(&c->scratch.keys12, sizeof c->scratch.keys12);
-  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
-  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
-  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  server_hello_done_wipe(c);
+  return result;
+}
+
+GTLS_Result gtls_client12_after_revocation(GTLS_Conn * c, int64_t now) {
+  GTLS_Result result;
+
+  (void)now; /* nothing after the check reads the time under 1.2 */
+  result = client12_after_check(c);
+  server_hello_done_wipe(c);
   return result;
 }
 
@@ -2445,6 +2508,11 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
   if (len == 0) {
     return GTLS_OK;
   }
+  if (gtls_conn_suspended(c)) {
+    /* Waiting for revocation evidence: held unread, in order, and judged
+     * once the handshake resumes, as if it had come then. */
+    return gtls_conn_hold(c, (unsigned)epoch, p, len);
+  }
   if (epoch != gtls_conn_expected_epoch(c->state)) {
     return gtls_conn_unexpected(c);
   }
@@ -2497,6 +2565,13 @@ static GTLS_Result conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     if (result != GTLS_OK) {
       return result;
     }
+    if (gtls_conn_suspended(c)) {
+      /* The message suspended the handshake for revocation evidence. Each
+       * message that can (a client's server Finished or ServerHelloDone, a
+       * server's client Finished) ends its epoch or its flight, so by the
+       * rule below nothing may follow it in its feed, suspended or not. */
+      return len > 0 ? gtls_conn_unexpected(c) : GTLS_OK;
+    }
     /* A message that moves the keys on, or that ends the first flight,
      * must be the last of its epoch (RFC 8446 section 5.1 and RFC 9001
      * section 4.1.4). Under 1.2 the server's first flight is one epoch, from
@@ -2534,6 +2609,11 @@ GTLS_Result gtls_conn_feed(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     c->mode = GTLS_MODE_MESSAGE;
   }
   return conn_feed(c, epoch, data, len, unix_time);
+}
+
+GTLS_Result gtls_conn_feed_held(GTLS_Conn * c, GTLS_Epoch epoch, const unsigned char * data,
+    size_t len, int64_t now) {
+  return conn_feed(c, epoch, data, len, now);
 }
 
 /** The stream layer's way in: the same state machine, for a connection in stream mode. */

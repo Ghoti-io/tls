@@ -25,7 +25,9 @@
  * roles: the staples kept, the call to ::gcert_revocation_check_path once
  * the peer has proven possession of its key, must-staple (RFC 7633 section
  * 4.3.3, enforced on a server's leaf only), the verdict's result and alert,
- * and the report ::gtls_conn_revocation gives. Nothing is fetched.
+ * the report ::gtls_conn_revocation gives, and the suspension for evidence
+ * the caller fetches (conn.h): the wants, the answers, and the resume that
+ * runs the check again with them and goes on. Nothing is fetched here.
  */
 
 #include <ghoti.io/tls/macros.h>
@@ -121,126 +123,174 @@ static GTLS_Result from_gcert(GCERT_Result r) {
       : r == GCERT_ERR_LIMIT ? GTLS_ERR_LIMIT : GTLS_ERR_INTERNAL;
 }
 
-GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
-  const GTLS_Context * x = c->context;
-  GCERT_X509 * path = NULL;
-  size_t recv[REV_PATH_MAX];
-  GCERT_RevocationAnswer answers[REV_PATH_MAX];
+/* ------------------------------------------------------------ the path */
+
+/** The peer's validated path, parsed, and the staples placed on it. */
+typedef struct RevPath {
+  GCERT_X509 * path;
+  size_t n;
+  GCERT_RevocationAnswer staples[REV_PATH_MAX];
   int stapled[REV_PATH_MAX];
-  size_t answer_count = 0;
-  GCERT_RevocationCheck in;
-  GCERT_RevocationPolicy policy;
-  GCERT_RevocationResult * r = NULL;
-  GTLS_RevocationReport * report;
+  size_t staple_count;
+} RevPath;
+
+static void rev_path_free(GTLS_Conn * c, RevPath * p) {
+  if (p->path != NULL) {
+    /* The parsed path holds the signatures' bytes, which TLS 1.3 protected. */
+    (void)gsec_wipe(p->path, p->n * sizeof *p->path);
+    gcu_allocator_free(c->allocator, p->path);
+    p->path = NULL;
+  }
+}
+
+/** Build the path, leaf first and the anchor last, and place the staples. */
+static GTLS_Result rev_path(GTLS_Conn * c, RevPath * p) {
+  const GTLS_Context * x = c->context;
+  size_t recv[REV_PATH_MAX];
   const unsigned char * der = NULL;
   size_t der_len = 0;
   size_t n;
   size_t i;
   size_t j;
-  int needs_staple;
-  GCERT_StapleStatus staple = GCERT_STAPLE_USABLE;
-  GCERT_Result gr;
-  GTLS_Result result = GTLS_OK;
-  unsigned alert = GTLS_ALERT_NONE;
 
-  if (c->peer == NULL || !c->peer_has_path || c->revocation != NULL) {
-    return GTLS_OK;
-  }
+  memset(p, 0, sizeof *p);
   if (c->peer_path.mid_count > GCERT_X509_CHAIN_MAX) {
-    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+    return GTLS_ERR_INTERNAL;
   }
   n = c->peer_path.mid_count + 2u;
-  path = gcu_allocator_calloc(c->allocator, n, sizeof *path);
-  report = gcu_allocator_calloc(c->allocator, 1, sizeof *report);
-  if (path == NULL || report == NULL) {
-    gcu_allocator_free(c->allocator, path);
-    gcu_allocator_free(c->allocator, report);
-    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  p->path = gcu_allocator_calloc(c->allocator, n, sizeof *p->path);
+  if (p->path == NULL) {
+    return GTLS_ERR_OOM;
   }
-  c->revocation = report;
-  /* The path, leaf first and the anchor last, as GTLS_PeerChain::path has
-   * it: the chain lists the intermediates from the anchor's side, as indices
-   * into the received certificates after the leaf. */
+  p->n = n;
+  /* As GTLS_PeerChain::path has it: the chain lists the intermediates from
+   * the anchor's side, as indices into the received certificates after the
+   * leaf. */
   recv[0] = 0;
   for (i = 0; i < c->peer_path.mid_count; i++) {
     recv[1u + i] = 1u + c->peer_path.mid[c->peer_path.mid_count - 1u - i]; /* the leaf's side first */
   }
   for (i = 0; i + 1u < n; i++) {
     if (recv[i] >= c->peer_count) {
-      result = GTLS_ERR_INTERNAL;
-      goto done;
+      return GTLS_ERR_INTERNAL;
     }
     der = received(c, recv[i], &der_len);
-    if (gcert_x509_parse(der, der_len, &path[i]) != GCERT_OK) {
-      result = GTLS_ERR_INTERNAL; /* it was parsed when the path was built */
-      goto done;
+    if (gcert_x509_parse(der, der_len, &p->path[i]) != GCERT_OK) {
+      return GTLS_ERR_INTERNAL; /* it was parsed when the path was built */
     }
   }
   if (gcert_trust_get(x->trust, c->peer_path.anchor, &der, &der_len) != GCERT_OK ||
-      gcert_x509_parse(der, der_len, &path[n - 1u]) != GCERT_OK) {
-    result = GTLS_ERR_INTERNAL;
-    goto done;
+      gcert_x509_parse(der, der_len, &p->path[n - 1u]) != GCERT_OK) {
+    return GTLS_ERR_INTERNAL;
   }
   /* Each staple goes to the path certificate it came with, by the
    * certificate's identity (its DER), so that a chain that repeats a
    * certificate still finds its staple, and a staple on a certificate off
    * the path is ignored. */
-  memset(stapled, 0, sizeof stapled);
   for (i = 0; i + 1u < n; i++) {
     for (j = 0; j < c->peer_count; j++) {
       const unsigned char * staple;
       const unsigned char * cert;
       size_t staple_len = 0;
       size_t cert_len = 0;
+      GCERT_RevocationAnswer * a;
 
       staple = staple_of(c, j, &staple_len);
       if (staple == NULL) {
         continue;
       }
       cert = received(c, j, &cert_len);
-      if (cert_len != path[i].der_len || gsec_equal(cert, path[i].der, cert_len) != GSEC_OK) {
+      if (cert_len != p->path[i].der_len ||
+          gsec_equal(cert, p->path[i].der, cert_len) != GSEC_OK) {
         continue;
       }
-      answers[answer_count].position = i;
-      answers[answer_count].kind = GCERT_EVIDENCE_OCSP;
-      answers[answer_count].der = staple;
-      answers[answer_count].len = staple_len;
-      answers[answer_count].nonce = NULL;
-      answers[answer_count].nonce_len = 0;
-      stapled[i] = 1;
-      answer_count++;
+      a = &p->staples[p->staple_count++];
+      a->position = i;
+      a->kind = GCERT_EVIDENCE_OCSP;
+      a->der = staple;
+      a->len = staple_len;
+      a->nonce = NULL;
+      a->nonce_len = 0;
+      p->stapled[i] = 1;
       break;
     }
   }
+  return GTLS_OK;
+}
+
+/**
+ * One run of the path check over @p p, with @p fetched answers, spending at
+ * most @p budget verifications (nonzero).
+ */
+static GTLS_Result rev_run(GTLS_Conn * c, const RevPath * p,
+    const GCERT_RevocationAnswer * fetched, size_t fetched_count, uint32_t budget,
+    int64_t now, GCERT_RevocationResult ** out) {
+  const GTLS_Context * x = c->context;
+  GCERT_RevocationCheck in;
+  GCERT_RevocationPolicy policy;
+  GCERT_Result gr;
+
+  *out = NULL;
   policy = x->revocation_policy;
   policy.soft_fail = x->revocation_mode == GTLS_REVOCATION_SOFT;
   memset(&in, 0, sizeof in);
-  in.path = path;
-  in.path_len = n;
-  in.staples = answer_count != 0 ? answers : NULL;
-  in.staple_count = answer_count;
+  in.path = p->path;
+  in.path_len = p->n;
+  in.staples = p->staple_count != 0 ? p->staples : NULL;
+  in.staple_count = p->staple_count;
+  in.fetched = fetched_count != 0 ? fetched : NULL;
+  in.fetched_count = fetched_count;
   in.store = x->revocation_store;
   in.local_responders = x->revocation_responders;
   in.local_count = x->revocation_responder_count;
   in.policy = &policy;
   in.scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
-  in.max_revocation_checks = c->limits.max_revocation_checks;
+  in.max_revocation_checks = budget;
+  in.nonce = x->revocation_fetch == GTLS_REVOCATION_FETCH_NONCE;
   /* certificate wipes the result and the memory it keeps when it frees
    * them; the tests that scan freed blocks hold it to that. */
   in.alloc = c->allocator;
-  gr = gcert_revocation_check_path(&in, now, &r);
+  gr = gcert_revocation_check_path(&in, now, out);
   if (gr != GCERT_OK) {
-    result = from_gcert(gr);
-    goto done;
+    *out = NULL;
+    return from_gcert(gr);
   }
-  if (r->outcome_count != n) {
-    result = GTLS_ERR_INTERNAL;
-    goto done;
+  if ((*out)->outcome_count != p->n) {
+    gcert_revocation_result_free(*out);
+    *out = NULL;
+    return GTLS_ERR_INTERNAL;
   }
-  needs_staple = gtls_cert_must_staple(&path[0]);
+  return GTLS_OK;
+}
+
+/* ------------------------------------------------------------ the verdict */
+
+/** What ::rev_judge decided: go on, suspend for a fetch, or refuse. */
+#define REV_GO_ON 0
+#define REV_SUSPEND 1
+#define REV_REFUSE 2
+
+/**
+ * Fill the connection's report from @p r and decide. With @p may_suspend,
+ * a path left without usable evidence suspends rather than going on or
+ * refusing; a revocation, an unsatisfactory staple, and a must-staple leaf
+ * whose staple is absent or unsatisfactory refuse at once, since nothing
+ * fetched could change them. On a refusal *@p result and *@p alert say why.
+ */
+static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationResult * r,
+    int may_suspend, GTLS_Result * result, unsigned * alert) {
+  GTLS_RevocationReport * report = c->revocation;
+  GCERT_StapleStatus staple = GCERT_STAPLE_USABLE;
+  int needs_staple;
+  size_t n = p->n;
+  size_t i;
+
+  *result = GTLS_OK;
+  *alert = GTLS_ALERT_NONE;
+  needs_staple = gtls_cert_must_staple(&p->path[0]);
   if (needs_staple < 0) {
-    result = GTLS_ERR_INTERNAL; /* the parser checked the extension whole */
-    goto done;
+    *result = GTLS_ERR_INTERNAL; /* the parser checked the extension whole */
+    return REV_REFUSE;
   }
   report->must_staple = needs_staple;
   /* RFC 7633 section 4.2.3 defines the requirement for a server's leaf: a
@@ -250,7 +300,6 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     needs_staple = 0;
   }
   report->count = n;
-  report->checks = r->checks;
   report->summary = GTLS_REVOCATION_CHECKED;
   for (i = 0; i < n; i++) {
     const GCERT_RevocationOutcome * o = &r->outcomes[i];
@@ -263,7 +312,7 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
     out->reason_code = o->reason_code;
     out->invalidity_date = o->invalidity_date;
     out->expires = o->expires;
-    out->stapled = i + 1u < n ? stapled[i] : 0;
+    out->stapled = i + 1u < n ? p->stapled[i] : 0;
     out->bad_staple = o->bad_staple;
     out->staple_reason = o->staple_reason;
     if (o->status == GCERT_OUTCOME_UNCHECKED && report->summary != GTLS_REVOCATION_BAD_STAPLE) {
@@ -296,46 +345,543 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now) {
    * without a usable staple (RFC 7633 section 4.3.3: the client MUST treat
    * it as a hard failure; section 4.2.3.1's allowance of other means is not
    * taken), whatever else vouched for it, refused as a bad staple when the
-   * staple was absent or unsatisfactory and as unchecked when the budget
-   * left it unjudged or it waits on its responder's status; then, under
-   * hard fail, a certificate with no usable evidence. */
+   * staple was absent or unsatisfactory. None of those can a fetch change.
+   * Then, when fetching is on and the check named something to fetch, the
+   * suspension: for a certificate with no usable evidence, or a must-staple
+   * staple that waits on its responder's status. Otherwise a must-staple
+   * staple the budget left unjudged or still waiting is refused as
+   * unchecked, and so, under hard fail, is a certificate with no usable
+   * evidence. */
   if (r->verdict == GCERT_PATH_REVOKED) {
-    result = GTLS_ERR_CERT_REVOKED;
-    alert = GTLS_ALERT_CERTIFICATE_REVOKED;
+    *result = GTLS_ERR_CERT_REVOKED;
+    *alert = GTLS_ALERT_CERTIFICATE_REVOKED;
   } else if (r->verdict == GCERT_PATH_BAD_STAPLE) {
-    result = GTLS_ERR_CERT_STATUS;
-    alert = c->role == GTLS_ROLE_SERVER ? GTLS_ALERT_BAD_CERTIFICATE
-                                        : GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+    *result = GTLS_ERR_CERT_STATUS;
+    *alert = c->role == GTLS_ROLE_SERVER ? GTLS_ALERT_BAD_CERTIFICATE
+                                         : GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
   } else if (needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {
-    result = GTLS_ERR_CERT_STATUS;
-    alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+    *result = GTLS_ERR_CERT_STATUS;
+    *alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+  } else if (may_suspend && r->target_count != 0 &&
+      (r->verdict == GCERT_PATH_UNCHECKED_SOFT || r->verdict == GCERT_PATH_UNCHECKED_HARD ||
+          (needs_staple && staple == GCERT_STAPLE_PENDING))) {
+    return REV_SUSPEND;
   } else if (needs_staple &&
       (staple == GCERT_STAPLE_UNJUDGED || staple == GCERT_STAPLE_PENDING)) {
-    result = GTLS_ERR_CERT_UNCHECKED;
-    alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
+    *result = GTLS_ERR_CERT_UNCHECKED;
+    *alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
   } else if (r->verdict == GCERT_PATH_UNCHECKED_HARD) {
-    result = GTLS_ERR_CERT_UNCHECKED;
-    alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
+    *result = GTLS_ERR_CERT_UNCHECKED;
+    *alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
   } else if (r->verdict != GCERT_PATH_CHECKED && r->verdict != GCERT_PATH_UNCHECKED_SOFT) {
-    result = GTLS_ERR_INTERNAL;
+    *result = GTLS_ERR_INTERNAL;
   }
-  report->result = result;
+  report->result = *result;
+  return *result == GTLS_OK ? REV_GO_ON : REV_REFUSE;
+}
 
-done:
-  gcert_revocation_result_free(r);
-  /* The parsed path holds the signatures' bytes, which TLS 1.3 protected. */
-  (void)gsec_wipe(path, n * sizeof *path);
-  gcu_allocator_free(c->allocator, path);
-  if (result == GTLS_OK) {
-    return GTLS_OK;
-  }
+/** Fail the connection on a refusal; a failure of the check itself reports nothing it found. */
+static GTLS_Result rev_refuse(GTLS_Conn * c, GTLS_Result result, unsigned alert) {
   if (alert == GTLS_ALERT_NONE) {
-    /* Not a verdict: the check itself could not be made. Nothing it found
-     * is reported. */
-    memset(report, 0, sizeof *report);
+    if (c->revocation != NULL) {
+      memset(c->revocation, 0, sizeof *c->revocation);
+    }
     alert = GTLS_ALERT_INTERNAL_ERROR;
   }
   return gtls_conn_fail(c, result, alert);
+}
+
+/* --------------------------------------------------------- the suspension */
+
+/** What a want's answer is, once the caller has handed one in. */
+typedef struct RevAnswer {
+  unsigned char * der;
+  size_t len;
+  unsigned kind;
+} RevAnswer;
+
+/**
+ * A handshake suspended for revocation evidence (GTLS_Conn::rev_wait). The
+ * wants point into the first check's result, which owns each target's
+ * certificate, request, nonce and URLs, and into the connection's kept
+ * chain and the trust store (the issuers); the URLs are this library's
+ * copies of the result's, with its own judgment of what is fetchable.
+ */
+struct GTLS_RevWait {
+  unsigned cont;                       /* GTLS_REV_*: how the handshake goes on */
+  GCERT_RevocationResult * first;      /* the first check's result */
+  uint32_t first_checks;               /* what it spent */
+  GTLS_RevocationWant * want;
+  RevAnswer * answer;
+  size_t count;
+  GTLS_RevocationUrl * urls;
+  size_t url_count;
+  unsigned char * msg;                 /* a 1.3 client's copy of the server's Finished */
+  size_t msg_len;
+};
+
+static void rev_wait_free(GTLS_Conn * c, struct GTLS_RevWait * w) {
+  size_t i;
+
+  if (w == NULL) {
+    return;
+  }
+  gcert_revocation_result_free(w->first); /* wipes the certificates it copied */
+  if (w->answer != NULL) {
+    for (i = 0; i < w->count; i++) {
+      if (w->answer[i].der != NULL) {
+        (void)gsec_wipe(w->answer[i].der, w->answer[i].len);
+        gcu_allocator_free(c->allocator, w->answer[i].der);
+      }
+    }
+  }
+  if (w->want != NULL) {
+    (void)gsec_wipe(w->want, w->count * sizeof *w->want);
+  }
+  gcu_allocator_free(c->allocator, w->want);
+  gcu_allocator_free(c->allocator, w->answer);
+  if (w->urls != NULL) {
+    (void)gsec_wipe(w->urls, w->url_count * sizeof *w->urls);
+  }
+  gcu_allocator_free(c->allocator, w->urls);
+  if (w->msg != NULL) {
+    (void)gsec_wipe(w->msg, w->msg_len);
+  }
+  gcu_allocator_free(c->allocator, w->msg);
+  (void)gsec_wipe(w, sizeof *w);
+  gcu_allocator_free(c->allocator, w);
+}
+
+void gtls_conn_revocation_drop(GTLS_Conn * c) {
+  rev_wait_free(c, c->rev_wait);
+  c->rev_wait = NULL;
+  /* gtls_buf_free wipes what it frees. */
+  gtls_buf_free(&c->held_msg);
+  gtls_buf_free(&c->held_rec);
+}
+
+int gtls_conn_suspended(const GTLS_Conn * c) {
+  return c->rev_wait != NULL;
+}
+
+GTLS_Result gtls_conn_hold(GTLS_Conn * c, unsigned epoch, const unsigned char * data,
+    size_t len) {
+  unsigned char header[5];
+  size_t framing = epoch < GTLS_EPOCH_COUNT ? sizeof header : 0;
+  size_t held = c->held_msg.len + c->held_rec.len;
+  GTLS_Buf * b = epoch < GTLS_EPOCH_COUNT ? &c->held_msg : &c->held_rec;
+  GTLS_Result result;
+
+  /* The handshake's bound covers what it holds unread as well. */
+  if (c->hs_total > c->limits.max_handshake_total ||
+      held > c->limits.max_handshake_total - c->hs_total ||
+      len + framing > c->limits.max_handshake_total - c->hs_total - held) {
+    return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR);
+  }
+  if (framing != 0) {
+    header[0] = (unsigned char)epoch;
+    header[1] = (unsigned char)(len >> 24);
+    header[2] = (unsigned char)(len >> 16);
+    header[3] = (unsigned char)(len >> 8);
+    header[4] = (unsigned char)len;
+    result = gtls_buf_append(b, header, sizeof header);
+    if (result == GTLS_OK) {
+      result = gtls_buf_append(b, data, len);
+    }
+  } else {
+    result = gtls_buf_append(b, data, len);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  return GTLS_OK;
+}
+
+/** 1 for a URL whose scheme is `http:`, without regard to case. */
+static int http_url(const char * url, size_t len) {
+  static const char scheme[] = "http:";
+  size_t i;
+
+  if (len < sizeof scheme - 1u) {
+    return 0;
+  }
+  for (i = 0; i + 1u < sizeof scheme; i++) {
+    char ch = url[i];
+
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = (char)(ch - 'A' + 'a');
+    }
+    if (ch != scheme[i]) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * The certificate that issued @p cert at depth 1, when it is the path's next
+ * one: its subject matches @p cert's issuer under RFC 5280 section 7.1's
+ * name comparison.
+ */
+static const GCERT_X509 * depth1_issuer(const RevPath * p, size_t position,
+    const unsigned char * cert, size_t cert_len) {
+  const GCERT_X509 * next;
+  GCERT_X509 parsed;
+
+  if (position + 1u >= p->n) {
+    return NULL;
+  }
+  next = &p->path[position + 1u];
+  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK) {
+    return NULL;
+  }
+  if (gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, next->subject,
+          next->subject_len) != GCERT_OK) {
+    return NULL;
+  }
+  return next;
+}
+
+/**
+ * Suspend: the wants from @p r, which the suspension keeps. On failure
+ * nothing is kept and @p r is still the caller's.
+ */
+static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
+    unsigned cont, const unsigned char * msg, size_t msg_len) {
+  struct GTLS_RevWait * w;
+  size_t urls = 0;
+  size_t u = 0;
+  size_t i;
+  size_t k;
+
+  for (i = 0; i < r->target_count; i++) {
+    urls += r->targets[i].url_count;
+  }
+  w = gcu_allocator_calloc(c->allocator, 1, sizeof *w);
+  if (w == NULL) {
+    return GTLS_ERR_OOM;
+  }
+  w->cont = cont;
+  w->count = r->target_count;
+  w->url_count = urls;
+  w->want = gcu_allocator_calloc(c->allocator, w->count, sizeof *w->want);
+  w->answer = gcu_allocator_calloc(c->allocator, w->count, sizeof *w->answer);
+  if (urls != 0) {
+    w->urls = gcu_allocator_calloc(c->allocator, urls, sizeof *w->urls);
+  }
+  if (msg_len != 0) {
+    w->msg = gcu_allocator_malloc(c->allocator, msg_len);
+  }
+  if (w->want == NULL || w->answer == NULL || (urls != 0 && w->urls == NULL) ||
+      (msg_len != 0 && w->msg == NULL)) {
+    rev_wait_free(c, w); /* w->first is NULL: r stays the caller's */
+    return GTLS_ERR_OOM;
+  }
+  if (msg_len != 0) {
+    memcpy(w->msg, msg, msg_len);
+    w->msg_len = msg_len;
+  }
+  for (i = 0; i < r->target_count; i++) {
+    const GCERT_RevocationTarget * t = &r->targets[i];
+    GTLS_RevocationWant * want = &w->want[i];
+    const GCERT_X509 * issuer = NULL;
+
+    /* The check names nothing about the anchor, and nothing past it. */
+    if (t->position + 1u >= p->n || (t->depth != 0 && t->depth != 1)) {
+      rev_wait_free(c, w);
+      return GTLS_ERR_INTERNAL;
+    }
+    want->position = t->position;
+    want->depth = t->depth;
+    want->cert = t->cert;
+    want->cert_len = t->cert_len;
+    if (t->depth == 0) {
+      issuer = &p->path[t->position + 1u];
+    } else {
+      issuer = depth1_issuer(p, t->position, t->cert, t->cert_len);
+    }
+    if (issuer != NULL) {
+      want->issuer = issuer->der;
+      want->issuer_len = issuer->der_len;
+    }
+    want->request = t->depth == 0 ? t->request : NULL;
+    want->request_len = want->request != NULL ? t->request_len : 0;
+    want->nonce = t->nonce;
+    want->nonce_len = t->nonce != NULL ? t->nonce_len : 0;
+    want->urls = t->url_count != 0 ? &w->urls[u] : NULL;
+    want->url_count = t->url_count;
+    for (k = 0; k < t->url_count; k++) {
+      GTLS_RevocationUrl * url = &w->urls[u++];
+
+      url->kind = t->urls[k].kind;
+      url->url = t->urls[k].url;
+      url->len = t->urls[k].len;
+      /* Plain HTTP only, by this library's own reading as well as
+       * certificate's: TLS to a responder would need a revocation check of
+       * its own. */
+      url->fetchable = t->urls[k].fetchable && http_url(url->url, url->len);
+    }
+    want->max_ocsp_bytes = t->depth == 0 ? c->limits.max_status_response_bytes : 0;
+    want->max_crl_bytes = GCERT_CRL_BYTES_DEFAULT;
+    want->state = GTLS_FETCH_NONE;
+  }
+  w->first = r;
+  w->first_checks = r->checks;
+  c->rev_wait = w;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont,
+    const unsigned char * msg, size_t msg_len) {
+  RevPath p;
+  GCERT_RevocationResult * r = NULL;
+  GTLS_Result result;
+  unsigned alert = GTLS_ALERT_NONE;
+  int decided;
+  int may_suspend;
+
+  if (c->peer == NULL || !c->peer_has_path || c->revocation != NULL) {
+    return GTLS_OK;
+  }
+  c->revocation = gcu_allocator_calloc(c->allocator, 1, sizeof *c->revocation);
+  if (c->revocation == NULL) {
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  result = rev_path(c, &p);
+  if (result == GTLS_OK) {
+    result = rev_run(c, &p, NULL, 0, c->limits.max_revocation_checks, now, &r);
+  }
+  if (result != GTLS_OK) {
+    rev_path_free(c, &p);
+    return rev_refuse(c, result, GTLS_ALERT_NONE);
+  }
+  c->revocation->checks = r->checks;
+  /* Suspended only with fetching on, and with budget left for what is
+   * fetched: the two runs share GTLS_Limits::max_revocation_checks. */
+  may_suspend = c->context->revocation_fetch != GTLS_REVOCATION_FETCH_OFF &&
+      r->checks < c->limits.max_revocation_checks;
+  decided = rev_judge(c, &p, r, may_suspend, &result, &alert);
+  if (decided == REV_SUSPEND) {
+    result = rev_suspend(c, &p, r, cont, msg, msg_len);
+    if (result == GTLS_OK) {
+      r = NULL; /* the suspension holds it */
+    } else {
+      alert = GTLS_ALERT_NONE;
+    }
+  }
+  gcert_revocation_result_free(r);
+  rev_path_free(c, &p);
+  if (result != GTLS_OK) {
+    return rev_refuse(c, result, alert);
+  }
+  return GTLS_OK;
+}
+
+/* ---------------------------------------------------- the caller's answers */
+
+GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * c,
+    const GTLS_RevocationWant ** out, size_t * count) {
+  if (c == NULL || out == NULL || count == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  *out = NULL;
+  *count = 0;
+  if (c->rev_wait != NULL) {
+    *out = c->rev_wait->want;
+    *count = c->rev_wait->count;
+  }
+  return GTLS_OK;
+}
+
+/** The want at @p index, open, or the reason there is none. */
+static GTLS_Result open_want(GTLS_Conn * c, size_t index, GTLS_RevocationWant ** out) {
+  if (c == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  if (c->state == GTLS_STATE_FAILED) {
+    return GTLS_ERR_FAILED;
+  }
+  if (c->rev_wait == NULL || index >= c->rev_wait->count ||
+      c->rev_wait->want[index].state != GTLS_FETCH_NONE) {
+    return GTLS_ERR_INVALID;
+  }
+  *out = &c->rev_wait->want[index];
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_revocation_answer(GTLS_Conn * c, size_t index, unsigned kind,
+    const void * der, size_t len) {
+  GTLS_RevocationWant * want = NULL;
+  RevAnswer * a;
+  size_t bound;
+  GTLS_Result result = open_want(c, index, &want);
+
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if ((kind != GCERT_EVIDENCE_OCSP && kind != GCERT_EVIDENCE_CRL) || der == NULL ||
+      len == 0 || (kind == GCERT_EVIDENCE_OCSP && want->depth != 0)) {
+    return GTLS_ERR_INVALID;
+  }
+  bound = kind == GCERT_EVIDENCE_OCSP ? want->max_ocsp_bytes : want->max_crl_bytes;
+  if (len > bound) {
+    /* A fetcher that skipped the bound gets nothing stored: the want is
+     * unavailable, as if nothing had come. */
+    want->state = GTLS_FETCH_UNAVAILABLE;
+    return GTLS_ERR_LIMIT;
+  }
+  a = &c->rev_wait->answer[index];
+  a->der = gcu_allocator_malloc(c->allocator, len);
+  if (a->der == NULL) {
+    return GTLS_ERR_OOM; /* the want stays open: the caller may try again */
+  }
+  memcpy(a->der, der, len);
+  a->len = len;
+  a->kind = kind;
+  want->state = GTLS_FETCH_ANSWERED;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_revocation_unavailable(GTLS_Conn * c, size_t index) {
+  GTLS_RevocationWant * want = NULL;
+  GTLS_Result result = open_want(c, index, &want);
+
+  if (result != GTLS_OK) {
+    return result;
+  }
+  want->state = GTLS_FETCH_UNAVAILABLE;
+  return GTLS_OK;
+}
+
+/** Run the rest of the handshake from where the check suspended it. */
+static GTLS_Result rev_continue(GTLS_Conn * c, unsigned cont, const unsigned char * msg,
+    size_t msg_len, int64_t now) {
+  switch (cont) {
+    case GTLS_REV_CLIENT13:
+      return gtls_client13_after_revocation(c, msg, msg_len, now);
+    case GTLS_REV_CLIENT12:
+      return gtls_client12_after_revocation(c, now);
+    case GTLS_REV_SERVER13:
+      return gtls_server13_after_revocation(c, now);
+    case GTLS_REV_SERVER12:
+      return gtls_server12_after_revocation(c, now);
+    default:
+      return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+  }
+}
+
+/** Process what the message interface held while suspended, in order. */
+static GTLS_Result replay_held_msg(GTLS_Conn * c, int64_t now) {
+  size_t at = 0;
+  GTLS_Result result = GTLS_OK;
+
+  while (result == GTLS_OK && at + 5u <= c->held_msg.len) {
+    const unsigned char * h = c->held_msg.data + at;
+    size_t len = ((size_t)h[1] << 24) | ((size_t)h[2] << 16) | ((size_t)h[3] << 8) | h[4];
+
+    if (len > c->held_msg.len - at - 5u) {
+      return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
+    }
+    at += 5u + len;
+    result = gtls_conn_feed_held(c, (GTLS_Epoch)h[0], h + 5, len, now);
+  }
+  if (c->state != GTLS_STATE_FAILED) {
+    gtls_buf_free(&c->held_msg); /* wiped: some of it was secret */
+  }
+  return result;
+}
+
+GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
+  struct GTLS_RevWait * w;
+  GCERT_RevocationAnswer fetched[2u * REV_PATH_MAX];
+  size_t fetched_count = 0;
+  RevPath p;
+  GCERT_RevocationResult * r = NULL;
+  GTLS_RevocationReport * report;
+  GTLS_Result result;
+  unsigned alert = GTLS_ALERT_NONE;
+  unsigned cont;
+  unsigned char * msg;
+  size_t msg_len;
+  size_t i;
+
+  if (c == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  if (c->state == GTLS_STATE_FAILED) {
+    return GTLS_ERR_FAILED;
+  }
+  w = c->rev_wait;
+  if (w == NULL || w->count > 2u * REV_PATH_MAX) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < w->count; i++) {
+    if (w->want[i].state == GTLS_FETCH_NONE) {
+      return GTLS_ERR_INVALID; /* every want is answered or given up first */
+    }
+  }
+  for (i = 0; i < w->count; i++) {
+    if (w->want[i].state == GTLS_FETCH_ANSWERED) {
+      GCERT_RevocationAnswer * a = &fetched[fetched_count++];
+
+      a->position = w->want[i].position;
+      a->kind = w->answer[i].kind;
+      a->der = w->answer[i].der;
+      a->len = w->answer[i].len;
+      /* Bound to the request it answers: an OCSP response must echo the
+       * nonce its want's request carried. */
+      a->nonce = a->kind == GCERT_EVIDENCE_OCSP ? w->want[i].nonce : NULL;
+      a->nonce_len = a->nonce != NULL ? w->want[i].nonce_len : 0;
+    }
+  }
+  result = rev_path(c, &p);
+  if (result == GTLS_OK) {
+    result = rev_run(c, &p, fetched, fetched_count,
+        c->limits.max_revocation_checks - w->first_checks, now, &r);
+  }
+  if (result == GTLS_OK) {
+    report = c->revocation;
+    memset(report, 0, sizeof *report);
+    (void)rev_judge(c, &p, r, 0, &result, &alert);
+    report->checks = w->first_checks + r->checks;
+    for (i = 0; i < w->count; i++) {
+      GTLS_RevocationOutcome * o = &report->outcome[w->want[i].position];
+
+      if (w->want[i].depth == 0) {
+        o->fetched = w->want[i].state;
+      } else {
+        o->fetched_signer = w->want[i].state;
+      }
+    }
+  }
+  gcert_revocation_result_free(r);
+  rev_path_free(c, &p);
+  if (result != GTLS_OK) {
+    if (alert != GTLS_ALERT_NONE && c->role == GTLS_ROLE_SERVER) {
+      (void)gtls_server_client_refused(c, result);
+    }
+    return rev_refuse(c, result, alert); /* drops the suspension with the connection */
+  }
+  /* The verdict is in: the suspension ends, and the handshake goes on from
+   * where it stopped, with what was fed meanwhile after it. */
+  cont = w->cont;
+  msg = w->msg;
+  msg_len = w->msg_len;
+  w->msg = NULL;
+  c->rev_wait = NULL;
+  rev_wait_free(c, w);
+  result = rev_continue(c, cont, msg, msg_len, now);
+  if (msg != NULL) {
+    (void)gsec_wipe(msg, msg_len);
+    gcu_allocator_free(c->allocator, msg);
+  }
+  if (result == GTLS_OK) {
+    result = replay_held_msg(c, now);
+  }
+  if (result == GTLS_OK && c->mode == GTLS_MODE_STREAM) {
+    result = gtls_stream_replay_held(c, now);
+  }
+  return result;
 }
 
 GTLS_Result gtls_conn_revocation(const GTLS_Conn * c, GTLS_RevocationReport * out) {

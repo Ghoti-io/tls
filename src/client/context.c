@@ -455,7 +455,8 @@ static int revocation_set(const GTLS_ContextConfig * config) {
   return config->revocation_mode != GTLS_REVOCATION_SOFT ||
       config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
       config->revocation_policy != NULL || config->revocation_store != NULL ||
-      config->revocation_responders != NULL || config->revocation_responder_count != 0;
+      config->revocation_responders != NULL || config->revocation_responder_count != 0 ||
+      config->revocation_fetch != GTLS_REVOCATION_FETCH_OFF;
 }
 
 /**
@@ -781,6 +782,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   }
   if ((unsigned)config->revocation_mode > GTLS_REVOCATION_HARD ||
       (unsigned)config->revocation_scope > GTLS_REVOCATION_SCOPE_LEAF ||
+      (unsigned)config->revocation_fetch > GTLS_REVOCATION_FETCH_NONCE ||
       (config->revocation_policy != NULL &&
           (config->revocation_policy->soft_fail != 0 ||
               config->revocation_policy->clock_skew < 0 ||
@@ -910,6 +912,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->peer_policy_user = config->peer_policy_user;
   c->revocation_mode = config->revocation_mode;
   c->revocation_scope = config->revocation_scope;
+  c->revocation_fetch = config->revocation_fetch;
   if (config->revocation_policy != NULL) {
     c->revocation_policy = *config->revocation_policy;
   }

@@ -894,25 +894,18 @@ static GTLS_Result stream_ready(GTLS_Conn * c) {
   return GTLS_OK;
 }
 
-GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
+/**
+ * Take records from @p p (@p len bytes) into the state machine, as far as
+ * the application buffer has room; *@p consumed says how far. A record that
+ * suspends the handshake for revocation evidence has the rest held
+ * (gtls_conn_hold), all of it consumed.
+ */
+static GTLS_Result stream_take(GTLS_Conn * c, const unsigned char * p, size_t len,
     int64_t unix_time, size_t * consumed) {
-  const unsigned char * p = data;
   size_t pos = 0;
   GTLS_Result result;
 
-  if (c == NULL || consumed == NULL || (data == NULL && len != 0)) {
-    return GTLS_ERR_INVALID;
-  }
   *consumed = 0;
-  if (stream_ready(c) != GTLS_OK) {
-    return GTLS_ERR_INVALID;
-  }
-  if (c->state == GTLS_STATE_FAILED) {
-    return GTLS_ERR_FAILED;
-  }
-  if (c->state == GTLS_STATE_NEW) {
-    return GTLS_ERR_INVALID;
-  }
   while (pos < len) {
     size_t have;
     size_t want;
@@ -922,6 +915,13 @@ GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
     if (c->peer_closed) {
       pos = len; /* anything after a closure alert is ignored (section 6.1) */
       break;
+    }
+    if (gtls_conn_suspended(c)) {
+      /* Waiting for revocation evidence: the rest is held unread, and
+       * processed in order once the handshake resumes. */
+      result = gtls_conn_hold(c, GTLS_EPOCH_COUNT, p + pos, len - pos);
+      *consumed = result == GTLS_OK ? len : pos;
+      return result;
     }
     /* Room for what the next record could hold, or no more bytes taken. */
     if (c->app_in.len != 0 && c->app_in.len + GTLS_RECORD_PLAIN_MAX > c->app_in.max) {
@@ -961,6 +961,52 @@ GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
   }
   *consumed = pos;
   return GTLS_OK;
+}
+
+GTLS_Result gtls_stream_replay_held(GTLS_Conn * c, int64_t now) {
+  size_t used = 0;
+  GTLS_Result result;
+
+  if (c->held_rec.len == 0) {
+    return GTLS_OK;
+  }
+  result = stream_take(c, c->held_rec.data, c->held_rec.len, now, &used);
+  if (c->state == GTLS_STATE_FAILED) {
+    return result; /* the failure freed what was held */
+  }
+  gtls_buf_consume(&c->held_rec, used);
+  if (c->held_rec.len == 0) {
+    gtls_buf_free(&c->held_rec); /* wiped */
+  }
+  return result;
+}
+
+GTLS_Result gtls_conn_stream_feed(GTLS_Conn * c, const void * data, size_t len,
+    int64_t unix_time, size_t * consumed) {
+  GTLS_Result result;
+
+  if (c == NULL || consumed == NULL || (data == NULL && len != 0)) {
+    return GTLS_ERR_INVALID;
+  }
+  *consumed = 0;
+  if (stream_ready(c) != GTLS_OK) {
+    return GTLS_ERR_INVALID;
+  }
+  if (c->state == GTLS_STATE_FAILED) {
+    return GTLS_ERR_FAILED;
+  }
+  if (c->state == GTLS_STATE_NEW) {
+    return GTLS_ERR_INVALID;
+  }
+  if (!gtls_conn_suspended(c) && c->held_rec.len != 0) {
+    /* What came while the handshake was suspended goes first; while any of
+     * it is left, no new bytes are taken. */
+    result = gtls_stream_replay_held(c, unix_time);
+    if (result != GTLS_OK || c->held_rec.len != 0) {
+      return result;
+    }
+  }
+  return stream_take(c, data, len, unix_time, consumed);
 }
 
 GTLS_Result gtls_conn_stream_eof(GTLS_Conn * c) {
@@ -1341,6 +1387,11 @@ GTLS_Result gtls_conn_close(GTLS_Conn * c) {
   }
   if (c->local_closed) {
     return GTLS_OK;
+  }
+  if (gtls_conn_suspended(c)) {
+    /* Nothing is sent while the handshake waits for revocation evidence:
+     * the caller resumes it, or frees the connection. */
+    return GTLS_ERR_INVALID;
   }
   if (c->wr_epoch == GTLS_EPOCH_EARLY && c->state != GTLS_STATE_CONNECTED) {
     /* The early key carries application data only (RFC 8446 section 2.3), and

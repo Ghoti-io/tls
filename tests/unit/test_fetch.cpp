@@ -1,0 +1,1037 @@
+/*
+ * SPDX-License-Identifier: LGPL-3.0-only
+ *
+ * Copyright (C) 2026 Corey Pennycuff
+ *
+ * This file is part of Ghoti.io TLS.
+ *
+ * Ghoti.io TLS is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 3 as
+ * published by the Free Software Foundation.
+ *
+ * Ghoti.io TLS is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ * or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+ * License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * Revocation evidence fetched by the caller while the handshake waits
+ * (GTLS_ContextConfig::revocation_fetch): where the handshake suspends, what
+ * it asks for, the answers it takes and refuses, what it holds while
+ * suspended, and what the resumed check decides. Both roles, both versions,
+ * over the record stream and the message interface, this library on both
+ * ends or the scripted 1.3 server; the fetcher is fetcher.h's, serving
+ * revocation_build.h's evidence for an Ed25519 PKI whose certificates name
+ * where their status is published.
+ */
+
+#include "clientauth.h"
+
+#include "fetcher.h"
+#include "loop.h"
+#include "revocation_build.h"
+
+#include <ghoti.io/certificate/ocsp.h>
+
+#include <memory>
+
+using namespace gtlstest;
+
+namespace {
+
+/* ------------------------------------------------------------ the PKI */
+
+const std::string kOcspUrl = "http://ocsp.test/inter";
+const std::string kInterCrl = "http://crl.test/inter.crl";
+const std::string kRootCrl = "http://crl.test/root.crl";
+
+/**
+ * sim.h's keys and names (root, tag 1; inter, tag 2), with the URLs a
+ * public PKI's certificates carry: the intermediate names the root's CRL,
+ * and each leaf its issuer's OCSP responder and CRL. The server's leaf is
+ * tag 3, the client's tag 4.
+ */
+struct FetchPki {
+  Bytes root;
+  Bytes inter;
+  Bytes leaf;
+  Bytes client;
+  std::unique_ptr<Cred> server_cred;
+  std::unique_ptr<Cred> client_cred;
+
+  explicit FetchPki(std::vector<Bytes> leaf_exts = {revb::aia_ext({kOcspUrl}), revb::cdp_ext({kInterCrl})}) {
+    Pki k;
+    root = k.root;
+    CertSpec i;
+    i.subject = "inter";
+    i.issuer = "root";
+    i.key_tag = 2;
+    i.signer_tag = 1;
+    i.ca = true;
+    i.extra_exts = {revb::cdp_ext({kRootCrl})};
+    inter = make_cert(i);
+    CertSpec l;
+    l.subject = "leaf";
+    l.issuer = "inter";
+    l.key_tag = 3;
+    l.signer_tag = 2;
+    l.dns = "example.test";
+    l.has_eku = true;
+    l.eku_server = true;
+    l.serial = 3;
+    l.extra_exts = leaf_exts;
+    leaf = make_cert(l);
+    CertSpec c = l;
+    c.subject = "client";
+    c.key_tag = 4;
+    c.dns.clear();
+    c.eku_server = false;
+    c.eku_client = true;
+    c.serial = 4;
+    client = make_cert(c);
+    server_cred = cred(leaf, 3, "example.test");
+    client_cred = cred(client, 4, "client");
+  }
+
+  std::unique_ptr<Cred> cred(const Bytes & cert, unsigned char tag, const std::string & name) const {
+    std::unique_ptr<Cred> c(new Cred);
+    c->root = root;
+    c->chain = {cert, inter};
+    c->pkcs8 = ed_pkcs8(tag);
+    c->name = name;
+    c->load_key();
+    return c;
+  }
+};
+
+/**
+ * The fetcher's fixtures: the intermediate's OCSP responder answers for any
+ * certificate it issued with @p status, echoing the request's nonce, and
+ * both CRLs list nothing (or the intermediate, when @p inter_revoked).
+ */
+void serve(Fetcher & f, const FetchPki & k, unsigned status = GCERT_OCSP_GOOD,
+    bool inter_revoked = false) {
+  Bytes inter = k.inter;
+  f.ocsp[kOcspUrl] = [inter, status](const GTLS_RevocationWant & w) {
+    Bytes nonce = w.nonce != nullptr ? Bytes(w.nonce, w.nonce + w.nonce_len) : Bytes();
+    return revb::ocsp(inter, "inter", 2, Bytes(w.cert, w.cert + w.cert_len), status, kNow - 3600,
+        kNow + kDay, nonce);
+  };
+  f.crl[kInterCrl] = revb::crl("inter", 2, {});
+  f.crl[kRootCrl] = revb::crl("root", 1, inter_revoked ? std::vector<Bytes>{revb::serial_of(k.inter)}
+                                                      : std::vector<Bytes>{});
+}
+
+GTLS_RevocationReport report_of(const GTLS_Conn * conn) {
+  GTLS_RevocationReport r;
+  std::memset(&r, 0x5a, sizeof r);
+  EXPECT_EQ(gtls_conn_revocation(conn, &r), GTLS_OK);
+  return r;
+}
+
+void expect_failed(const GTLS_Conn * conn, GTLS_Result result, unsigned alert) {
+  EXPECT_TRUE(gtls_conn_is_failed(conn));
+  EXPECT_EQ(gtls_conn_failure(conn), result) << result_name(gtls_conn_failure(conn));
+  EXPECT_EQ(gtls_conn_alert(conn), alert);
+}
+
+size_t store_entries(GCERT_RevocationStore * s) {
+  GCERT_RevocationStoreStats st;
+  EXPECT_EQ(gcert_revstore_stats(s, &st), GCERT_OK);
+  return st.entries;
+}
+
+/* ------------------------------------------------------ the three ways */
+
+enum class Way { Tls13, Message, Tls12 };
+
+std::string way_name(const ::testing::TestParamInfo<Way> & i) {
+  return i.param == Way::Tls13 ? "Tls13" : i.param == Way::Message ? "Message" : "Tls12";
+}
+
+/** What @p e has to send, over either interface, without taking it. */
+size_t output_size(Way way, Endpoint & e) {
+  if (way == Way::Message) {
+    size_t total = 0;
+    for (int ep = 0; ep < GTLS_EPOCH_COUNT; ep++) {
+      const unsigned char * p = nullptr;
+      size_t n = 0;
+      EXPECT_EQ(gtls_conn_pending_output(e.conn, static_cast<GTLS_Epoch>(ep), &p, &n), GTLS_OK);
+      total += n;
+    }
+    return total;
+  }
+  const unsigned char * p = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(gtls_conn_stream_output(e.conn, &p, &n), GTLS_OK);
+  return n;
+}
+
+/**
+ * This library on both ends in one of the three ways, the server presenting
+ * FetchPki's leaf. With @p client_auth the server asks for the client's
+ * certificate (FetchPki's client leaf) and anchors it at the same root.
+ */
+struct Fx {
+  Way way;
+  FetchPki k;
+  revb::Store store;
+  Fetcher f;
+  Policy policy;
+  std::unique_ptr<Pair> p;
+  std::unique_ptr<Trust> strust;
+  ClientIds cids;
+
+  explicit Fx(Way w, bool client_auth = false, FetchPki pki = FetchPki()) : way(w), k(std::move(pki)) {
+    p.reset(way == Way::Message ? new MessagePair(*k.server_cred) : new Pair(*k.server_cred));
+    if (way == Way::Tls12) {
+      p->ccfg.versions = GTLS_VERSION_TLS12;
+      p->scfg.versions = GTLS_VERSION_TLS12;
+    }
+    serve(f, k);
+    GTLS_ContextConfig & cfg = client_auth ? p->scfg : p->ccfg;
+    if (client_auth) {
+      p->scfg.client_auth = GTLS_CLIENT_AUTH_REQUIRE;
+      strust.reset(new Trust({k.root}));
+      p->scfg.trust = strust->store;
+      cids.list(p->ccfg, {k.client_cred.get()});
+    }
+    cfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    cfg.revocation_store = store.store;
+    cfg.peer_policy = Policy::fn;
+    cfg.peer_policy_user = &policy;
+  }
+  GTLS_ContextConfig & checker(bool client_auth = false) { return client_auth ? p->scfg : p->ccfg; }
+  void run() {
+    if (way == Way::Message) {
+      static_cast<MessagePair *>(p.get())->run();
+    } else {
+      p->run();
+    }
+  }
+  GTLS_Result go() {
+    GTLS_Result r = p->build();
+    if (r == GTLS_OK) run();
+    return r;
+  }
+  /** Fetch for @p conn, resume it after the fetcher's delay, and carry the rest. */
+  GTLS_Result fetch_and_resume(GTLS_Conn * conn) {
+    f.fetch(conn);
+    GTLS_Result r = gtls_conn_revocation_resume(conn, p->now + f.delay);
+    EXPECT_SCRATCH_WIPED(conn);
+    run();
+    return r;
+  }
+  GTLS_Conn * C() const { return p->c.conn; }
+  GTLS_Conn * S() const { return p->s.conn; }
+  std::string why() const {
+    return std::string("client: ") + result_name(gtls_conn_failure(C())) + "/" +
+        std::to_string(gtls_conn_alert(C())) + ", server: " + result_name(gtls_conn_failure(S())) +
+        "/" + std::to_string(gtls_conn_alert(S()));
+  }
+};
+
+/* ===================================================== configuration */
+
+/* revocation_fetch takes off, on and on-with-nonces; anything else is
+ * invalid. A server takes it only when it asks for client certificates in
+ * the handshake, and with post-handshake authentication not at all, as
+ * every revocation setting (S3's rule). */
+TEST(FetchConfig, WhatAContextTakesAndRefuses) {
+  FetchPki k;
+  Trust trust({k.root});
+  for (unsigned v : {0u, 1u, 2u, 3u, 0xffffffffu}) {
+    GTLS_ContextConfig cfg;
+    gtls_context_config_default(&cfg);
+    cfg.trust = trust.store;
+    cfg.revocation_fetch = static_cast<GTLS_RevocationFetch>(v);
+    GTLS_Context * ctx = nullptr;
+    EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), v <= GTLS_REVOCATION_FETCH_NONCE ? GTLS_OK
+                                                                                      : GTLS_ERR_INVALID) << v;
+    gtls_context_free(ctx);
+  }
+  ChainArrays chain(*k.server_cred);
+  const char * name = "example.test";
+  GTLS_Identity id;
+  std::memset(&id, 0, sizeof id);
+  id.chain = chain.ptr.data();
+  id.chain_lens = chain.len.data();
+  id.chain_count = chain.ptr.size();
+  id.key = k.server_cred->key;
+  id.names = &name;
+  id.name_count = 1;
+  struct Row {
+    GTLS_ClientAuthMode mode;
+    int pha;
+    GTLS_Result want;
+  } rows[] = {
+      {GTLS_CLIENT_AUTH_NONE, 0, GTLS_ERR_INVALID},
+      {GTLS_CLIENT_AUTH_REQUEST, 0, GTLS_OK},
+      {GTLS_CLIENT_AUTH_REQUIRE, 0, GTLS_OK},
+      {GTLS_CLIENT_AUTH_NONE, 1, GTLS_ERR_UNSUPPORTED},
+      {GTLS_CLIENT_AUTH_REQUIRE, 1, GTLS_ERR_UNSUPPORTED},
+  };
+  for (const Row & row : rows) {
+    GTLS_ContextConfig cfg;
+    gtls_context_config_default(&cfg);
+    cfg.role = GTLS_ROLE_SERVER;
+    cfg.identities = &id;
+    cfg.identity_count = 1;
+    cfg.client_auth = row.mode;
+    cfg.post_handshake_auth = row.pha;
+    if (row.mode != GTLS_CLIENT_AUTH_NONE || row.pha) {
+      cfg.trust = trust.store;
+    }
+    cfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    GTLS_Context * ctx = nullptr;
+    EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), row.want) << row.mode << " " << row.pha;
+    gtls_context_free(ctx);
+  }
+}
+
+/* ========================================= a client fetching for the server */
+
+class ClientFetch : public ::testing::TestWithParam<Way> {};
+INSTANTIATE_TEST_SUITE_P(Ways, ClientFetch,
+    ::testing::Values(Way::Tls13, Way::Message, Way::Tls12), way_name);
+
+/* Off, the default: nothing suspends, and soft mode connects partly checked. */
+TEST_P(ClientFetch, OffNothingIsAskedAndSoftConnectsPartlyChecked) {
+  Fx t(GetParam());
+  t.p->ccfg.revocation_fetch = GTLS_REVOCATION_FETCH_OFF;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_NONE);
+}
+
+/* No local evidence: the client stops once the server has proven
+ * possession (its Finished, or the ServerHelloDone under 1.2), before the
+ * policy, says what to fetch for the leaf and the intermediate and never
+ * the anchor, and sends nothing. The fetched answers decide every
+ * certificate, the policy sees them, and they go into the store, so the
+ * next handshake asks for nothing. */
+TEST_P(ClientFetch, NoLocalEvidenceSuspendsFetchesAndConnects) {
+  const Way way = GetParam();
+  Fx t(way);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_FALSE(gtls_conn_is_failed(t.C())) << t.why();
+  EXPECT_FALSE(gtls_conn_is_connected(t.C()));
+  EXPECT_EQ(t.policy.calls, 0) << "the policy waits for the verdict";
+  EXPECT_EQ(output_size(way, t.p->c), 0u) << "nothing goes out while suspended";
+  EXPECT_EQ(report_of(t.C()).summary, GTLS_REVOCATION_NOT_RUN);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+  ASSERT_EQ(w.size(), 2u);
+  const Bytes * path[] = {&t.k.leaf, &t.k.inter, &t.k.root};
+  for (size_t i = 0; i < w.size(); i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(w[i].depth, 0);
+    ASSERT_LT(w[i].position, 2u) << "never the anchor";
+    EXPECT_EQ(w[i].state, GTLS_FETCH_NONE);
+    const Bytes & cert = *path[w[i].position];
+    const Bytes & issuer = *path[w[i].position + 1];
+    EXPECT_EQ(Bytes(w[i].cert, w[i].cert + w[i].cert_len), cert);
+    ASSERT_NE(w[i].issuer, nullptr);
+    EXPECT_EQ(Bytes(w[i].issuer, w[i].issuer + w[i].issuer_len), issuer);
+    ASSERT_NE(w[i].request, nullptr) << "depth 0 carries an OCSP request";
+    EXPECT_EQ(w[i].nonce, nullptr) << "no nonce unless asked for (RFC 5019 section 2.1)";
+    EXPECT_EQ(w[i].max_ocsp_bytes, 16384u);
+    EXPECT_EQ(w[i].max_crl_bytes, static_cast<size_t>(GCERT_CRL_BYTES_DEFAULT));
+  }
+  EXPECT_EQ(w[0].position, 0u);
+  ASSERT_EQ(w[0].url_count, 2u);
+  EXPECT_EQ(w[0].urls[0].kind, GCERT_URL_OCSP) << "OCSP first";
+  EXPECT_EQ(std::string(w[0].urls[0].url, w[0].urls[0].len), kOcspUrl);
+  EXPECT_EQ(w[0].urls[0].fetchable, 1);
+  EXPECT_EQ(w[0].urls[1].kind, GCERT_URL_CRL);
+  EXPECT_EQ(std::string(w[0].urls[1].url, w[0].urls[1].len), kInterCrl);
+  ASSERT_EQ(w[1].url_count, 1u);
+  EXPECT_EQ(std::string(w[1].urls[0].url, w[1].urls[0].len), kRootCrl);
+
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  EXPECT_EQ(t.f.log.front().rfind("GET " + kOcspUrl + "/", 0), 0u) << "a short request goes by GET";
+  EXPECT_EQ(t.policy.calls, 1);
+  ASSERT_NE(t.policy.seen.revocation, nullptr);
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  ASSERT_EQ(r.count, 3u);
+  for (size_t i = 0; i < 2; i++) {
+    EXPECT_EQ(r.outcome[i].status, GCERT_OUTCOME_GOOD) << i;
+    EXPECT_EQ(r.outcome[i].source, GCERT_SOURCE_FETCHED) << i;
+    EXPECT_EQ(r.outcome[i].fetched, GTLS_FETCH_ANSWERED) << i;
+    EXPECT_EQ(r.outcome[i].fetched_signer, GTLS_FETCH_NONE) << i;
+  }
+  EXPECT_GE(store_entries(t.store.store), 2u) << "the usable answers were stored";
+
+  /* The next handshake finds them in the store, and is not suspended. */
+  ASSERT_EQ(t.p->again(nullptr), GTLS_OK);
+  t.run();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  r = report_of(t.C());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_NONE);
+}
+
+/* A fetched answer that says revoked refuses, as a stapled one does. */
+TEST_P(ClientFetch, AFetchedRevocationRefuses) {
+  Fx t(GetParam());
+  serve(t.f, t.k, GCERT_OCSP_REVOKED);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  EXPECT_EQ(t.fetch_and_resume(t.C()), GTLS_ERR_CERT_REVOKED);
+  expect_failed(t.C(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  EXPECT_EQ(t.policy.calls, 0);
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_FETCHED);
+  EXPECT_EQ(r.result, GTLS_ERR_CERT_REVOKED);
+}
+
+/* Nothing could be fetched: under hard fail the certificate is unchecked
+ * and refused; under soft it connects, reported unchecked, and the report
+ * says the fetch was unavailable. */
+TEST_P(ClientFetch, UnavailableIsUncheckedRefusedUnderHardAndReportedUnderSoft) {
+  for (int hard = 0; hard < 2; hard++) {
+    SCOPED_TRACE(hard);
+    Fx t(GetParam());
+    t.p->ccfg.revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    t.f.failing = {kOcspUrl, kInterCrl, kRootCrl};
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+    GTLS_Result r = t.fetch_and_resume(t.C());
+    EXPECT_EQ(t.f.unavailable, 2u);
+    GTLS_RevocationReport rep = report_of(t.C());
+    EXPECT_EQ(rep.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+    EXPECT_EQ(rep.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE);
+    EXPECT_EQ(rep.outcome[1].fetched, GTLS_FETCH_UNAVAILABLE);
+    if (hard) {
+      EXPECT_EQ(r, GTLS_ERR_CERT_UNCHECKED);
+      expect_failed(t.C(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      EXPECT_EQ(t.policy.calls, 0);
+    } else {
+      EXPECT_EQ(r, GTLS_OK);
+      ASSERT_TRUE(t.p->connected()) << t.why();
+      EXPECT_EQ(rep.summary, GTLS_REVOCATION_PARTLY);
+      EXPECT_EQ(t.policy.calls, 1);
+    }
+  }
+}
+
+/* An answer over its bound is refused with LIMIT and leaves the want
+ * unavailable: nothing of it is judged or stored, and the store stays
+ * empty for the next handshake. */
+TEST_P(ClientFetch, AnAnswerOverItsBoundIsLimitAndUnavailable) {
+  Fx t(GetParam());
+  t.p->climits.max_status_response_bytes = 64;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+  EXPECT_EQ(w[0].max_ocsp_bytes, 64u);
+  const Bytes big = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+  ASSERT_GT(big.size(), 64u);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, big.data(), big.size()),
+      GTLS_ERR_LIMIT);
+  EXPECT_EQ(Fetcher::wants_of(t.C())[0].state, GTLS_FETCH_UNAVAILABLE);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, big.data(), 64), GTLS_ERR_INVALID)
+      << "and then it is not open";
+  ASSERT_EQ(gtls_conn_revocation_unavailable(t.C(), 1), GTLS_OK);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
+  t.run();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE);
+  EXPECT_EQ(store_entries(t.store.store), 0u) << "nothing was stored";
+}
+
+/* The answer was asked for with a nonce (RFC 8954): one that echoes
+ * another is unusable, and so, with require_nonce, is one that echoes none.
+ * A fetch that echoes it decides. */
+TEST_P(ClientFetch, AFetchedAnswerIsBoundToItsRequestsNonce) {
+  for (int c = 0; c < 4; c++) {
+    SCOPED_TRACE(c);
+    Fx t(GetParam());
+    GCERT_RevocationPolicy pol;
+    std::memset(&pol, 0, sizeof pol);
+    if (c == 0 || c == 1) {
+      t.p->ccfg.revocation_fetch = GTLS_REVOCATION_FETCH_NONCE;
+    } else {
+      pol.require_nonce = 1;
+      t.p->ccfg.revocation_policy = &pol;
+    }
+    Bytes inter = t.k.inter;
+    t.f.ocsp[kOcspUrl] = [inter, c](const GTLS_RevocationWant & w) {
+      Bytes nonce;
+      if (c == 0 || c == 3) {
+        EXPECT_NE(w.nonce, nullptr);
+        if (w.nonce != nullptr) nonce.assign(w.nonce, w.nonce + w.nonce_len);
+        if (c == 0) nonce[0] ^= 1; /* another request's */
+      }
+      return revb::ocsp(inter, "inter", 2, Bytes(w.cert, w.cert + w.cert_len), GCERT_OCSP_GOOD,
+          kNow - 3600, kNow + kDay, nonce);
+    };
+    t.f.failing = {kInterCrl};
+    ASSERT_EQ(t.go(), GTLS_OK);
+    std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+    ASSERT_EQ(w.size(), 2u);
+    ASSERT_NE(w[0].nonce, nullptr);
+    EXPECT_EQ(w[0].nonce_len, static_cast<size_t>(GCERT_OCSP_NONCE_LEN));
+    ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    GTLS_RevocationReport r = report_of(t.C());
+    if (c == 1) {
+      /* Without require_nonce an answer that carries none is judged by its times. */
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+    } else if (c == 3) {
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+      EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_FETCHED);
+    } else {
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+      EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_NONCE);
+      EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_ANSWERED);
+      EXPECT_EQ(store_entries(t.store.store), 1u) << "only the root's CRL was stored";
+    }
+  }
+}
+
+/* Every want is answered or given up before a resume: one still open is
+ * invalid and nothing changes; once it is answered the resume goes on. */
+TEST_P(ClientFetch, AResumeWithAWantOpenIsInvalidAndChangesNothing) {
+  Fx t(GetParam());
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  ASSERT_EQ(gtls_conn_revocation_unavailable(t.C(), 1), GTLS_OK);
+  EXPECT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_ERR_INVALID);
+  EXPECT_EQ(Fetcher::wanted(t.C()), 2u) << "still suspended";
+  EXPECT_FALSE(gtls_conn_is_failed(t.C()));
+  EXPECT_EQ(t.policy.calls, 0);
+  EXPECT_EQ(gtls_conn_revocation_unavailable(t.C(), 1), GTLS_ERR_INVALID) << "said once";
+  EXPECT_EQ(gtls_conn_revocation_unavailable(t.C(), 2), GTLS_ERR_INVALID) << "past the count";
+  const Bytes a = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, 7, a.data(), a.size()), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, nullptr, 3), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, a.data(), 0), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_answer(nullptr, 0, GCERT_EVIDENCE_OCSP, a.data(), a.size()),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_resume(nullptr, t.p->now), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_unavailable(nullptr, 0), GTLS_ERR_INVALID);
+  const GTLS_RevocationWant * w = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(gtls_conn_revocation_wanted(nullptr, &w, &n), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_wanted(t.C(), nullptr, &n), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_wanted(t.C(), &w, nullptr), GTLS_ERR_INVALID);
+  ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, a.data(), a.size()), GTLS_OK);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
+  t.run();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_ERR_INVALID) << "not suspended";
+  EXPECT_EQ(gtls_conn_revocation_unavailable(t.C(), 0), GTLS_ERR_INVALID);
+}
+
+/* The fetch takes a while: the resume's time is the one the check judges
+ * freshness at. Answers that went stale meanwhile are unchecked. */
+TEST_P(ClientFetch, TheResumeTimeIsTheOneTheCheckUses) {
+  for (int stale = 0; stale < 2; stale++) {
+    SCOPED_TRACE(stale);
+    Fx t(GetParam());
+    t.f.delay = stale ? 2 * kDay : 30;
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    GTLS_RevocationReport r = report_of(t.C());
+    EXPECT_EQ(r.outcome[0].status, stale ? GCERT_OUTCOME_UNCHECKED : GCERT_OUTCOME_GOOD);
+  }
+}
+
+/* A revocation the local evidence already shows refuses at once: a fetch
+ * could not rescue it, so nothing is asked for. */
+TEST_P(ClientFetch, ALocalRevocationRefusesWithoutSuspending) {
+  Fx t(GetParam());
+  t.store.ocsp(revb::ocsp(t.k.inter, "inter", 2, t.k.leaf, GCERT_OCSP_REVOKED));
+  ASSERT_EQ(t.go(), GTLS_OK);
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  expect_failed(t.C(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+}
+
+/* Local evidence for every certificate: nothing to fetch, no suspension. */
+TEST_P(ClientFetch, LocalEvidenceForEveryCertificateDoesNotSuspend) {
+  Fx t(GetParam());
+  t.store.ocsp(revb::ocsp(t.k.inter, "inter", 2, t.k.leaf));
+  t.store.crl(revb::crl("root", 1, {}));
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(report_of(t.C()).summary, GTLS_REVOCATION_CHECKED);
+}
+
+/* A URL that is not http: is reported as written and not fetchable; the
+ * fetcher passes it by. */
+TEST_P(ClientFetch, OnlyHttpUrlsAreFetchable) {
+  FetchPki k({revb::cdp_ext({"ldap://dir.test/cn=inter", "https://crl.test/inter.crl", "HTTP://crl.test/inter.crl"})});
+  Fx t(GetParam(), false, std::move(k));
+  t.f.crl["HTTP://crl.test/inter.crl"] = revb::crl("inter", 2, {});
+  ASSERT_EQ(t.go(), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+  ASSERT_EQ(w.size(), 2u);
+  ASSERT_EQ(w[0].url_count, 3u);
+  EXPECT_EQ(w[0].urls[0].fetchable, 0) << "ldap:";
+  EXPECT_EQ(w[0].urls[1].fetchable, 0) << "https:";
+  EXPECT_EQ(w[0].urls[2].fetchable, 1) << "the scheme without regard to case";
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  EXPECT_EQ(t.f.log[0], "SKIP ldap://dir.test/cn=inter");
+  EXPECT_EQ(t.f.log[1], "SKIP https://crl.test/inter.crl");
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_FETCHED);
+}
+
+/* The adapter contract's choice of method: a request whose GET URL would
+ * pass 255 bytes goes by POST (RFC 5019 section 5), and the answer decides
+ * the same way. */
+TEST_P(ClientFetch, ARequestWhoseGetUrlIsTooLongGoesByPost) {
+  const std::string longurl = "http://ocsp.test/" + std::string(230, 'p');
+  FetchPki k({revb::aia_ext({longurl})});
+  Fx t(GetParam(), false, std::move(k));
+  t.f.ocsp[longurl] = t.f.ocsp[kOcspUrl];
+  ASSERT_EQ(t.go(), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+  ASSERT_EQ(w.size(), 2u);
+  ASSERT_EQ(w[0].url_count, 1u);
+  EXPECT_GT(Fetcher::get_url(w[0].urls[0], w[0]).size(), 255u);
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  EXPECT_EQ(t.f.log[0], "POST " + longurl);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  GTLS_RevocationReport r = report_of(t.C());
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_FETCHED);
+}
+
+/* A connection freed while suspended releases everything it holds, the
+ * kept result and the answers handed in included. */
+TEST_P(ClientFetch, AConnectionFreedWhileSuspendedLeaksNothing) {
+  TestAlloc alloc;
+  {
+    Fx t(GetParam());
+    t.p->allocator = &alloc.a;
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+    const Bytes a = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+    ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, a.data(), a.size()), GTLS_OK);
+    EXPECT_EQ(gtls_conn_close(t.C()), GetParam() == Way::Message ? GTLS_ERR_INVALID : GTLS_ERR_INVALID)
+        << "nothing is sent while suspended";
+  }
+  EXPECT_EQ(alloc.live, 0);
+}
+
+/* End of stream while suspended fails the connection as it fails any
+ * unfinished handshake, and the suspension goes with it. */
+TEST(ClientFetchStream, EndOfStreamWhileSuspendedIsTruncated) {
+  Fx t(Way::Tls13);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  EXPECT_EQ(gtls_conn_stream_eof(t.C()), GTLS_ERR_TRUNCATED);
+  EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+  EXPECT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_ERR_FAILED);
+  EXPECT_EQ(gtls_conn_revocation_unavailable(t.C(), 0), GTLS_ERR_FAILED);
+}
+
+/* ========================================= a server fetching for its client */
+
+class ServerFetch : public ::testing::TestWithParam<Way> {};
+INSTANTIATE_TEST_SUITE_P(Ways, ServerFetch,
+    ::testing::Values(Way::Tls13, Way::Message, Way::Tls12), way_name);
+
+/* A server that asks for client certificates suspends after the client's
+ * Finished, asks for the client's leaf and intermediate, and sends nothing
+ * until the verdict: no ticket under 1.3 (it would carry an identity not yet
+ * checked), and under 1.2 neither its ticket nor its Finished. Resumed with
+ * good answers, it authenticates the client and the tickets follow. */
+TEST_P(ServerFetch, SuspendsAfterTheClientsFinishedAndSendsNoTicketUntilTheVerdict) {
+  const Way way = GetParam();
+  Fx t(way, true);
+  t.p->keys = {tkey(1)};
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_FALSE(gtls_conn_is_failed(t.S())) << t.why();
+  EXPECT_FALSE(gtls_conn_is_connected(t.S()));
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  EXPECT_EQ(output_size(way, t.p->s), 0u) << "no ticket, no Finished, nothing";
+  EXPECT_EQ(t.policy.calls, 0);
+  EXPECT_EQ(gtls_conn_session_count(t.C()), 0u) << "the client was given no ticket";
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.S());
+  EXPECT_EQ(Bytes(w[0].cert, w[0].cert + w[0].cert_len), t.k.client);
+  ASSERT_EQ(t.fetch_and_resume(t.S()), GTLS_OK) << t.why();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_AUTHENTICATED);
+  EXPECT_EQ(t.policy.calls, 1);
+  EXPECT_GE(gtls_conn_session_count(t.C()), 1u) << "the ticket came after the verdict";
+  GTLS_RevocationReport r = report_of(t.S());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_FETCHED);
+}
+
+/* Hard fail and nothing to be had: the client is refused, unchecked, and
+ * its authentication says so; a revoked answer refuses it as revoked. */
+TEST_P(ServerFetch, UnavailableUnderHardAndARevokedAnswerRefuseTheClient) {
+  for (int revoked = 0; revoked < 2; revoked++) {
+    SCOPED_TRACE(revoked);
+    Fx t(GetParam(), true);
+    t.p->scfg.revocation_mode = GTLS_REVOCATION_HARD;
+    if (revoked) {
+      serve(t.f, t.k, GCERT_OCSP_REVOKED);
+    } else {
+      t.f.failing = {kOcspUrl, kInterCrl, kRootCrl};
+    }
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+    const GTLS_Result want = revoked ? GTLS_ERR_CERT_REVOKED : GTLS_ERR_CERT_UNCHECKED;
+    EXPECT_EQ(t.fetch_and_resume(t.S()), want);
+    expect_failed(t.S(), want, revoked ? GTLS_ALERT_CERTIFICATE_REVOKED : GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_REFUSED);
+    EXPECT_EQ(t.policy.calls, 0);
+  }
+}
+
+/* Under 1.2 the order already holds: the ticket follows the client's
+ * Finished, and so does the suspension, so it is not sent until the
+ * verdict; and refused, the server sends none at all. */
+TEST(ServerFetch12, NoTicketIsSentBeforeOrWithoutTheVerdict) {
+  for (int refuse = 0; refuse < 2; refuse++) {
+    SCOPED_TRACE(refuse);
+    Fx t(Way::Tls12, true);
+    t.p->keys = {tkey(1)};
+    t.p->scfg.revocation_mode = refuse ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    t.f.failing = {kOcspUrl, kInterCrl, kRootCrl};
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+    EXPECT_EQ(output_size(Way::Tls12, t.p->s), 0u);
+    t.fetch_and_resume(t.S());
+    EXPECT_EQ(gtls_conn_session_count(t.C()), refuse ? 0u : 1u);
+    EXPECT_EQ(gtls_conn_is_connected(t.C()), refuse ? 0 : 1);
+  }
+}
+
+/* Records that come while the server is suspended (the client is already
+ * connected under 1.3 and writes at once) are held unread, consumed whole,
+ * and read in order once the handshake resumes. */
+TEST(ServerFetchStream, DataThatComesWhileSuspendedIsHeldAndReadAfterTheResume) {
+  Fx t(Way::Tls13, true);
+  t.p->keys = {tkey(1)};
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  ASSERT_TRUE(gtls_conn_is_connected(t.C()));
+  const Bytes data = pattern(40000);
+  size_t w = 0;
+  ASSERT_EQ(gtls_conn_write(t.C(), data.data(), data.size(), &w), GTLS_OK);
+  ASSERT_EQ(w, data.size());
+  t.p->carry(t.p->c, t.p->s, 7);
+  EXPECT_EQ(t.p->s.feed_result, GTLS_OK);
+  EXPECT_TRUE(t.p->s.got.empty()) << "nothing is read while suspended";
+  EXPECT_EQ(output_size(Way::Tls13, t.p->s), 0u);
+  ASSERT_EQ(t.fetch_and_resume(t.S()), GTLS_OK) << t.why();
+  drain_reads(t.p->s);
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(t.p->s.got, data);
+}
+
+/* More than the application buffer holds came while suspended: what does
+ * not fit waits in the connection, and a feed with no new bytes reads on. */
+TEST(ServerFetchStream, HeldDataPastTheApplicationBufferWaitsForTheNextFeed) {
+  Fx t(Way::Tls13, true);
+  t.p->slimits.max_app_buffer = 20000;
+  t.p->auto_read = false;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  const Bytes data = pattern(100000, 3);
+  size_t at = 0;
+  while (at < data.size()) {
+    size_t w = 0;
+    ASSERT_EQ(gtls_conn_write(t.C(), data.data() + at, data.size() - at, &w), GTLS_OK);
+    at += w;
+    t.p->carry(t.p->c, t.p->s, 0);
+  }
+  ASSERT_EQ(t.p->s.feed_result, GTLS_OK);
+  t.f.fetch(t.S());
+  ASSERT_EQ(gtls_conn_revocation_resume(t.S(), t.p->now), GTLS_OK) << t.why();
+  Bytes got;
+  for (int i = 0; i < 100 && got.size() < data.size(); i++) {
+    drain_reads(t.p->s);
+    got.insert(got.end(), t.p->s.got.begin(), t.p->s.got.end());
+    t.p->s.got.clear();
+    size_t used = 0;
+    ASSERT_EQ(gtls_conn_stream_feed(t.S(), nullptr, 0, t.p->now, &used), GTLS_OK);
+  }
+  EXPECT_EQ(got, data);
+}
+
+/* What is held counts against max_handshake_total with the handshake: past
+ * it the feed fails the connection with LIMIT. */
+TEST(ServerFetchStream, HeldBytesPastTheHandshakeBoundAreLimit) {
+  Fx t(Way::Tls13, true);
+  t.p->slimits.max_handshake_total = 16384;
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.S()), 2u);
+  const Bytes junk(20000, 0x17);
+  size_t used = 0;
+  EXPECT_EQ(gtls_conn_stream_feed(t.S(), junk.data(), junk.size(), t.p->now, &used), GTLS_ERR_LIMIT);
+  expect_failed(t.S(), GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR);
+  EXPECT_EQ(Fetcher::wanted(t.S()), 0u);
+}
+
+/* ======================================== the scripted server, message interface */
+
+/** A client over the message interface against the scripted 1.3 server. */
+struct Scripted {
+  World w;
+  SimOptions o;
+  Fetcher f;
+  FetchPki k;
+  std::unique_ptr<SimServer> server;
+  Scripted() : o(w.server_options()) {
+    o.chain = {k.leaf, k.inter};
+    w.cfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    serve(f, k);
+  }
+  /** Start, and feed everything up to and including @p last of the server's flight. */
+  GTLS_Result to(const Bytes SimServer::*last) {
+    w.build();
+    server.reset(new SimServer(o));
+    GTLS_Result r = gtls_conn_start(w.conn);
+    if (r != GTLS_OK) return r;
+    Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+    w.drain(GTLS_EPOCH_INITIAL);
+    server->accept_hello(ch);
+    r = w.feed(GTLS_EPOCH_INITIAL, server->sh_msg);
+    if (r != GTLS_OK) return r;
+    const Bytes SimServer::*msgs[] = {&SimServer::ee_wire, &SimServer::cert_msg, &SimServer::cv_msg,
+        &SimServer::fin_msg};
+    for (const Bytes SimServer::*m : msgs) {
+      r = w.feed(GTLS_EPOCH_HANDSHAKE, (*server).*m);
+      if (r != GTLS_OK || m == last) return r;
+    }
+    return r;
+  }
+};
+
+/* The client suspends only once the server has proven possession: not at
+ * its Certificate, not at its CertificateVerify, and not at all when its
+ * Finished does not verify. */
+TEST(ClientFetchScripted, NoSuspensionBeforeTheServersFinishedVerifies) {
+  Scripted t;
+  ASSERT_EQ(t.to(&SimServer::cert_msg), GTLS_OK);
+  EXPECT_EQ(Fetcher::wanted(t.w.conn), 0u) << "the chain alone proves nothing";
+  ASSERT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, t.server->cv_msg), GTLS_OK);
+  EXPECT_EQ(Fetcher::wanted(t.w.conn), 0u);
+  ASSERT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, t.server->fin_msg), GTLS_OK);
+  EXPECT_EQ(Fetcher::wanted(t.w.conn), 2u);
+
+  Scripted bad;
+  bad.o.bad_finished = true;
+  EXPECT_EQ(bad.to(&SimServer::fin_msg), GTLS_ERR_FINISHED);
+  EXPECT_EQ(Fetcher::wanted(bad.w.conn), 0u);
+}
+
+/* Bytes after the suspending Finished in the same feed break the rule that
+ * the Finished ends its epoch, suspended or not. */
+TEST(ClientFetchScripted, BytesAfterTheFinishedInItsFeedAreUnexpected) {
+  Scripted t;
+  ASSERT_EQ(t.to(&SimServer::cv_msg), GTLS_OK);
+  Bytes fin = t.server->fin_msg;
+  fin.push_back(0x04);
+  EXPECT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, fin), GTLS_ERR_PROTOCOL);
+  expect_failed(t.w.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+  EXPECT_EQ(Fetcher::wanted(t.w.conn), 0u);
+}
+
+/* A feed while suspended is held: it returns OK whatever it carries, and
+ * is judged only after the resume, in order, as if it had come then. A
+ * handshake message at the handshake epoch after the Finished is then
+ * unexpected. */
+TEST(ClientFetchScripted, AFeedWhileSuspendedIsHeldAndJudgedAfterTheResume) {
+  Scripted t;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.w.conn), 2u);
+  const Bytes stray = {GTLS_HS_FINISHED, 0, 0, 1, 0};
+  EXPECT_EQ(t.w.feed(GTLS_EPOCH_HANDSHAKE, stray), GTLS_OK) << "held, not read";
+  EXPECT_FALSE(gtls_conn_is_failed(t.w.conn));
+  EXPECT_EQ(t.w.out(GTLS_EPOCH_HANDSHAKE).size(), 0u) << "nothing goes out";
+  t.f.fetch(t.w.conn);
+  EXPECT_EQ(gtls_conn_revocation_resume(t.w.conn, t.w.now), GTLS_ERR_PROTOCOL);
+  expect_failed(t.w.conn, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNEXPECTED_MESSAGE);
+
+  /* The control: the same resume with nothing held connects. */
+  Scripted u;
+  ASSERT_EQ(u.to(&SimServer::fin_msg), GTLS_OK);
+  u.f.fetch(u.w.conn);
+  ASSERT_EQ(gtls_conn_revocation_resume(u.w.conn, u.w.now), GTLS_OK);
+  EXPECT_TRUE(gtls_conn_is_connected(u.w.conn));
+  EXPECT_GT(u.w.out(GTLS_EPOCH_HANDSHAKE).size(), 0u) << "the client's Finished";
+}
+
+/** A delegated responder the intermediate certified (tag 8), naming the intermediate's CRL. */
+struct Responder {
+  Bytes cert;
+  Bytes staple;
+  Responder(const FetchPki & k, const Bytes & leaf) {
+    CertSpec rs;
+    rs.subject = "responder";
+    rs.issuer = "inter";
+    rs.key_tag = 8;
+    rs.signer_tag = 2;
+    rs.serial = 11;
+    rs.extra_exts = {revb::ocsp_signing_ext(), revb::cdp_ext({kInterCrl})};
+    cert = make_cert(rs);
+    revb::Response resp;
+    resp.responder_name = "responder";
+    resp.signer_tag = 8;
+    resp.certs = {cert};
+    resp.singles.push_back(revb::single_for(k.inter, leaf));
+    staple = revb::build(resp);
+  }
+};
+
+/* A staple from a delegated responder without id-pkix-ocsp-nocheck waits
+ * on the responder's own status (RFC 6960 section 4.2.2.2.1): a depth-1 want
+ * for the responder, its issuer the intermediate, with its CRL distribution
+ * point and no OCSP request. The intermediate's CRL answers it, and the
+ * staple decides the leaf. */
+TEST(ClientFetchScripted, ADelegatedRespondersOwnStatusIsADepthOneWant) {
+  FetchPki k({});
+  Scripted t;
+  t.k.leaf = k.leaf;  /* a leaf that names nowhere */
+  t.o.chain = {k.leaf, t.k.inter};
+  Responder d(t.k, k.leaf);
+  t.o.staples = {d.staple};
+  t.w.cfg.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.w.conn);
+  ASSERT_EQ(w.size(), 2u);
+  const GTLS_RevocationWant * leaf = nullptr;
+  const GTLS_RevocationWant * resp = nullptr;
+  for (const GTLS_RevocationWant & x : w) {
+    (x.depth == 0 ? leaf : resp) = &x;
+  }
+  ASSERT_NE(leaf, nullptr);
+  ASSERT_NE(resp, nullptr);
+  EXPECT_EQ(leaf->url_count, 0u) << "the leaf names nowhere";
+  EXPECT_EQ(resp->position, 0u) << "about the leaf's answer";
+  EXPECT_EQ(Bytes(resp->cert, resp->cert + resp->cert_len), d.cert);
+  ASSERT_NE(resp->issuer, nullptr);
+  EXPECT_EQ(Bytes(resp->issuer, resp->issuer + resp->issuer_len), t.k.inter);
+  EXPECT_EQ(resp->request, nullptr) << "no OCSP request at depth 1";
+  EXPECT_EQ(resp->max_ocsp_bytes, 0u);
+  ASSERT_EQ(resp->url_count, 1u);
+  EXPECT_EQ(resp->urls[0].kind, GCERT_URL_CRL);
+  const size_t ri = static_cast<size_t>(resp - w.data());
+  const Bytes crl = revb::crl("inter", 2, {});
+  EXPECT_EQ(gtls_conn_revocation_answer(t.w.conn, ri, GCERT_EVIDENCE_OCSP, crl.data(), crl.size()),
+      GTLS_ERR_INVALID) << "depth 1 takes no OCSP response";
+  t.f.fetch(t.w.conn);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.w.conn, t.w.now), GTLS_OK)
+      << result_name(gtls_conn_failure(t.w.conn));
+  ASSERT_TRUE(gtls_conn_is_connected(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE);
+  EXPECT_EQ(r.outcome[0].fetched_signer, GTLS_FETCH_ANSWERED);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+}
+
+/* Each want maps to the path: its certificate is the one at its position
+ * and its issuer the next, and no want is about the anchor. */
+TEST(ClientFetchScripted, EveryWantIsAboutAPathCertificateAndNeverTheAnchor) {
+  Scripted t;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  const Bytes * path[] = {&t.k.leaf, &t.k.inter, &t.k.root};
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.w.conn);
+  ASSERT_EQ(w.size(), 2u);
+  for (size_t i = 0; i < w.size(); i++) {
+    const GTLS_RevocationWant & x = w[i];
+    EXPECT_EQ(x.position, i);
+    ASSERT_LT(x.position, 2u) << "not the anchor";
+    EXPECT_EQ(Bytes(x.cert, x.cert + x.cert_len), *path[x.position]);
+    ASSERT_NE(x.issuer, nullptr);
+    EXPECT_EQ(Bytes(x.issuer, x.issuer + x.issuer_len), *path[x.position + 1]);
+    EXPECT_NE(Bytes(x.cert, x.cert + x.cert_len), t.k.root);
+  }
+}
+
+/* ========================================================= allocation */
+
+/* Each allocation of a handshake that suspends, is answered and resumes,
+ * failed in turn: every failure is OOM, an answer that cannot be copied
+ * leaves its want open and the connection suspended, and nothing leaks,
+ * freed suspended or failed. */
+TEST(FetchAllocation, FailingEachAllocationAcrossSuspendAnswerAndResumeLeaksNothing) {
+  bool completed = false;
+  int in_answer = 0;
+  int in_resume = 0;
+  int suspended = 0;
+  for (long n = 0; !completed && n < 6000; n++) {
+    TestAlloc alloc;
+    {
+      Scripted t;
+      revb::Store store;
+      t.w.cfg.revocation_store = store.store;
+      t.w.cfg.trust = t.w.trust->store;
+      t.w.cfg.limits = &t.w.limits;
+      alloc.count = 0;
+      alloc.fail_at = n;
+      GTLS_Result r = gtls_context_new(&alloc.a, &t.w.cfg, &t.w.ctx);
+      if (r == GTLS_OK) {
+        r = gtls_conn_new(t.w.ctx, t.w.host.data(), t.w.host.size(), &t.w.conn);
+      }
+      if (r == GTLS_OK) {
+        SimServer server(t.o);
+        r = t.w.run(server);
+      }
+      if (r == GTLS_OK && Fetcher::wanted(t.w.conn) != 0) {
+        suspended++;
+        t.f.fetch(t.w.conn);
+        bool oom = false;
+        for (GTLS_Result a : t.f.results) {
+          if (a == GTLS_ERR_OOM) oom = true;
+          else EXPECT_EQ(a, GTLS_OK) << "allocation " << n;
+        }
+        if (oom) {
+          in_answer++;
+          EXPECT_FALSE(gtls_conn_is_failed(t.w.conn));
+          EXPECT_NE(Fetcher::wanted(t.w.conn), 0u) << "still suspended";
+          r = GTLS_ERR_OOM;
+        } else {
+          r = gtls_conn_revocation_resume(t.w.conn, t.w.now);
+          if (r == GTLS_ERR_OOM) {
+            in_resume++;
+          }
+        }
+      }
+      if (r == GTLS_OK) {
+        completed = gtls_conn_is_connected(t.w.conn) != 0;
+        EXPECT_TRUE(completed) << "allocation " << n;
+        EXPECT_EQ(report_of(t.w.conn).summary, GTLS_REVOCATION_CHECKED);
+      } else {
+        EXPECT_EQ(r, GTLS_ERR_OOM) << "allocation " << n << " " << result_name(r);
+      }
+    }
+    EXPECT_EQ(alloc.live, 0) << "allocation " << n;
+  }
+  EXPECT_TRUE(completed);
+  EXPECT_GT(suspended, 10);
+  EXPECT_GE(in_answer, 1) << "the sweep failed an answer's copy";
+  EXPECT_GE(in_resume, 3) << "the sweep reached inside the resume";
+}
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}

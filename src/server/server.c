@@ -2417,10 +2417,16 @@ static GTLS_Result on_client_finished_inner(GTLS_Conn * c, const unsigned char *
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   /* The client's certificate is trusted now, its Finished included, and the
-   * caller's policy has the last word on it. */
-  result = gtls_server_finish_client_auth(c, now);
+   * caller's policy has the last word on it. Its revocation check may
+   * suspend the handshake for evidence the caller fetches: then no ticket
+   * goes out, and the connection is not connected, until the verdict is in
+   * (the rest runs when it resumes). */
+  result = gtls_server_finish_client_auth(c, now, GTLS_REV_SERVER13);
   if (result != GTLS_OK) {
     return result;
+  }
+  if (gtls_conn_suspended(c)) {
+    return GTLS_OK;
   }
   c->state = GTLS_STATE_CONNECTED;
   return gtls_server_issue_tickets(c, now);
@@ -2431,6 +2437,17 @@ static GTLS_Result on_client_finished(GTLS_Conn * c, const unsigned char * msg,
   GTLS_Result result = on_client_finished_inner(c, msg, msg_len, now);
 
   /* The one place the hash is wiped, on every path out. */
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  return result;
+}
+
+GTLS_Result gtls_server13_after_revocation(GTLS_Conn * c, int64_t now) {
+  GTLS_Result result = gtls_server_accept_client(c);
+
+  if (result == GTLS_OK) {
+    c->state = GTLS_STATE_CONNECTED;
+    result = gtls_server_issue_tickets(c, now);
+  }
   (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
   return result;
 }
@@ -2576,6 +2593,8 @@ static GTLS_Result send_ticket12(GTLS_Conn * c, int64_t now) {
  * one this server's went first, and the handshake is done. Either way the
  * master secret is not kept: a ticket has its own copy.
  */
+static GTLS_Result server12_after_check(GTLS_Conn * c, int64_t now);
+
 static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_Hash hash = hash12(c);
@@ -2620,11 +2639,24 @@ static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char
   }
   /* The client's certificate is trusted now, its Finished included, and the
    * caller's policy has the last word on it, before anything of this
-   * server's follows. */
-  result = gtls_server_finish_client_auth(c, now);
-  if (result != GTLS_OK) {
+   * server's follows. Its revocation check may suspend the handshake for
+   * evidence the caller fetches: then nothing of this server's goes out
+   * until the verdict is in (the rest runs when it resumes). */
+  result = gtls_server_finish_client_auth(c, now, GTLS_REV_SERVER12);
+  if (result != GTLS_OK || gtls_conn_suspended(c)) {
     return result;
   }
+  return server12_after_check(c, now);
+}
+
+/**
+ * The client's Finished has verified and its chain passed: the ticket when
+ * one was promised, and this server's Finished.
+ */
+static GTLS_Result server12_after_check(GTLS_Conn * c, int64_t now) {
+  GTLS_Hash hash = hash12(c);
+  GTLS_Result result;
+
   if (c->ticket12_acked) {
     result = send_ticket12(c, now);
     if (result != GTLS_OK) {
@@ -2642,14 +2674,29 @@ static GTLS_Result on_client_finished12_inner(GTLS_Conn * c, const unsigned char
   return GTLS_OK;
 }
 
+/** The temporaries of the client's Finished's handler, wiped on every path out. */
+static void client_finished12_wipe(GTLS_Conn * c) {
+  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
+  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
+  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+}
+
 static GTLS_Result on_client_finished12(GTLS_Conn * c, const unsigned char * msg,
     size_t msg_len, int64_t now) {
   GTLS_Result result = on_client_finished12_inner(c, msg, msg_len, now);
 
   /* The one place the temporaries of the handler are wiped, on every path out. */
-  (void)gsec_wipe(c->scratch.th, sizeof c->scratch.th);
-  (void)gsec_wipe(c->scratch.verify, sizeof c->scratch.verify);
-  (void)gsec_wipe(c->scratch.fin, sizeof c->scratch.fin);
+  client_finished12_wipe(c);
+  return result;
+}
+
+GTLS_Result gtls_server12_after_revocation(GTLS_Conn * c, int64_t now) {
+  GTLS_Result result = gtls_server_accept_client(c);
+
+  if (result == GTLS_OK) {
+    result = server12_after_check(c, now);
+  }
+  client_finished12_wipe(c);
   return result;
 }
 

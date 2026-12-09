@@ -156,7 +156,14 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   certificate of the validated path but the anchor (or the leaf alone, under
   `revocation_scope`) against the OCSP responses the server stapled and the
   CRLs and responses in the caller's `revocation_store`, through
-  `certificate`'s `gcert_revocation_check_path`. Nothing is fetched. A revoked
+  `certificate`'s `gcert_revocation_check_path`. With `revocation_fetch`
+  the handshake suspends when that evidence leaves a certificate
+  undecided: `gtls_conn_revocation_wanted` names each certificate's OCSP
+  request and its `http:` URLs, the caller fetches (the library does no
+  I/O) and hands the answers to `gtls_conn_revocation_answer`, or says
+  `gtls_conn_revocation_unavailable`, and `gtls_conn_revocation_resume`
+  judges them, stores the usable ones and goes on; nothing is sent or read
+  in between, and a server issues no ticket before the verdict. A revoked
   certificate (`GTLS_ERR_CERT_REVOKED`, `certificate_revoked`), an
   unsatisfactory staple, and a must-staple leaf (RFC 7633) without a
   satisfactory staple (`GTLS_ERR_CERT_STATUS`,
@@ -395,9 +402,12 @@ with must-staple.
 versions; a client's own identity, TLS 1.3), and a server's revocation check
 of its client's path.
 
+**Built (2026-12-09):** fetching revocation evidence by suspending the
+handshake, in both roles, both versions and both interfaces.
+
 **Not built, in the order they are planned:** the `http`
-adapter; the rest of revocation in the handshake (fetching evidence, and
-checking a chain sent after the handshake); QUIC
+adapter; the rest of revocation in the handshake (checking a chain sent
+after the handshake); QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
 `documentation/design.md`: CBC and RSA key transport suites, DHE and the
 FFDHE groups, renegotiation, the RFC 5246 master secret (only the extended

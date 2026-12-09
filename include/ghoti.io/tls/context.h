@@ -284,8 +284,10 @@ typedef enum GTLS_RevocationMode {
   /**
    * A certificate in scope with no usable evidence refuses the handshake:
    * ::GTLS_ERR_CERT_UNCHECKED, `certificate_unknown`. This library does not
-   * fetch, so in this mode every certificate in scope needs a staple or an
-   * answer in ::GTLS_ContextConfig::revocation_store.
+   * fetch by itself, so in this mode every certificate in scope needs a
+   * staple, an answer in ::GTLS_ContextConfig::revocation_store, or an
+   * answer the caller fetches when ::GTLS_ContextConfig::revocation_fetch
+   * suspends the handshake for one.
    */
   GTLS_REVOCATION_HARD
 } GTLS_RevocationMode;
@@ -306,6 +308,45 @@ typedef enum GTLS_RevocationScope {
    */
   GTLS_REVOCATION_SCOPE_LEAF
 } GTLS_RevocationScope;
+
+/**
+ * @brief Whether a handshake waits for the caller to fetch revocation
+ * evidence (::GTLS_ContextConfig::revocation_fetch).
+ *
+ * The library never fetches, never blocks and keeps no clock. With fetching
+ * on, a handshake whose local evidence (staples, the store, local
+ * responders) leaves a certificate in scope without a usable answer stops
+ * at the point the peer has proven possession of its key, and says what to
+ * fetch (::gtls_conn_revocation_wanted); the caller fetches it, hands in
+ * each answer or "unavailable", and resumes with a time
+ * (::gtls_conn_revocation_resume). conn.h describes the suspension and
+ * documentation/design.md the contract an HTTP fetcher follows.
+ */
+typedef enum GTLS_RevocationFetch {
+  /** The default: nothing is fetched and a handshake is never suspended. */
+  GTLS_REVOCATION_FETCH_OFF = 0,
+  /**
+   * Suspend for what the local evidence leaves undecided. An OCSP request
+   * carries a nonce only when GCERT_RevocationPolicy::require_nonce is set or
+   * a locally trusted responder may answer for the certificate's issuer: RFC
+   * 5019 section 2.1 says a client "SHOULD NOT" send one, and a nonce
+   * defeats HTTP caching.
+   */
+  GTLS_REVOCATION_FETCH_ON,
+  /**
+   * As ::GTLS_REVOCATION_FETCH_ON, and every OCSP request carries a fresh
+   * 32-octet nonce (RFC 8954), which an answer that carries a nonce must
+   * echo. For responders known to honor nonces.
+   */
+  GTLS_REVOCATION_FETCH_NONCE
+} GTLS_RevocationFetch;
+
+/** @brief What became of what a suspended handshake asked the caller to fetch (::GTLS_RevocationOutcome::fetched). */
+typedef enum GTLS_FetchOutcome {
+  GTLS_FETCH_NONE = 0,     ///< Nothing was asked for: fetching is off, the local evidence decided, or the handshake did not suspend.
+  GTLS_FETCH_ANSWERED,     ///< The caller handed in an answer (::gtls_conn_revocation_answer), which the check then judged; the outcome says whether it was usable.
+  GTLS_FETCH_UNAVAILABLE   ///< The caller marked it unavailable (::gtls_conn_revocation_unavailable), or handed in an answer over its bound, which counts as unavailable.
+} GTLS_FetchOutcome;
 
 /** The most locally trusted OCSP responders a context takes (::GTLS_ContextConfig::revocation_responders). */
 #define GTLS_REVOCATION_RESPONDERS_MAX 16u
@@ -356,6 +397,16 @@ typedef struct GTLS_RevocationOutcome {
   int stapled;                    ///< 1 when the peer stapled an OCSP response for this certificate.
   int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
   GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple; for a staple waiting on its signer's status, which status (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED); ::GCERT_REVOCATION_NONE otherwise.
+  /**
+   * What became of the fetch the handshake asked for about this certificate
+   * (a depth-0 ::GTLS_RevocationWant), when it suspended: answered, or
+   * unavailable. An answer that was usable shows as @p source
+   * ::GCERT_SOURCE_FETCHED; one marked unavailable leaves the certificate as
+   * the rest of its evidence left it, unchecked when there was none.
+   */
+  GTLS_FetchOutcome fetched;
+  /** The same for the fetch about the delegated OCSP responder or CRL issuer an answer for this certificate depends on (a depth-1 ::GTLS_RevocationWant). */
+  GTLS_FetchOutcome fetched_signer;
 } GTLS_RevocationOutcome;
 
 /**
@@ -387,7 +438,7 @@ typedef struct GTLS_RevocationReport {
    */
   size_t count;
   GTLS_RevocationOutcome outcome[GTLS_REVOCATION_OUTCOMES_MAX]; ///< One per path certificate.
-  uint32_t checks;                ///< Signature verifications the check spent, of ::GTLS_Limits::max_revocation_checks.
+  uint32_t checks;                ///< Signature verifications the check spent, of ::GTLS_Limits::max_revocation_checks: both runs, when the handshake suspended for a fetch.
 } GTLS_RevocationReport;
 
 /**
@@ -755,8 +806,9 @@ typedef struct GTLS_ContextConfig {
    * Finished have verified; TLS 1.2: at the ServerHelloDone, its
    * ServerKeyExchange's signature verified) and before ::peer_policy. The
    * evidence is the OCSP responses the server staples (the client always
-   * offers `status_request`) and what ::revocation_store holds; nothing is
-   * fetched. A revoked certificate refuses the handshake
+   * offers `status_request`) and what ::revocation_store holds, and, with
+   * ::revocation_fetch on, what the caller fetches while the handshake waits
+   * for it. A revoked certificate refuses the handshake
    * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, and so
    * does an unsatisfactory staple, and a leaf whose TLS feature extension
    * lists `status_request` (must-staple) that came without a satisfactory
@@ -791,11 +843,14 @@ typedef struct GTLS_ContextConfig {
   /**
    * What is tolerated, copied: GCERT_RevocationPolicy::clock_skew, ::max_age
    * (0 for each default; negative is ::GTLS_ERR_INVALID),
-   * ::require_next_update and ::use_deltas. Its ::soft_fail must be 0
-   * (::GTLS_ERR_INVALID otherwise): @p revocation_mode decides it. Its
-   * ::require_nonce has no effect, since it applies only to an answer this
-   * client fetched, and this library fetches none (a staple answers no
-   * request of the client's). NULL, the default: `certificate`'s defaults.
+   * ::require_next_update, ::use_deltas and ::require_nonce. Its
+   * ::soft_fail must be 0 (::GTLS_ERR_INVALID otherwise): @p revocation_mode
+   * decides it. ::require_nonce applies only to an OCSP answer the caller
+   * fetched (::revocation_fetch), the one kind that answers a request this
+   * end made: it makes every request carry a nonce, and an answer that does
+   * not echo it unusable. A staple or a stored answer answers no request of
+   * this end's, and is not held to it. NULL, the default: `certificate`'s
+   * defaults.
    */
   const GCERT_RevocationPolicy * revocation_policy;
   /**
@@ -814,6 +869,19 @@ typedef struct GTLS_ContextConfig {
    */
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count; ///< Length of @p revocation_responders; NULL with 0 for none.
+  /**
+   * Whether a handshake waits for the caller to fetch what the local
+   * evidence leaves undecided: ::GTLS_REVOCATION_FETCH_OFF (0, the default),
+   * ::GTLS_REVOCATION_FETCH_ON or ::GTLS_REVOCATION_FETCH_NONCE; anything
+   * else is ::GTLS_ERR_INVALID. On, the check runs at the same point, and
+   * when it leaves a certificate in scope without a usable answer (and
+   * neither refused the handshake at once nor spent the whole of
+   * ::GTLS_Limits::max_revocation_checks) the handshake is suspended there:
+   * see ::gtls_conn_revocation_wanted. Once per handshake: what the answers
+   * leave undecided is then what ::revocation_mode says. The library does
+   * no I/O; documentation/design.md gives the contract a fetcher follows.
+   */
+  GTLS_RevocationFetch revocation_fetch;
   /** @} */
   /**
    * OCSP responses this end staples for its own certificates (status.h).

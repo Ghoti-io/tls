@@ -149,7 +149,15 @@ struct Response {
   std::vector<Single> singles;
   unsigned char signer_tag = 2;
   std::vector<Bytes> certs;    /* the response's `certs`: a delegated responder's certificate */
+  Bytes nonce;                 /* a nonce extension (RFC 8954) carrying this; empty for none */
 };
+
+/** responseExtensions [1] with the nonce extension carrying @p nonce (RFC 8954). */
+inline Bytes nonce_ext(const Bytes & nonce) {
+  Bytes ext = seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x02}),
+      tlv(0x04, tlv(0x04, nonce))});
+  return tlv(0xa1, seq({ext}));
+}
 
 inline Bytes build(const Response & r) {
   Bytes singles;
@@ -157,8 +165,10 @@ inline Bytes build(const Response & r) {
     Bytes one = single(s);
     singles.insert(singles.end(), one.begin(), one.end());
   }
-  Bytes tbs = seq({tlv(0xa1, cn_name(r.responder_name)), gen_time(r.produced_at),
-      tlv(0x30, singles)});
+  Bytes tbs = r.nonce.empty()
+      ? seq({tlv(0xa1, cn_name(r.responder_name)), gen_time(r.produced_at), tlv(0x30, singles)})
+      : seq({tlv(0xa1, cn_name(r.responder_name)), gen_time(r.produced_at), tlv(0x30, singles),
+            nonce_ext(r.nonce)});
   Bytes sig(64);
   EXPECT_EQ(gsec_ed25519_sign(seed_of(r.signer_tag).data(), tbs.data(), tbs.size(), sig.data()),
       GSEC_OK);
@@ -182,8 +192,9 @@ inline Bytes build(const Response & r) {
  */
 inline Bytes ocsp(const Bytes & issuer, const std::string & issuer_name, unsigned char issuer_tag,
     const Bytes & cert, unsigned status = GCERT_OCSP_GOOD, int64_t this_update = kNow - 3600,
-    int64_t next_update = kNow + kDay) {
+    int64_t next_update = kNow + kDay, const Bytes & nonce = Bytes()) {
   Response r;
+  r.nonce = nonce;
   r.responder_name = issuer_name;
   r.signer_tag = issuer_tag;
   Single s = single_for(issuer, cert);
@@ -239,6 +250,25 @@ inline Bytes must_staple_ext() {
 inline Bytes ocsp_signing_ext() {
   return seq({oid(Bytes{0x55, 0x1d, 0x25}),
       tlv(0x04, seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09})}))});
+}
+
+/** authorityInfoAccess with an id-ad-ocsp URL for each of @p urls (RFC 5280 section 4.2.2.1). */
+inline Bytes aia_ext(const std::vector<std::string> & urls) {
+  std::vector<Bytes> ads;
+  for (const std::string & u : urls) {
+    ads.push_back(seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01}),
+        tlv(0x86, Bytes(u.begin(), u.end()))}));
+  }
+  return seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01}), tlv(0x04, seq(ads))});
+}
+
+/** cRLDistributionPoints, one DistributionPoint with a fullName URI for each of @p urls (RFC 5280 section 4.2.1.13). */
+inline Bytes cdp_ext(const std::vector<std::string> & urls) {
+  std::vector<Bytes> dps;
+  for (const std::string & u : urls) {
+    dps.push_back(seq({tlv(0xa0, tlv(0xa0, tlv(0x86, Bytes(u.begin(), u.end()))))}));
+  }
+  return seq({oid(Bytes{0x55, 0x1d, 0x1f}), tlv(0x04, seq(dps))});
 }
 
 /** A revocation store that frees itself. */

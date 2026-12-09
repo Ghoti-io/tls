@@ -161,6 +161,7 @@ struct GTLS_Context {
    * check runs. */
   GTLS_RevocationMode revocation_mode;
   GTLS_RevocationScope revocation_scope;
+  GTLS_RevocationFetch revocation_fetch;
   GCERT_RevocationPolicy revocation_policy;
   GCERT_RevocationStore * revocation_store;
   const GCERT_OcspLocalResponder * revocation_responders;
@@ -508,6 +509,17 @@ struct GTLS_Conn {
   int status_echoed;                /* 1.2: the ServerHello acknowledged status_request */
   int status_seen;                  /* 1.2: a CertificateStatus was received */
   GTLS_RevocationReport * revocation;
+  /* A handshake suspended for revocation evidence the caller fetches
+   * (GTLS_ContextConfig::revocation_fetch): what it waits for and how to go
+   * on, NULL when it is not suspended (revocation.c). While it is, what is
+   * fed is held: @p held_msg the message interface's feeds, each as its
+   * epoch (one byte), its length (four, big-endian) and its bytes; and
+   * @p held_rec the stream interface's bytes, as they came. Both are
+   * replayed in order once the handshake resumes; what a full application
+   * buffer leaves of @p held_rec waits for the next ::gtls_conn_stream_feed. */
+  struct GTLS_RevWait * rev_wait;
+  GTLS_Buf held_msg;
+  GTLS_Buf held_rec;
   /* What this end stapled to the chain it sent (gtls_conn_staple_report),
    * and whether the peer asked: a server's ClientHello offered an ocsp
    * status_request; a client's handshake CertificateRequest carried
@@ -685,7 +697,67 @@ GTLS_Result gtls_conn_keep_staples(GTLS_Conn * c, const unsigned char * const * 
  * does nothing on a server, without a received chain (a resumption), or
  * without a validated path (the test seam's verdict).
  */
-GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now);
+GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont,
+    const unsigned char * msg, size_t msg_len);
+
+/**
+ * How a handshake suspended for revocation evidence goes on once the caller
+ * resumes it (::gtls_conn_check_revocation's @p cont): from the point the
+ * check returned to, in the handler that ran it. A TLS 1.3 client's
+ * continuation needs the server's Finished (@p msg), which the suspension
+ * keeps a copy of.
+ */
+#define GTLS_REV_CLIENT13 1u
+#define GTLS_REV_CLIENT12 2u
+#define GTLS_REV_SERVER13 3u
+#define GTLS_REV_SERVER12 4u
+
+/**
+ * The rest of each handler after the revocation check, run by
+ * ::gtls_conn_revocation_resume: the policy callback and what follows it,
+ * as the handler would have gone on, with the handler's temporaries wiped
+ * on every path out. client.c and server.c.
+ */
+GTLS_Result gtls_client13_after_revocation(GTLS_Conn * c, const unsigned char * msg,
+    size_t msg_len, int64_t now);
+GTLS_Result gtls_client12_after_revocation(GTLS_Conn * c, int64_t now);
+GTLS_Result gtls_server13_after_revocation(GTLS_Conn * c, int64_t now);
+GTLS_Result gtls_server12_after_revocation(GTLS_Conn * c, int64_t now);
+
+/**
+ * A server's acceptance of its client's chain once the revocation check has
+ * passed: the policy callback, and the outcome (clientauth.c). And the
+ * outcome of a refusal by the check, which a refusal after a suspension
+ * records the same way.
+ */
+GTLS_Result gtls_server_accept_client(GTLS_Conn * c);
+GTLS_Result gtls_server_client_refused(GTLS_Conn * c, GTLS_Result result);
+
+/**
+ * 1 when the handshake is suspended for revocation evidence. While it is,
+ * ::gtls_conn_hold keeps what is fed (@p epoch is the message interface's,
+ * or GTLS_EPOCH_COUNT for the stream's bytes) within
+ * GTLS_Limits::max_handshake_total, and fails the connection past it.
+ */
+int gtls_conn_suspended(const GTLS_Conn * c);
+GTLS_Result gtls_conn_hold(GTLS_Conn * c, unsigned epoch, const unsigned char * data,
+    size_t len);
+
+/**
+ * Feed what the stream interface held while the handshake was suspended,
+ * as far as the application buffer has room (stream.c).
+ */
+GTLS_Result gtls_stream_replay_held(GTLS_Conn * c, int64_t now);
+
+/**
+ * Feed one message-interface entry held while suspended (client.c's feed,
+ * with every check it makes).
+ */
+GTLS_Result gtls_conn_feed_held(GTLS_Conn * c, GTLS_Epoch epoch, const unsigned char * data,
+    size_t len, int64_t now);
+
+/** Free the suspension and what was held, wiped. Nothing when there is none. */
+void gtls_conn_revocation_drop(GTLS_Conn * c);
 
 /**
  * Must-staple (RFC 7633): 1 when @p cert's TLS feature extension lists
@@ -756,7 +828,7 @@ GTLS_Result gtls_server_on_client_certificate(GTLS_Conn * c, const unsigned char
     size_t msg_len, int64_t now);
 GTLS_Result gtls_server_on_client_certificate_verify(GTLS_Conn * c,
     const unsigned char * msg, size_t msg_len);
-GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now);
+GTLS_Result gtls_server_finish_client_auth(GTLS_Conn * c, int64_t now, unsigned cont);
 
 /**
  * The TLS 1.2 raw transcript (::GTLS_Conn::raw). Start holds it, bounded by
