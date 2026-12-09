@@ -465,7 +465,7 @@ static int tls12_warning_ignorable(unsigned type) {
   switch (type) {
     case 42u: /* bad_certificate */
     case 43u: /* unsupported_certificate */
-    case 44u: /* certificate_revoked */
+    case GTLS_ALERT_CERTIFICATE_REVOKED:
     case 45u: /* certificate_expired */
     case 46u: /* certificate_unknown */
     case GTLS_ALERT_USER_CANCELED:

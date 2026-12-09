@@ -374,7 +374,7 @@ inline void cr_same(GTLS_Result (*fn)(const void *, size_t, const GTLS_Limits *,
       c.sig_alg_count != a.sig_alg_count || std::memcmp(c.sig_algs, a.sig_algs, 2 * a.sig_alg_count) != 0 ||
       c.has_sig_algs_cert != a.has_sig_algs_cert || c.sig_alg_cert_count != a.sig_alg_cert_count ||
       std::memcmp(c.sig_algs_cert, a.sig_algs_cert, 2 * a.sig_alg_cert_count) != 0 ||
-      c.authority_count != a.authority_count || c.has_filters) {
+      c.authority_count != a.authority_count || c.has_filters || c.has_status_request != a.has_status_request) {
     die("a request built from a parsed one parses to something else");
   }
   auto x = cr_names_checked(a, lim, abody, alen);
@@ -386,17 +386,235 @@ inline void cr_same(GTLS_Result (*fn)(const void *, size_t, const GTLS_Limits *,
   }
 }
 
-/** Every parse of a whole TLS 1.3 Certificate that has no entry extensions builds back to its own bytes. */
+/**
+ * Every parse of a whole TLS 1.3 Certificate whose entries carry nothing but
+ * staples (each entry's extensions empty, or exactly one status_request)
+ * builds back to its own bytes, and with no staples the plain builder does too.
+ */
 inline void certificate13_round(const uint8_t * body, size_t len, const GTLS_Limits & lim) {
   GTLS_CertificateMsg c;
-  if (gtls_msg_parse_certificate(body, len, &lim, &c) != GTLS_OK || c.has_entry_extensions) {
+  if (gtls_msg_parse_certificate(body, len, &lim, &c) != GTLS_OK || c.has_sct || c.has_unknown_entry_ext) {
     return;
+  }
+  size_t stapled = 0;
+  for (size_t i = 0; i < c.count; i++) {
+    if ((c.staple[i] == nullptr) != (c.staple_len[i] == 0)) die("a staple view and its length disagree");
+    if (c.staple[i] != nullptr) {
+      stapled++;
+      if (c.staple[i] < body || c.staple[i] + c.staple_len[i] > body + len ||
+          c.staple_len[i] > lim.max_status_response_bytes) {
+        die("a staple view");
+      }
+    }
+  }
+  if (stapled != c.staple_count || stapled > lim.max_status_responses || c.has_entry_extensions != (stapled != 0)) {
+    die("the staples counted are not the staples found");
   }
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 1u << 20);
-  if (gtls_msg_build_certificate_ctx(c.context, c.context_len, c.der, c.der_len, c.count, &b) != GTLS_OK ||
-      b.len != len + 4 || std::memcmp(b.data + 4, body, len) != 0) {
+  GTLS_Result r = stapled == 0
+      ? gtls_msg_build_certificate_ctx(c.context, c.context_len, c.der, c.der_len, c.count, &b)
+      : gtls_msg_build_certificate_staples(c.context, c.context_len, c.der, c.der_len, c.staple, c.staple_len,
+            c.count, &b);
+  if (r != GTLS_OK || b.len != len + 4 || std::memcmp(b.data + 4, body, len) != 0) {
     die("a Certificate with a context does not build back to itself");
+  }
+  gtls_buf_free(&b);
+}
+
+/**
+ * Option 13 of msg_one: the certificate-status codec (RFC 6066 section 8,
+ * RFC 8446 section 4.4.2.1). The body's first byte sets the two staple caps
+ * (bits 0-3 the largest response, 1 to 32768 bytes; bits 4-6 the most staples,
+ * 1 to 8); bits 4-5 of the options byte choose what the rest is read as:
+ *
+ * - 0: a ClientHello's status_request, and the request rebuilt from the view
+ *   (the same bytes), then one built from the bytes and parsed back;
+ * - 1: a CertificateStatus body, rebuilt as a whole message, and one built
+ *   from the bytes; and a 1.2 ServerHello's status_request body;
+ * - 2: a TLS 1.3 Certificate (certificate13_round), and one built from the
+ *   bytes with every other entry stapled, parsed back to the same views;
+ * - 3: a 1.2 ServerHello built with or without status_request, parsed back,
+ *   and the bytes parsed as one.
+ */
+inline void status_one(unsigned opt, const uint8_t * data, size_t size, GTLS_Limits lim) {
+  if (size < 1) {
+    return;
+  }
+  const unsigned p = data[0];
+  const uint8_t * body = data + 1;
+  const size_t len = size - 1;
+  lim.max_status_response_bytes = 1u << (p & 15u);
+  lim.max_status_responses = 1u + ((p >> 4) & 7u);
+  auto inside = [&](const void * q, size_t n) {
+    const unsigned char * c = static_cast<const unsigned char *>(q);
+    return n == 0 || (c >= body && c + n <= body + len);
+  };
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1u << 20);
+  switch ((opt >> 4) & 3u) {
+    case 0: {
+      GTLS_Ext e = {GTLS_EXT_STATUS_REQUEST, body, len};
+      GTLS_StatusRequest sr;
+      if (gtls_msg_parse_ch_status_request(&e, &sr) == GTLS_OK) {
+        if (len == 0 || sr.status_type != body[0] || sr.ocsp != (sr.status_type == GTLS_STATUS_TYPE_OCSP)) {
+          die("a status_request's type");
+        }
+        if (!sr.ocsp && (sr.responder_count != 0 || sr.request_extensions_len != 0)) die("a status_request not read");
+        if (sr.responder_count > GTLS_CH_STATUS_RESPONDERS_MAX) die("responders past their cap");
+        for (size_t i = 0; i < sr.responder_count; i++) {
+          if (sr.responders[i].len == 0 || !inside(sr.responders[i].p, sr.responders[i].len)) die("a responder view");
+        }
+        if (!inside(sr.request_extensions, sr.request_extensions_len) ||
+            (sr.request_extensions_len != 0 && sr.request_extensions[0] != 0x30)) {
+          die("a request_extensions view");
+        }
+        if (sr.ocsp) {
+          if (gtls_msg_build_status_request(sr.responders, sr.responder_count, sr.request_extensions,
+                  sr.request_extensions_len, &b) != GTLS_OK ||
+              b.len != len || std::memcmp(b.data, body, len) != 0) {
+            die("a status_request does not build back to itself");
+          }
+        }
+      }
+      /* Built from the bytes: up to eight responders cut from the body, and
+       * the request extensions empty. Parsed back, the same views. */
+      gtls_buf_free(&b);
+      gtls_buf_init(&b, nullptr, 1u << 20);
+      GTLS_Name names[8];
+      const size_t k = len == 0 ? 0 : 1u + (p >> 5) % 8u;
+      size_t at = 0;
+      size_t count = 0;
+      bool too_long = false;
+      for (size_t i = 0; i < k && at < len; i++) {
+        size_t n = i + 1 == k ? len - at : (len - at + k - 1) / k;
+        if (n == 0) break;
+        names[count].p = body + at;
+        names[count].len = n;
+        too_long = too_long || n > 0xffffu;
+        count++;
+        at += n;
+      }
+      GTLS_Result r = gtls_msg_build_status_request(count != 0 ? names : nullptr, count, nullptr, 0, &b);
+      const GTLS_Result want = too_long ? GTLS_ERR_INVALID : len + 2u * count > 0xffffu ? GTLS_ERR_LIMIT : GTLS_OK;
+      if (r != want) die("a status_request built from bytes did not end as its sizes say");
+      if (r == GTLS_OK) {
+        GTLS_Ext e2 = {GTLS_EXT_STATUS_REQUEST, b.data, b.len};
+        GTLS_StatusRequest back;
+        if (gtls_msg_parse_ch_status_request(&e2, &back) != GTLS_OK || !back.ocsp ||
+            back.responder_count != count || back.request_extensions_len != 0) {
+          die("a built status_request does not parse back");
+        }
+        for (size_t i = 0; i < count; i++) {
+          if (back.responders[i].len != names[i].len ||
+              std::memcmp(back.responders[i].p, names[i].p, names[i].len) != 0) {
+            die("a responder changed on the way through the builder");
+          }
+        }
+      }
+      break;
+    }
+    case 1: {
+      const unsigned char * resp = nullptr;
+      size_t n = 0;
+      if (gtls_msg_parse_certificate_status(body, len, &lim, &resp, &n) == GTLS_OK) {
+        if (n == 0 || n > lim.max_status_response_bytes || !inside(resp, n) || body[0] != GTLS_STATUS_TYPE_OCSP ||
+            n + 4 != len) {
+          die("a CertificateStatus view");
+        }
+        if (gtls_msg_build_certificate_status(resp, n, &b) != GTLS_OK || b.len != len + 4 ||
+            b.data[0] != GTLS_HS_CERTIFICATE_STATUS || std::memcmp(b.data + 4, body, len) != 0) {
+          die("a CertificateStatus does not build back to itself");
+        }
+      }
+      gtls_buf_free(&b);
+      gtls_buf_init(&b, nullptr, 1u << 20);
+      GTLS_Result r = gtls_msg_build_certificate_status(len != 0 ? body : nullptr, len, &b);
+      if ((r == GTLS_OK) != (len != 0)) die("a CertificateStatus built from bytes");
+      if (r == GTLS_OK) {
+        GTLS_Limits wide = lim;
+        wide.max_status_response_bytes = 0xffffffu;
+        if (gtls_msg_parse_certificate_status(b.data + 4, b.len - 4, &wide, &resp, &n) != GTLS_OK || n != len ||
+            std::memcmp(resp, body, len) != 0) {
+          die("a built CertificateStatus does not parse back");
+        }
+      }
+      if ((gtls_msg_parse_sh_status_request(body, len) == GTLS_OK) != (len == 0)) {
+        die("a ServerHello's status_request accepted a body, or refused an empty one");
+      }
+      break;
+    }
+    case 2: {
+      certificate13_round(body, len, lim);
+      /* Built from the bytes: up to four certificates cut from the body,
+       * the even ones stapled with the same bytes. */
+      const size_t k = len == 0 ? 0 : 1u + (p >> 4) % 4u;
+      const unsigned char * der[4] = {};
+      size_t dl[4] = {};
+      const unsigned char * st[4] = {};
+      size_t sl[4] = {};
+      size_t at = 0, count = 0;
+      for (size_t i = 0; i < k && at < len; i++) {
+        size_t n = i + 1 == k ? len - at : (len - at + k - 1) / k;
+        if (n == 0) break;
+        der[count] = body + at;
+        dl[count] = n;
+        if (count % 2 == 0 && n <= 65527u) {
+          st[count] = body + at;
+          sl[count] = n;
+        }
+        count++;
+        at += n;
+      }
+      if (count != 0 && gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, count, &b) == GTLS_OK) {
+        GTLS_Limits wide = lim;
+        wide.max_certificates = GTLS_CERT_MAX;
+        wide.max_certificate_bytes = 1u << 20;
+        wide.max_status_response_bytes = 1u << 20;
+        wide.max_status_responses = GTLS_CERT_MAX;
+        GTLS_CertificateMsg c;
+        if (gtls_msg_parse_certificate(b.data + 4, b.len - 4, &wide, &c) != GTLS_OK || c.count != count ||
+            c.has_sct || c.has_unknown_entry_ext) {
+          die("a stapled Certificate does not parse back");
+        }
+        for (size_t i = 0; i < count; i++) {
+          if (c.der_len[i] != dl[i] || std::memcmp(c.der[i], der[i], dl[i]) != 0 || c.staple_len[i] != sl[i] ||
+              (sl[i] != 0 && std::memcmp(c.staple[i], st[i], sl[i]) != 0)) {
+            die("an entry or its staple changed on the way through the builder");
+          }
+        }
+      }
+      break;
+    }
+    default: {
+      GTLS_ServerHello12Params sp;
+      std::memset(&sp, 0, sizeof sp);
+      sp.suite = 0xc02b;
+      sp.ack_status_request = (p & 1u) != 0;
+      sp.ack_session_ticket = (p & 2u) != 0;
+      if (gtls_msg_build_server_hello12(&sp, &b) != GTLS_OK) die("a 1.2 ServerHello did not build");
+      GTLS_Limits wide = lim;
+      wide.max_extensions = GTLS_EXT_MAX;
+      GTLS_ServerHello sh;
+      if (gtls_msg_parse_server_hello(b.data + 4, b.len - 4, &wide, &sh) != GTLS_OK ||
+          ((sh.flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0) != sp.ack_status_request ||
+          (sp.ack_status_request && gtls_msg_parse_sh_status_request(sh.status_request, sh.status_request_len) != GTLS_OK)) {
+        die("a 1.2 ServerHello's status_request does not parse back to what was asked");
+      }
+      if (gtls_msg_parse_server_hello(body, len, &lim, &sh) == GTLS_OK) {
+        if (((sh.flags & GTLS_SH_FLAG_STATUS_REQUEST) == 0 &&
+                (sh.status_request != nullptr || sh.status_request_len != 0)) ||
+            !inside(sh.status_request, sh.status_request_len)) {
+          die("a ServerHello's status_request view");
+        }
+        if ((sh.flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0 &&
+            (gtls_msg_parse_sh_status_request(sh.status_request, sh.status_request_len) == GTLS_OK) !=
+                (sh.status_request_len == 0)) {
+          die("a ServerHello's status_request judged wrongly");
+        }
+      }
+      break;
+    }
   }
   gtls_buf_free(&b);
 }
@@ -455,6 +673,7 @@ inline void certrequest13_one(unsigned opt, const uint8_t * body, size_t len, GT
     p.authorities = dns.empty() ? nullptr : dns.data();
     p.authority_lens = dn_lens.empty() ? nullptr : dn_lens.data();
     p.authority_count = dns.size();
+    p.status_request = cr.has_status_request;
     GTLS_Buf b;
     gtls_buf_init(&b, nullptr, 1u << 20);
     if (gtls_msg_build_certificate_request(&p, &b) != GTLS_OK) die("a parsed request does not build");
@@ -567,7 +786,9 @@ inline void certrequest12_one(unsigned opt, const uint8_t * body, size_t len, GT
 /**
  * Every parser and builder, with limits taken from the input. Input: an
  * options byte (bits 0-3 pick the parser, bits 4-7 the limits), then the
- * message body.
+ * message body. Options 9 to 12 build a message from the input and parse it
+ * back; 13 is the certificate-status codec (status_one); 14 and 15 the
+ * CertificateRequests.
  */
 inline int msg_one(const uint8_t * data, size_t size) {
   if (size < 1) {
@@ -594,7 +815,8 @@ inline int msg_one(const uint8_t * data, size_t size) {
       GTLS_ServerHello s;
       if (gtls_msg_parse_server_hello(body, len, &lim, &s) == GTLS_OK) {
         if (!inside(s.random, 32) || !inside(s.session_id, s.session_id_len) ||
-            !inside(s.key_exchange, s.key_exchange_len) || !inside(s.cookie, s.cookie_len)) {
+            !inside(s.key_exchange, s.key_exchange_len) || !inside(s.cookie, s.cookie_len) ||
+            !inside(s.status_request, s.status_request_len)) {
           die("a ServerHello view points outside its input");
         }
         if (s.cookie_len > lim.max_cookie_bytes) die("cookie past its cap");
@@ -621,7 +843,13 @@ inline int msg_one(const uint8_t * data, size_t size) {
               c.der_len[i] == 0) {
             die("a certificate view");
           }
+          if (!inside(c.staple[i], c.staple_len[i]) || c.staple_len[i] > lim.max_status_response_bytes ||
+              (c.staple[i] == nullptr) != (c.staple_len[i] == 0)) {
+            die("a staple view");
+          }
         }
+        if (c.staple_count > lim.max_status_responses) die("staples past their cap");
+        certificate13_round(body, len, lim);
       }
       break;
     }
@@ -780,6 +1008,21 @@ inline int msg_one(const uint8_t * data, size_t size) {
             (void)gtls_msg_parse_ch_psk_modes(e, &dhe);
             break;
           }
+          case GTLS_EXT_STATUS_REQUEST: {
+            GTLS_StatusRequest sr;
+            if (gtls_msg_parse_ch_status_request(e, &sr) == GTLS_OK) {
+              if (sr.responder_count > GTLS_CH_STATUS_RESPONDERS_MAX ||
+                  !inside(sr.request_extensions, sr.request_extensions_len)) {
+                die("a status_request's views");
+              }
+              for (size_t k = 0; k < sr.responder_count; k++) {
+                if (!inside(sr.responders[k].p, sr.responders[k].len) || sr.responders[k].len == 0) {
+                  die("a responder view");
+                }
+              }
+            }
+            break;
+          }
           case GTLS_EXT_PRE_SHARED_KEY: {
             GTLS_PskOffer o;
             if (gtls_msg_parse_ch_psk_offer(e, &lim, &o) == GTLS_OK) {
@@ -820,6 +1063,9 @@ inline int msg_one(const uint8_t * data, size_t size) {
       }
       break;
     }
+    case 13:
+      status_one(opt, body, len, lim);
+      break;
     case 14:
       certrequest13_one(opt, body, len, lim);
       break;

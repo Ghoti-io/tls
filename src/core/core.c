@@ -127,6 +127,9 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_ca_name_bytes = 4096u;
   limits->max_oid_filters = 32u;
   limits->max_post_handshake_auth = 16u;
+  limits->max_status_response_bytes = 16384u;
+  limits->max_status_responses = limits->max_certificates;
+  limits->max_revocation_checks = 64u;
 }
 
 void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
@@ -173,6 +176,13 @@ void gtls_limits_resolve(const GTLS_Limits * in, GTLS_Limits * out) {
   GTLS_RESOLVE(max_ca_name_bytes)
   GTLS_RESOLVE(max_oid_filters)
   GTLS_RESOLVE(max_post_handshake_auth)
+  GTLS_RESOLVE(max_status_response_bytes)
+  GTLS_RESOLVE(max_revocation_checks)
+  /* Not the default's number but the resolved max_certificates: a caller who
+   * raises the one raises the other with it. */
+  if (out->max_status_responses == 0) {
+    out->max_status_responses = out->max_certificates;
+  }
 #undef GTLS_RESOLVE
 #undef GTLS_RESOLVE_ZERO
 }

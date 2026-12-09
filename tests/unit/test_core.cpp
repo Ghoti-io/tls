@@ -67,6 +67,30 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_ca_name_bytes, 4096u);
   EXPECT_EQ(limits.max_oid_filters, 32u);
   EXPECT_EQ(limits.max_post_handshake_auth, 16u);
+  EXPECT_EQ(limits.max_status_response_bytes, 16384u);
+  EXPECT_EQ(limits.max_status_responses, limits.max_certificates);
+  EXPECT_EQ(limits.max_revocation_checks, 64u);
+}
+
+/* max_status_responses left at 0 follows max_certificates as resolved, not
+ * the default's number: a chain allowed to be longer may staple every entry. */
+TEST(Limits, StatusResponsesFollowTheCertificateCapWhenLeftAtZero) {
+  GTLS_Limits in, out;
+  std::memset(&in, 0, sizeof in);
+  in.max_certificates = 20;
+  gtls_limits_resolve(&in, &out);
+  EXPECT_EQ(out.max_status_responses, 20u);
+  in.max_status_responses = 3;
+  gtls_limits_resolve(&in, &out);
+  EXPECT_EQ(out.max_status_responses, 3u);
+  gtls_limits_resolve(nullptr, &out);
+  EXPECT_EQ(out.max_status_responses, out.max_certificates);
+}
+
+/* The two alerts revocation needs have RFC 8446's numbers (section 6.2). */
+TEST(Alerts, RevocationAlertsHaveTheirRegistryNumbers) {
+  EXPECT_EQ(GTLS_ALERT_CERTIFICATE_REVOKED, 44u);
+  EXPECT_EQ(GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE, 113u);
 }
 
 TEST(Limits, NullDefaultIsIgnored) {
@@ -121,6 +145,9 @@ const LimitField kLimitFields[] = {
     {"max_ca_name_bytes", &GTLS_Limits::max_ca_name_bytes, false},
     {"max_oid_filters", &GTLS_Limits::max_oid_filters, false},
     {"max_post_handshake_auth", &GTLS_Limits::max_post_handshake_auth, false},
+    {"max_status_response_bytes", &GTLS_Limits::max_status_response_bytes, false},
+    {"max_status_responses", &GTLS_Limits::max_status_responses, false},
+    {"max_revocation_checks", &GTLS_Limits::max_revocation_checks, false},
 };
 
 }  // namespace
@@ -148,7 +175,10 @@ TEST(Limits, AZeroCapIsWrittenAsTheNamedConstantAndOnlyWhereZeroMeansSomething) 
         << (f.zeroable ? "the named constant is a real zero" : "no zero here: the value is the value");
     /* One field's constant does not move another's. */
     for (const LimitField & g : kLimitFields) {
-      if (&g != &f) {
+      /* Save the one field defined by another: max_status_responses at 0
+       * is max_certificates as resolved. */
+      if (&g != &f && !(f.member == &GTLS_Limits::max_certificates &&
+                          g.member == &GTLS_Limits::max_status_responses)) {
         EXPECT_EQ(out.*g.member, defaults.*g.member) << g.name;
       }
     }

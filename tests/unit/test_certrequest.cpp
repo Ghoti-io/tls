@@ -228,7 +228,7 @@ TEST(CertRequest13, EveryExtensionItCarriesIsRead) {
   Bytes filters = filter(ku_oid, {0x03, 0x02, 0x05, 0xa0});
   put(filters, filter(eku_oid, {}));
   Parsed p = parse13(req13({}, {
-      ext(GTLS_EXT_STATUS_REQUEST, {0x01, 0x00, 0x00, 0x00, 0x00}),
+      ext(GTLS_EXT_STATUS_REQUEST, {}), /* empty in a request (RFC 8446 section 4.4.2.1) */
       ext(GTLS_EXT_SIGNATURE_ALGORITHMS, v16(sigs)),
       ext(0x1a1a, {0x00}), /* a type not named here: ignored */
       ext(GTLS_EXT_SIGNATURE_ALGORITHMS_CERT, v16(certs)),
@@ -238,6 +238,7 @@ TEST(CertRequest13, EveryExtensionItCarriesIsRead) {
   }));
   ASSERT_EQ(p.result, GTLS_OK);
   EXPECT_EQ(p.cr.context_len, 0u);
+  EXPECT_TRUE(p.cr.has_status_request);
   ASSERT_EQ(p.cr.sig_alg_count, 3u);
   EXPECT_EQ(p.cr.sig_algs[1], 0x0807);
   EXPECT_EQ(p.cr.sig_algs[2], 0xfefe);
@@ -298,8 +299,10 @@ TEST(CertRequest13, AnExtensionThisLibraryNamesThatIsNotForARequestIsIllegalPara
     EXPECT_REFUSED(parse13(req13({}, {ext(t, {0x00}), sig_ext()})), GTLS_ERR_PROTOCOL,
         GTLS_ALERT_ILLEGAL_PARAMETER);
   }
-  /* The allowed ones this client does not answer, and types not named, pass. */
-  for (unsigned t : {GTLS_EXT_STATUS_REQUEST, GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, 17u, 22u, 46u, 0x0a0au,
+  /* The allowed ones this client does not answer, and types not named, pass;
+   * status_request, which is read, is empty there and has its own test. */
+  EXPECT_EQ(parse13(req13({}, {sig_ext(), ext(GTLS_EXT_STATUS_REQUEST, {})})).result, GTLS_OK);
+  for (unsigned t : {GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, 17u, 22u, 46u, 0x0a0au,
            0xfe0du}) {
     SCOPED_TRACE(t);
     EXPECT_EQ(parse13(req13({}, {sig_ext(), ext(t, {0x01, 0x02})})).result, GTLS_OK);
@@ -1201,6 +1204,7 @@ TEST(CertRequestSeeds, EachSeedReachesItsParse) {
       {"certificate-request-small-caps", false, GTLS_ERR_LIMIT, GTLS_ALERT_DECODE_ERROR},
       {"certificate-request-no-signature-algorithms", false, GTLS_ERR_PROTOCOL, GTLS_ALERT_MISSING_EXTENSION},
       {"certificate-request-forbidden-extension", false, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+      {"certificate-request-status-request-body", false, GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR},
       {"certificate-request12", true, GTLS_OK, 0xffff},
       {"certificate-request12-bytewise", true, GTLS_OK, 0xffff},
       {"certificate-request12-no-names", true, GTLS_OK, 0xffff},

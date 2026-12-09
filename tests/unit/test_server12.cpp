@@ -1509,6 +1509,60 @@ TEST(Server12After, TheKeyUsageLimitClosesTheServersSide) {
   EXPECT_TRUE(gtls_conn_peer_closed(p.c.conn)) << "the last record number is close_notify's";
 }
 
+/* ------------------------------------------------- status_request_v2 (RFC 6961) */
+
+namespace {
+
+struct FixedRandom12 {
+  unsigned char next = 0x10;
+  static GTLS_Result fn(void * user, void * out, size_t n) {
+    FixedRandom12 * self = static_cast<FixedRandom12 *>(user);
+    unsigned char * p = static_cast<unsigned char *>(out);
+    for (size_t i = 0; i < n; i++) p[i] = self->next++;
+    return GTLS_OK;
+  }
+};
+
+/** A whole TLS 1.2 handshake with a scripted client whose hello carries status_request_v2 or not: the server's first flight as sent. */
+struct V2Run12 {
+  Bytes hello, flight;
+  bool connected = false;
+  bool finished_ok = false;
+  explicit V2Run12(bool v2) {
+    std::unique_ptr<Cred> cred = file_cred("ed");
+    StreamSrv s(*cred);
+    EXPECT_EQ(s.build(), GTLS_OK);
+    FixedRandom12 rnd;
+    gtls_conn_set_hooks(s.conn, FixedRandom12::fn, &rnd, nullptr, nullptr);
+    Hello12 h;
+    if (v2) h.extra.push_back(ext_of(GTLS_EXT_STATUS_REQUEST_V2, Bytes{0, 7, 2, 0, 4, 0, 0, 0, 0}));
+    Sim12Client k;
+    hello = h.build12();
+    EXPECT_EQ(s.feed(k.hello(hello)), GTLS_OK);
+    flight = s.wire();
+    EXPECT_EQ(s.feed(k.answer(flight)), GTLS_OK);
+    finished_ok = k.finish(s.wire());
+    connected = gtls_conn_is_connected(s.conn);
+  }
+};
+
+}  // namespace
+
+/* D15: a TLS 1.2 server passes status_request_v2 over, as RFC 8446 requires
+ * of a 1.3 one: under the same random draws its first flight is the same
+ * bytes, with or without it, and the handshake completes. */
+TEST(Server12StatusRequestV2, TheFirstFlightIsByteIdenticalWithItAndWithout) {
+  V2Run12 without(false), with(true);
+  EXPECT_TRUE(without.connected);
+  EXPECT_TRUE(without.finished_ok);
+  EXPECT_TRUE(with.connected);
+  EXPECT_TRUE(with.finished_ok);
+  ASSERT_FALSE(with.flight.empty());
+  EXPECT_EQ(with.hello.size(), without.hello.size() + 4 + 9) << "the hello carried it";
+  EXPECT_EQ(to_hex(with.flight), to_hex(without.flight))
+      << "ServerHello, Certificate, ServerKeyExchange and ServerHelloDone; no CertificateStatus";
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

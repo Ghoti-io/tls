@@ -851,6 +851,11 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
         s.session_ticket_len = exts[i].len;
         s.flags |= GTLS_SH_FLAG_SESSION_TICKET;
         break;
+      case GTLS_EXT_STATUS_REQUEST:
+        s.status_request = exts[i].data;
+        s.status_request_len = exts[i].len;
+        s.flags |= GTLS_SH_FLAG_STATUS_REQUEST;
+        break;
       default:
         s.unknown_exts[s.unknown_count++] = exts[i].type; /* count <= GTLS_EXT_MAX */
         s.flags |= GTLS_SH_FLAG_UNKNOWN;
@@ -863,6 +868,11 @@ GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
   }
   *out = s;
   return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_parse_sh_status_request(const unsigned char * data, size_t len) {
+  (void)data;
+  return len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT; /* RFC 6066 section 8: empty */
 }
 
 /* -------------------------------------------------- EncryptedExtensions etc. */
@@ -963,6 +973,136 @@ GTLS_Result gtls_msg_parse_encrypted_extensions(const void * body, size_t len,
   return GTLS_OK;
 }
 
+/* ------------------------------------------------------ certificate status */
+
+GTLS_Result gtls_msg_parse_certificate_status(const void * body, size_t len,
+    const GTLS_Limits * limits, const unsigned char ** response,
+    size_t * response_len) {
+  GTLS_Reader r;
+  unsigned type = 0;
+  unsigned n = 0;
+  const unsigned char * p;
+  GTLS_Result result;
+
+  gtls_reader_init(&r, body, len);
+  result = gtls_reader_u8(&r, &type);
+  if (result == GTLS_OK && type != GTLS_STATUS_TYPE_OCSP) {
+    /* The select has no other arm: what follows cannot be decoded. */
+    result = GTLS_ERR_CORRUPT;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_u24(&r, &n);
+  }
+  if (result == GTLS_OK && n == 0) {
+    result = GTLS_ERR_CORRUPT; /* OCSPResponse<1..2^24-1> */
+  }
+  if (result == GTLS_OK && n > limits->max_status_response_bytes) {
+    result = GTLS_ERR_LIMIT;
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_bytes(&r, n, &p);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  *response = p;
+  *response_len = n;
+  return GTLS_OK;
+}
+
+/** status_type ocsp and the response, as RFC 6066 section 8 lays out a CertificateStatus. */
+static void write_certificate_status(GTLS_Buf * b, const void * response,
+    size_t response_len) {
+  gtls_buf_u8(b, GTLS_STATUS_TYPE_OCSP);
+  gtls_buf_u24(b, (unsigned)response_len);
+  (void)gtls_buf_append(b, response, response_len);
+}
+
+/**
+ * Whether @p type is one this library names and RFC 8446 section 4.2 does not
+ * allow in a Certificate's entry (only status_request and
+ * signed_certificate_timestamp are): illegal_parameter there. A type it does
+ * not name, status_request_v2 among them, is left to the caller, which did
+ * not offer it (unsupported_extension, section 4.2).
+ */
+static int cert_entry_forbidden(unsigned type) {
+  switch (type) {
+    case GTLS_EXT_SERVER_NAME:
+    case GTLS_EXT_MAX_FRAGMENT_LENGTH:
+    case GTLS_EXT_SUPPORTED_GROUPS:
+    case GTLS_EXT_EC_POINT_FORMATS:
+    case GTLS_EXT_SIGNATURE_ALGORITHMS:
+    case GTLS_EXT_USE_SRTP:
+    case GTLS_EXT_HEARTBEAT:
+    case GTLS_EXT_ALPN:
+    case GTLS_EXT_CLIENT_CERT_TYPE:
+    case GTLS_EXT_SERVER_CERT_TYPE:
+    case GTLS_EXT_PADDING:
+    case GTLS_EXT_EXTENDED_MASTER_SECRET:
+    case GTLS_EXT_SESSION_TICKET:
+    case GTLS_EXT_RECORD_SIZE_LIMIT:
+    case GTLS_EXT_PRE_SHARED_KEY:
+    case GTLS_EXT_EARLY_DATA:
+    case GTLS_EXT_SUPPORTED_VERSIONS:
+    case GTLS_EXT_COOKIE:
+    case GTLS_EXT_PSK_KEY_EXCHANGE_MODES:
+    case GTLS_EXT_CERTIFICATE_AUTHORITIES:
+    case GTLS_EXT_OID_FILTERS:
+    case GTLS_EXT_POST_HANDSHAKE_AUTH:
+    case GTLS_EXT_SIGNATURE_ALGORITHMS_CERT:
+    case GTLS_EXT_KEY_SHARE:
+    case GTLS_EXT_RENEGOTIATION_INFO:
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * One CertificateEntry's extensions (RFC 8446 section 4.4.2), read from
+ * @p list into entry @p i of @p c. The message's staples so far are counted
+ * in @p c, against ::GTLS_Limits::max_status_responses.
+ */
+static GTLS_Result cert_entry_extensions(GTLS_Reader * list,
+    const GTLS_Limits * limits, size_t i, GTLS_CertificateMsg * c) {
+  GTLS_Ext exts[GTLS_EXT_MAX];
+  size_t count = 0;
+  size_t k;
+  GTLS_Result result = gtls_msg_extensions(list, limits->max_extensions, exts, &count);
+
+  if (result != GTLS_OK) {
+    return result; /* a repeated type is GTLS_ERR_PROTOCOL: illegal_parameter */
+  }
+  for (k = 0; k < count; k++) {
+    c->has_entry_extensions = 1;
+    if (cert_entry_forbidden(exts[k].type)) {
+      return GTLS_ERR_PROTOCOL;
+    }
+    switch (exts[k].type) {
+      case GTLS_EXT_STATUS_REQUEST:
+        result = gtls_msg_parse_certificate_status(exts[k].data, exts[k].len,
+            limits, &c->staple[i], &c->staple_len[i]);
+        if (result != GTLS_OK) {
+          return result;
+        }
+        if (++c->staple_count > limits->max_status_responses) {
+          return GTLS_ERR_LIMIT;
+        }
+        break;
+      case GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP:
+        c->has_sct = 1;
+        break;
+      default:
+        c->has_unknown_entry_ext = 1;
+        break;
+    }
+  }
+  return GTLS_OK;
+}
+
 GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_CertificateMsg * out) {
   GTLS_Reader r;
@@ -993,7 +1133,6 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
   while (gtls_reader_left(&list) != 0) {
     unsigned n;
     const unsigned char * der;
-    GTLS_Reader ext;
 
     result = gtls_reader_u24(&list, &n);
     if (result != GTLS_OK) {
@@ -1007,7 +1146,7 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     }
     result = gtls_reader_bytes(&list, n, &der);
     if (result == GTLS_OK) {
-      result = gtls_reader_vector(&list, 2, 0, 0, &ext);
+      result = cert_entry_extensions(&list, limits, c.count, &c);
     }
     if (result != GTLS_OK) {
       return result;
@@ -1015,9 +1154,6 @@ GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     c.der[c.count] = der;
     c.der_len[c.count] = n;
     c.count++;
-    if (ext.len != 0) {
-      c.has_entry_extensions = 1;
-    }
   }
   *out = c;
   return GTLS_OK;
@@ -1631,6 +1767,132 @@ GTLS_Result gtls_msg_parse_ch_post_handshake_auth(const GTLS_Ext * e) {
   return GTLS_OK;
 }
 
+/**
+ * 1 when @p p is one DER SEQUENCE, definite and minimal in its length, that
+ * ends where @p len does. Its contents are not read. At most 65535 bytes come
+ * here, so a length of more than two bytes is never needed.
+ */
+static int der_sequence_whole(const unsigned char * p, size_t len) {
+  size_t n;
+  size_t head;
+
+  if (len < 2u || p[0] != 0x30u) {
+    return 0;
+  }
+  if (p[1] < 0x80u) {
+    n = p[1];
+    head = 2u;
+  } else if (p[1] == 0x81u && len >= 3u) {
+    n = p[2];
+    head = 3u;
+    if (n < 0x80u) {
+      return 0; /* the short form was needed */
+    }
+  } else if (p[1] == 0x82u && len >= 4u) {
+    n = ((size_t)p[2] << 8) | p[3];
+    head = 4u;
+    if (n < 0x100u) {
+      return 0; /* a shorter form was needed */
+    }
+  } else {
+    return 0;
+  }
+  return n == len - head;
+}
+
+GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
+    GTLS_StatusRequest * out) {
+  GTLS_Reader r;
+  GTLS_Reader list;
+  GTLS_Reader ext;
+  GTLS_StatusRequest sr;
+  GTLS_Result result;
+
+  memset(&sr, 0, sizeof sr);
+  gtls_reader_init(&r, e->data, e->len);
+  result = gtls_reader_u8(&r, &sr.status_type);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if (sr.status_type != GTLS_STATUS_TYPE_OCSP) {
+    /* A type this library does not know: not an error, and not read. The
+     * server answers as though the extension were absent. */
+    *out = sr;
+    return GTLS_OK;
+  }
+  result = gtls_reader_vector(&r, 2, 0, 0, &list);
+  if (result == GTLS_OK) {
+    result = gtls_reader_vector(&r, 2, 0, 0, &ext);
+  }
+  if (result == GTLS_OK) {
+    result = gtls_reader_end(&r);
+  }
+  if (result != GTLS_OK) {
+    return result;
+  }
+  while (gtls_reader_left(&list) != 0) {
+    GTLS_Reader id;
+
+    result = gtls_reader_vector(&list, 2, 1, 0, &id); /* ResponderID<1..2^16-1> */
+    if (result != GTLS_OK) {
+      return result;
+    }
+    if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {
+      return GTLS_ERR_LIMIT;
+    }
+    sr.responders[sr.responder_count].p = id.p;
+    sr.responders[sr.responder_count].len = id.len;
+    sr.responder_count++;
+  }
+  /* RFC 6066 section 8: a zero-length request_extensions means none; one
+   * that is not is DER Extensions, a SEQUENCE. */
+  if (ext.len != 0 && !der_sequence_whole(ext.p, ext.len)) {
+    return GTLS_ERR_CORRUPT;
+  }
+  sr.ocsp = 1;
+  sr.request_extensions = ext.p;
+  sr.request_extensions_len = ext.len;
+  *out = sr;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_msg_build_status_request(const GTLS_Name * responders,
+    size_t responder_count, const unsigned char * request_extensions,
+    size_t request_extensions_len, GTLS_Buf * out) {
+  size_t list;
+  size_t i;
+
+  if (out == NULL || (responders == NULL && responder_count != 0) ||
+      (request_extensions == NULL && request_extensions_len != 0)) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < responder_count; i++) {
+    if (responders[i].p == NULL || responders[i].len == 0 || responders[i].len > 0xffffu) {
+      return GTLS_ERR_INVALID;
+    }
+  }
+  if (request_extensions_len > 0xffffu) {
+    return GTLS_ERR_LIMIT;
+  }
+  if (request_extensions_len != 0 &&
+      !der_sequence_whole(request_extensions, request_extensions_len)) {
+    return GTLS_ERR_INVALID;
+  }
+  if (responder_count > GTLS_CH_STATUS_RESPONDERS_MAX) {
+    return GTLS_ERR_LIMIT;
+  }
+  gtls_buf_u8(out, GTLS_STATUS_TYPE_OCSP);
+  list = gtls_buf_begin(out, 2);
+  for (i = 0; i < responder_count; i++) {
+    gtls_buf_u16(out, (unsigned)responders[i].len);
+    (void)gtls_buf_append(out, responders[i].p, responders[i].len);
+  }
+  gtls_buf_end(out, list, 2); /* past 65535 bytes: GTLS_ERR_LIMIT */
+  gtls_buf_u16(out, (unsigned)request_extensions_len);
+  (void)gtls_buf_append(out, request_extensions, request_extensions_len);
+  return out->err;
+}
+
 GTLS_Result gtls_msg_parse_renegotiation_info(const unsigned char * data, size_t len,
     size_t * connection_len) {
   GTLS_Reader whole;
@@ -1826,6 +2088,10 @@ GTLS_Result gtls_msg_build_server_hello12(const GTLS_ServerHello12Params * p,
     ext_begin(out, GTLS_EXT_SESSION_TICKET, &at);
     gtls_buf_end(out, at, 2);
   }
+  if (p->ack_status_request) {
+    ext_begin(out, GTLS_EXT_STATUS_REQUEST, &at);
+    gtls_buf_end(out, at, 2);
+  }
   gtls_buf_end(out, ext_at, 2);
   return finish_message(out, start);
 }
@@ -1892,13 +2158,33 @@ static int certs_ok(const unsigned char * const * der, const size_t * der_len,
 GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
     size_t context_len, const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out) {
+  return gtls_msg_build_certificate_staples(context, context_len, der, der_len,
+      NULL, NULL, count, out);
+}
+
+/** The most an entry's staple can be: its extension block (16 bits) less the extension's type and length, the status type and the response's length. */
+#define GTLS_STAPLE_MAX (0xffffu - 2u - 2u - 1u - 3u)
+
+GTLS_Result gtls_msg_build_certificate_staples(const unsigned char * context,
+    size_t context_len, const unsigned char * const * der,
+    const size_t * der_len, const unsigned char * const * staples,
+    const size_t * staple_lens, size_t count, GTLS_Buf * out) {
   size_t start;
   size_t list;
   size_t i;
 
   if (out == NULL || !certs_ok(der, der_len, count) ||
-      (context == NULL && context_len != 0) || context_len > 255u) {
+      (context == NULL && context_len != 0) || context_len > 255u ||
+      (staples != NULL && staple_lens == NULL)) {
     return GTLS_ERR_INVALID;
+  }
+  for (i = 0; staples != NULL && i < count; i++) {
+    if (staples[i] != NULL && staple_lens[i] == 0) {
+      return GTLS_ERR_INVALID; /* OCSPResponse<1..2^24-1> */
+    }
+    if (staples[i] != NULL && staple_lens[i] > GTLS_STAPLE_MAX) {
+      return GTLS_ERR_LIMIT;
+    }
   }
   start = out->len;
   begin_message(out, GTLS_HS_CERTIFICATE);
@@ -1906,11 +2192,36 @@ GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
   (void)gtls_buf_append(out, context, context_len);
   list = gtls_buf_begin(out, 3);
   for (i = 0; i < count; i++) {
+    size_t exts;
+    size_t at;
+
     gtls_buf_u24(out, (unsigned)der_len[i]);
     (void)gtls_buf_append(out, der[i], der_len[i]);
-    gtls_buf_u16(out, 0); /* no entry extensions */
+    exts = gtls_buf_begin(out, 2);
+    if (staples != NULL && staples[i] != NULL) {
+      ext_begin(out, GTLS_EXT_STATUS_REQUEST, &at);
+      write_certificate_status(out, staples[i], staple_lens[i]);
+      gtls_buf_end(out, at, 2);
+    }
+    gtls_buf_end(out, exts, 2);
   }
   gtls_buf_end(out, list, 3);
+  return finish_message(out, start);
+}
+
+GTLS_Result gtls_msg_build_certificate_status(const void * response,
+    size_t response_len, GTLS_Buf * out) {
+  size_t start;
+
+  if (out == NULL || response == NULL || response_len == 0) {
+    return GTLS_ERR_INVALID;
+  }
+  if (response_len > 0xffffffu) {
+    return GTLS_ERR_LIMIT;
+  }
+  start = out->len;
+  begin_message(out, GTLS_HS_CERTIFICATE_STATUS);
+  write_certificate_status(out, response, response_len);
   return finish_message(out, start);
 }
 
@@ -2374,10 +2685,14 @@ GTLS_Result gtls_msg_parse_certificate_request(const void * body, size_t len,
       case GTLS_EXT_OID_FILTERS:
         result = cr_filters(e, limits, &cr);
         break;
+      case GTLS_EXT_STATUS_REQUEST:
+        /* Section 4.4.2.1: the server sends it empty. */
+        result = e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;
+        cr.has_status_request = 1;
+        break;
       default:
-        /* status_request and signed_certificate_timestamp, which a server
-         * may send here and this client does not answer, and every type
-         * not named. */
+        /* signed_certificate_timestamp, which a server may send here and
+         * this client does not answer, and every type not named. */
         break;
     }
     if (result != GTLS_OK) {
@@ -2542,6 +2857,10 @@ GTLS_Result gtls_msg_build_certificate_request(const GTLS_CertRequestParams * p,
     cr_write_names(out, p);
     gtls_buf_end(out, at, 2);
   }
+  if (p->status_request) {
+    ext_begin(out, GTLS_EXT_STATUS_REQUEST, &at);
+    gtls_buf_end(out, at, 2);
+  }
   gtls_buf_end(out, ext_at, 2);
   return finish_message(out, start);
 }
@@ -2555,7 +2874,7 @@ GTLS_Result gtls_msg_build_certificate_request12(const GTLS_CertRequestParams * 
 
   if (p == NULL || out == NULL || p->cert_types == NULL ||
       p->cert_type_count == 0 || p->cert_type_count > 255u ||
-      p->context_len != 0 || p->sig_alg_cert_count != 0) {
+      p->context_len != 0 || p->sig_alg_cert_count != 0 || p->status_request) {
     return GTLS_ERR_INVALID;
   }
   result = cr_params_check(p);

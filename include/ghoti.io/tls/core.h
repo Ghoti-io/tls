@@ -108,6 +108,8 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_HANDSHAKE_FAILURE 40u
 #define GTLS_ALERT_BAD_CERTIFICATE 42u
 #define GTLS_ALERT_UNSUPPORTED_CERTIFICATE 43u
+/** `certificate_revoked` (RFC 8446 section 6.2): a certificate on the peer's path was revoked by its issuer. */
+#define GTLS_ALERT_CERTIFICATE_REVOKED 44u
 #define GTLS_ALERT_CERTIFICATE_EXPIRED 45u
 #define GTLS_ALERT_CERTIFICATE_UNKNOWN 46u
 #define GTLS_ALERT_ILLEGAL_PARAMETER 47u
@@ -121,6 +123,11 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_INTERNAL_ERROR 80u
 #define GTLS_ALERT_MISSING_EXTENSION 109u
 #define GTLS_ALERT_UNSUPPORTED_EXTENSION 110u
+/**
+ * `bad_certificate_status_response` (RFC 6066 section 8, RFC 8446 section
+ * 6.2): a stapled OCSP response that was asked for and is not satisfactory.
+ */
+#define GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE 113u
 #define GTLS_ALERT_CERTIFICATE_REQUIRED 116u
 #define GTLS_ALERT_NO_APPLICATION_PROTOCOL 120u
 /** @} */
@@ -332,6 +339,32 @@ typedef struct GTLS_Limits {
    * zero: a context that wants none leaves post_handshake_auth unset.
    */
   uint32_t max_post_handshake_auth;
+  /**
+   * Largest stapled OCSP response accepted, in bytes: the `OCSPResponse` of a
+   * TLS 1.2 CertificateStatus message, or of a TLS 1.3 CertificateEntry's
+   * `status_request` extension (RFC 6066 section 8, RFC 8446 section
+   * 4.4.2.1). Larger is ::GTLS_ERR_LIMIT and `decode_error`. The wire allows
+   * 16 MiB; a response with a responder certificate in it is typically 1.5 to
+   * 5 KB. Default 16384. There is no zero: an empty response is malformed.
+   */
+  uint32_t max_status_response_bytes;
+  /**
+   * Most stapled OCSP responses accepted in one TLS 1.3 Certificate message
+   * (one per CertificateEntry at most). More is ::GTLS_ERR_LIMIT and
+   * `decode_error`. 0 (the default) means the value of
+   * ::GTLS_Limits::max_certificates, so that a full chain may carry a staple
+   * for every certificate. There is no zero.
+   */
+  uint32_t max_status_responses;
+  /**
+   * Most signature verifications that checking revocation may spend in one
+   * handshake: stapled responses, entries of a revocation store on their
+   * first use, and the certificates of delegated OCSP responders. A hostile
+   * path of 32 certificates, each with a staple from a delegated responder,
+   * would otherwise cost about 96. Default 64. There is no zero. Nothing in
+   * this version checks revocation in the handshake, so nothing spends it yet.
+   */
+  uint32_t max_revocation_checks;
 } GTLS_Limits;
 
 /**

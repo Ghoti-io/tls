@@ -516,6 +516,10 @@ static std::vector<Case> hello_cases() {
   c.push_back({"AnExtensionThatWasNotOffered", replace([kx](const Bytes &) {
         return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(), put_ext(0x7a7a, {})});
       }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  c.push_back({"AStatusRequestThatWasNotOffered", replace([kx](const Bytes &) {
+        return hand_hello({}, 0x1301, {key_share_ext(0x1d, kx), versions13(),
+            put_ext(GTLS_EXT_STATUS_REQUEST, {})});
+      }), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
   // RFC 8446 section 4.2: an extension the client sent that is not
   // specified for a ServerHello is illegal_parameter, and one it did not
   // send (extended_master_secret, from this TLS 1.3-only client) is
@@ -786,31 +790,44 @@ static std::vector<Case> flight_cases() {
           m = t;
         };
       }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
-  c.push_back({"ExtensionOnACertificateEntry", [](World &, SimOptions & o) {
-        o.mut_cert = [](Bytes & m) {
-          /* the first entry's extensions are the last two zero bytes of its
-           * own encoding: find them by walking the message */
-          size_t at = 4 + 1 + 3;
-          size_t n = (size_t(m[at]) << 16) | (size_t(m[at + 1]) << 8) | m[at + 2];
-          size_t ext_at = at + 3 + n;
-          Bytes ext = {0x00, 0x05, 0x00, 0x03, 0x01, 0x00, 0x00};
-          ext[0] = 0;
-          Bytes t(m.begin(), m.begin() + ext_at);
-          t.push_back(0);
-          t.push_back(7);
-          t.insert(t.end(), ext.begin(), ext.end());
-          t.insert(t.end(), m.begin() + ext_at + 2, m.end());
-          size_t body = t.size() - 4;
-          t[1] = body >> 16;
-          t[2] = (body >> 8) & 255;
-          t[3] = body & 255;
-          size_t list = body - 4;
-          t[5] = list >> 16;
-          t[6] = (list >> 8) & 255;
-          t[7] = list & 255;
-          m = t;
-        };
-      }, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  /* An extension on the first certificate entry: the entry's extensions are
+   * the last two zero bytes of its own encoding, found by walking the
+   * message. A well-formed staple (status_request carrying a CertificateStatus,
+   * RFC 8446 section 4.4.2.1) answers a request this client never made; one
+   * that is not a whole CertificateStatus is malformed before it is anything. */
+  auto entry_ext = [](Bytes ext) {
+    return [ext](World &, SimOptions & o) {
+      o.mut_cert = [ext](Bytes & m) {
+        size_t at = 4 + 1 + 3;
+        size_t n = (size_t(m[at]) << 16) | (size_t(m[at + 1]) << 8) | m[at + 2];
+        size_t ext_at = at + 3 + n;
+        Bytes t(m.begin(), m.begin() + ext_at);
+        t.push_back(static_cast<unsigned char>(ext.size() >> 8));
+        t.push_back(static_cast<unsigned char>(ext.size() & 255));
+        t.insert(t.end(), ext.begin(), ext.end());
+        t.insert(t.end(), m.begin() + ext_at + 2, m.end());
+        size_t body = t.size() - 4;
+        t[1] = body >> 16;
+        t[2] = (body >> 8) & 255;
+        t[3] = body & 255;
+        size_t list = body - 4;
+        t[5] = list >> 16;
+        t[6] = (list >> 8) & 255;
+        t[7] = list & 255;
+        m = t;
+      };
+    };
+  };
+  /* status_request: type ocsp, a five-byte OCSPResponse (malformedRequest) */
+  c.push_back({"ExtensionOnACertificateEntry",
+      entry_ext({0x00, 0x05, 0x00, 0x09, 0x01, 0x00, 0x00, 0x05, 0x30, 0x03, 0x0a, 0x01, 0x01}),
+      GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  c.push_back({"UnknownExtensionOnACertificateEntry", entry_ext({0x7a, 0x7a, 0x00, 0x00}),
+      GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION});
+  c.push_back({"MalformedStapleOnACertificateEntry", entry_ext({0x00, 0x05, 0x00, 0x03, 0x01, 0x00, 0x00}),
+      GTLS_ERR_CORRUPT, GTLS_ALERT_DECODE_ERROR});
+  c.push_back({"ForbiddenExtensionOnACertificateEntry", entry_ext({0x00, 0x33, 0x00, 0x00}),
+      GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER});
   c.push_back({"EncryptedExtensionsTruncated", [](World &, SimOptions & o) {
         o.mut_ee = [](Bytes & m) {
           m.pop_back();

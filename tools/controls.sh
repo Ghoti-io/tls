@@ -710,7 +710,7 @@ session12-id-needs-id	src/client/client.c	} else if (!c->resumed \&\& c->sid12_l
 session12-ticket-kept	src/client/client.c	    c->pending12 = NULL;\n    result = keep_session(c, s);	    c->pending12 = NULL;\n    gtls_session_free(s);	testResume12	Sessions12.*
 session12-ticket-no-id	src/client/client.c	  if (ticket_len != 0) {\n    memcpy(s->ticket, ticket, ticket_len);\n  } else {	  if (ticket_len != 0) {\n    memcpy(s->ticket, ticket, ticket_len);\n  }\n  {	testResume12	Sessions12.ANewSessionTicketMakesASessionOfTheTicketWithTheConnectionsSecret
 tls12-trailing-after-shd	src/client/client.c	        (before == GTLS_STATE_WAIT_SHD \&\& !was_cr) \|\|	        (was_cr \&\& 0) \|\|	testResume12	FullHandshakeTickets.ATicketInTheFirstFlightIsUnexpected
-tls12-ticket-ack-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SESSION_TICKET) != 0 \&\& !offered_ext(c, GTLS_EXT_SESSION_TICKET))) {	0) {	testNegative12	Failures12.ASessionTicketAcknowledgementToAHelloWithoutTheExtensionIsUnsupported
+tls12-ticket-ack-not-offered	src/client/client.c	((sh->flags \& GTLS_SH_FLAG_SESSION_TICKET) != 0 \&\& !offered_ext(c, GTLS_EXT_SESSION_TICKET)) \|\|	0 \|\|	testNegative12	Failures12.ASessionTicketAcknowledgementToAHelloWithoutTheExtensionIsUnsupported
 server-resume12-open-version	src/server/server.c	now, 0x0303u, o->t12.ticket,	now, 0x0304u, o->t12.ticket,	testServerresume12	ServerResume12.*:Fallbacks12.TheControl*
 server-resume12-ticket-count	src/server/server.c	      x->ticket_count == 0) {\n    return 0;	      0) {\n    return 0;	testServerresume12	Matrix/Fallbacks12.*/TicketCountZero
 server-resume12-age-edge	src/server/server.c	(uint64_t)now - (uint64_t)t->issued < t->lifetime \&\&\n      within_server_lifetime	(uint64_t)now - (uint64_t)t->issued <= t->lifetime \&\&\n      within_server_lifetime	testServerresume12	Matrix/Fallbacks12.*/Expired
@@ -875,8 +875,9 @@ cr-builder-dn-shape	src/msg/msg.c	    if (p->authorities[i] == NULL \|\| p->auth
 cr-builder-sig-cap	src/msg/msg.c	  if (p->sig_alg_count > GTLS_CH_LIST_MAX \|\| p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	  if (p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	testCertrequest	CertRequestBuilder.*
 cr-builder-sig-cert-cap	src/msg/msg.c	  if (p->sig_alg_count > GTLS_CH_LIST_MAX \|\| p->sig_alg_cert_count > GTLS_CH_LIST_MAX) {	  if (p->sig_alg_count > GTLS_CH_LIST_MAX) {	testCertrequest	CertRequestBuilder.*
 cr13-builder-foreign	src/msg/msg.c	p->context_len > 255u \|\|\n      p->cert_type_count != 0) {	p->context_len > 255u) {	testCertrequest	CertRequestBuilder.*
-cr12-builder-foreign-context	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0) {	      p->sig_alg_cert_count != 0) {	testCertrequest	CertRequestBuilder.*
-cr12-builder-foreign-sig-cert	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0) {	      p->context_len != 0) {	testCertrequest	CertRequestBuilder.*
+cr12-builder-foreign-context	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0 \|\| p->status_request) {	      p->sig_alg_cert_count != 0 \|\| p->status_request) {	testCertrequest	CertRequestBuilder.*
+cr12-builder-foreign-sig-cert	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0 \|\| p->status_request) {	      p->context_len != 0 \|\| p->status_request) {	testCertrequest	CertRequestBuilder.*
+cr12-builder-foreign-status-request	src/msg/msg.c	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0 \|\| p->status_request) {	      p->context_len != 0 \|\| p->sig_alg_cert_count != 0) {	testMsg	CertRequestStatus.*
 cert12-server-never-empty	src/msg/msg.c	  if (count == 0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_client_certificate12	  if (0) {\n    return GTLS_ERR_INVALID; /* a server's Certificate is never empty */\n  }\n  return gtls_msg_build_client_certificate12	testCertrequest	Certificate12Client.*
 cr-walk-dn-fit	src/msg/msg.c	  if (n > cr->authorities_len - *off - 2u) {	  if (0 \&\& n > cr->authorities_len - *off - 2u) {	testCertrequest	CertRequestBuilder.TheWalkersStopAtAnEntryThatDoesNotFit
 cr-walk-filter-oid	src/msg/msg.c	  if (end - at - 1u < o + 2u) {	  if (0 \&\& end - at - 1u < o + 2u) {	testCertrequest	CertRequestBuilder.TheWalkersStopAtAnEntryThatDoesNotFit
@@ -1126,6 +1127,17 @@ wipeauth-ticket-plain-unwiped	src/server/server.c	    (void)gsec_wipe(p, sizeof 
 cv-empty-signature-decoded	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&sig);	    result = gtls_reader_vector(\&r, 2, 1, 0, \&sig);	testNegative	*CertificateVerifyEmptySignature
 cv12-empty-signature-decoded	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&sig);	    result = gtls_reader_vector(\&r, 2, 1, 0, \&sig);	testClientauth12	ClientAuth12Flight.EachCheckOfTheClientsFlightHasItsResultAndAlert
 ske-empty-signature-decoded	src/msg/msg.c	 decoding. */\n  if (result == GTLS_OK) {\n    result = gtls_reader_vector(\&r, 2, 0, 0, \&v);	 decoding. */\n  if (result == GTLS_OK) {\n    result = gtls_reader_vector(\&r, 2, 1, 0, \&v);	testNegative12	*SignatureEmpty
+status-empty-response	src/msg/msg.c	if (result == GTLS_OK \&\& n == 0) {	if (0) {	testMsg	CertificateStatus.*:CertificateStaples.*
+status-responders-cap	src/msg/msg.c	if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {\n      return GTLS_ERR_LIMIT;	if (sr.responder_count >= GTLS_CH_STATUS_RESPONDERS_MAX) {\n      break;	testMsg	StatusRequest.*
+status-type-ocsp-only	src/msg/msg.c	if (result == GTLS_OK \&\& type != GTLS_STATUS_TYPE_OCSP) {	if (0) {	testMsg	CertificateStatus.*:CertificateStaples.*
+status-staples-cap	src/msg/msg.c	if (++c->staple_count > limits->max_status_responses) {	if (++c->staple_count > limits->max_status_responses \&\& 0) {	testMsg	CertificateStaples.*
+status-response-cap	src/msg/msg.c	if (result == GTLS_OK \&\& n > limits->max_status_response_bytes) {	if (result == GTLS_OK \&\& n > limits->max_status_response_bytes \&\& 0) {	testMsg	CertificateStatus.*:CertificateStaples.*
+status-entry-forbidden	src/msg/msg.c	if (cert_entry_forbidden(exts[k].type)) {	if (0) {	testMsg	CertificateStaples.*
+status-request-extensions-der	src/msg/msg.c	if (ext.len != 0 \&\& !der_sequence_whole(ext.p, ext.len)) {	if (0) {	testMsg	StatusRequest.*
+status-sh-empty	src/msg/msg.c	return len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT; /* RFC 6066 section 8: empty */	return len == 0 ? GTLS_OK : GTLS_OK; /* RFC 6066 section 8: empty */	testMsg	ServerHelloStatusRequest.*
+status-cr-empty	src/msg/msg.c	result = e->len == 0 ? GTLS_OK : GTLS_ERR_CORRUPT;\n        cr.has_status_request = 1;	result = GTLS_OK;\n        cr.has_status_request = 1;	testMsg	CertRequestStatus.*
+tls12-status-ack-not-offered	src/client/client.c	 \|\|\n      (sh->flags \& GTLS_SH_FLAG_STATUS_REQUEST) != 0) {	) {	testNegative12	Matrix/Failures12.FailWithTheirOwnResultAndAlert/StatusRequestNotOffered
+tls13-status-sh-not-offered	src/client/client.c	    {GTLS_SH_FLAG_STATUS_REQUEST, GTLS_EXT_STATUS_REQUEST},\n		testNegative	*AStatusRequestThatWasNotOffered
 PLANTS
 }
 

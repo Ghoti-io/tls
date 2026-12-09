@@ -191,9 +191,9 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   A failed connection has wiped every secret.
 - **Limits**: every quantity a peer controls is capped by `GTLS_Limits`
   (message size, whole-handshake size, ClientHello size, certificates,
-  extensions, signature, ticket and cookie sizes, tickets, padding in a record,
-  unread data, key updates, empty records in a row, ignored warning alerts,
-  queued output). A cap reached is `GTLS_ERR_LIMIT`, never a truncation. 0 in
+  stapled OCSP responses, extensions, signature, ticket and cookie sizes,
+  tickets, padding in a record, unread data, key updates, empty records in a
+  row, ignored warning alerts, queued output). A cap reached is `GTLS_ERR_LIMIT`, never a truncation. 0 in
   a field is the default, so a cap of zero where it means something (padding,
   key updates, empty records, warnings, ticket size, cookie size, early data)
   is written `GTLS_LIMIT_ZERO`.

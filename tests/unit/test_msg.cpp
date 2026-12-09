@@ -11,6 +11,9 @@
 #include "test_helpers.h"
 
 #include <algorithm>
+#include <fstream>
+#include <functional>
+#include <iterator>
 
 using namespace gtlstest;
 
@@ -743,9 +746,19 @@ TEST(CertificateMsg, EmptyListAndRequestContextAreReportedNotJudged) {
 TEST(CertificateMsg, EntryExtensionsAreFlagged) {
   GTLS_Limits l = limits();
   GTLS_CertificateMsg c;
-  Bytes body = certificate_body({Bytes(4, 1)}, ext(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0, 0}));
+  Bytes body = certificate_body({Bytes(4, 1)}, ext_block({ext(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0, 0, 1, 0x30})}));
   ASSERT_EQ(gtls_msg_parse_certificate(body.data(), body.size(), &l, &c), GTLS_OK);
   EXPECT_TRUE(c.has_entry_extensions);
+  EXPECT_EQ(c.staple_count, 1u);
+  EXPECT_FALSE(c.has_sct);
+  EXPECT_FALSE(c.has_unknown_entry_ext);
+  body = certificate_body({Bytes(4, 1)}, ext_block({ext(GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, Bytes{7}),
+      ext(0x1a1a, Bytes())}));
+  ASSERT_EQ(gtls_msg_parse_certificate(body.data(), body.size(), &l, &c), GTLS_OK);
+  EXPECT_TRUE(c.has_entry_extensions);
+  EXPECT_EQ(c.staple_count, 0u);
+  EXPECT_TRUE(c.has_sct) << "passed over, but reported, for the caller to judge as unasked";
+  EXPECT_TRUE(c.has_unknown_entry_ext);
 }
 
 TEST(CertificateMsg, CountAndSizeCapsAreLimitsAtTheirEdges) {
@@ -1739,12 +1752,12 @@ TEST(ClientHello12, SignatureAlgorithmsCertFollowsSignatureAlgorithmsWhenConfigu
   EXPECT_EQ(build_into(p), GTLS_ERR_INVALID) << "a count with no list";
 }
 
-TEST(ServerHello12, RecordsTheSixExtensionsAndTheirBodiesWithoutJudging) {
+TEST(ServerHello12, RecordsTheSevenExtensionsAndTheirBodiesWithoutJudging) {
   GTLS_Limits l = limits();
   Bytes body = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes{9}),
       ext(GTLS_EXT_RENEGOTIATION_INFO, Bytes{1, 7}), ext(GTLS_EXT_EC_POINT_FORMATS, Bytes{1, 2}),
       ext(GTLS_EXT_ALPN, Bytes{0, 3, 2, 'h', '2'}), ext(GTLS_EXT_SERVER_NAME, Bytes{5}),
-      ext(GTLS_EXT_SESSION_TICKET, Bytes{6, 6})},
+      ext(GTLS_EXT_SESSION_TICKET, Bytes{6, 6}), ext(GTLS_EXT_STATUS_REQUEST, Bytes{4})},
       true, 0xc02b);
   GTLS_ServerHello s;
   ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &s), GTLS_OK);
@@ -1756,6 +1769,8 @@ TEST(ServerHello12, RecordsTheSixExtensionsAndTheirBodiesWithoutJudging) {
   EXPECT_EQ(Bytes(s.server_name, s.server_name + s.server_name_len), (Bytes{5}));
   EXPECT_EQ(Bytes(s.session_ticket, s.session_ticket + s.session_ticket_len), (Bytes{6, 6}))
       << "a session_ticket acknowledgement with a body is the version's to refuse";
+  EXPECT_EQ(Bytes(s.status_request, s.status_request + s.status_request_len), (Bytes{4}))
+      << "and so is a status_request with one";
   EXPECT_EQ(s.flags & GTLS_SH_FLAG_UNKNOWN, 0u);
   Bytes dup = server_hello_body({ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes()),
       ext(GTLS_EXT_EXTENDED_MASTER_SECRET, Bytes())}, true, 0xc02b);
@@ -2161,6 +2176,7 @@ TEST(ServerHello12Builder, PointFormatsAlpnServerNameAndSessionTicketWhenAsked) 
   p.alpn_len = 2;
   p.ack_server_name = 1;
   p.ack_session_ticket = 1;
+  p.ack_status_request = 1;
   GTLS_Buf b;
   gtls_buf_init(&b, nullptr, 4096);
   ASSERT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_OK);
@@ -2176,6 +2192,7 @@ TEST(ServerHello12Builder, PointFormatsAlpnServerNameAndSessionTicketWhenAsked) 
   EXPECT_EQ(Bytes(name, name + name_len), (Bytes{'h', '2'}));
   EXPECT_EQ(sh.server_name_len, 0u);
   EXPECT_EQ(sh.session_ticket_len, 0u) << "an empty acknowledgement";
+  EXPECT_EQ(gtls_msg_parse_sh_status_request(sh.status_request, sh.status_request_len), GTLS_OK);
   EXPECT_EQ(sh.ems_len, 0u);
   EXPECT_EQ(Bytes(sh.renegotiation, sh.renegotiation + sh.renegotiation_len), (Bytes{0}));
   /* Cut anywhere, it never parses, except where the extension block begins
@@ -2231,6 +2248,520 @@ TEST(ServerHello12Builder, BadParametersAreInvalid) {
   EXPECT_EQ(gtls_msg_build_server_hello12(&p, &b), GTLS_ERR_INVALID) << "over 255";
   EXPECT_EQ(b.len, 0u) << "nothing written";
   gtls_buf_free(&b);
+}
+
+/* ------------------------------------------------- certificate status (RFC 6066 section 8) */
+
+namespace {
+
+GTLS_Ext as_ext(unsigned type, const Bytes & b) {
+  GTLS_Ext e;
+  e.type = static_cast<uint16_t>(type);
+  e.data = b.data();
+  e.len = b.size();
+  return e;
+}
+
+/** A status_request body: type ocsp, the responders, the request extensions. */
+Bytes status_request_body(const std::vector<Bytes> & responders, const Bytes & exts, unsigned type = 1) {
+  Bytes list;
+  for (const Bytes & r : responders) {
+    put16(list, r.size());
+    put(list, r);
+  }
+  Bytes b{static_cast<unsigned char>(type)};
+  put16(b, list.size());
+  put(b, list);
+  put16(b, exts.size());
+  put(b, exts);
+  return b;
+}
+
+/** A CertificateStatus body: a status type and a u24 response. */
+Bytes certificate_status_body(const Bytes & response, unsigned type = 1) {
+  Bytes b{static_cast<unsigned char>(type)};
+  put24(b, response.size());
+  put(b, response);
+  return b;
+}
+
+Bytes pattern(size_t n, unsigned seed) {
+  Bytes out(n);
+  for (size_t i = 0; i < n; i++) out[i] = static_cast<unsigned char>(seed * 31u + i * 7u);
+  return out;
+}
+
+Bytes built(GTLS_Result want, const std::function<GTLS_Result(GTLS_Buf *)> & f) {
+  GTLS_Buf b;
+  gtls_buf_init(&b, nullptr, 1u << 20);
+  EXPECT_EQ(f(&b), want);
+  Bytes out(b.data, b.data + b.len);
+  gtls_buf_free(&b);
+  return out;
+}
+
+/* A request_extensions value: SEQUENCE { Extension { nonce OID, OCTET STRING } }. */
+const Bytes kNonceExt{0x30, 0x11, 0x30, 0x0f, 0x06, 0x09, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01,
+    0x02, 0x04, 0x02, 0x04, 0x00};
+
+}  // namespace
+
+TEST(StatusRequest, TheClientsRequestIsOcspWithNoRespondersAndNoExtensionsAndParsesBack) {
+  Bytes b = built(GTLS_OK, [](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 0, nullptr, 0, o); });
+  EXPECT_EQ(b, (Bytes{1, 0, 0, 0, 0}));
+  GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+  GTLS_StatusRequest sr;
+  ASSERT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK);
+  EXPECT_EQ(sr.status_type, GTLS_STATUS_TYPE_OCSP);
+  EXPECT_TRUE(sr.ocsp);
+  EXPECT_EQ(sr.responder_count, 0u);
+  EXPECT_EQ(sr.request_extensions_len, 0u);
+}
+
+TEST(StatusRequest, RespondersAndRequestExtensionsRoundTrip) {
+  const Bytes r1{0xa1, 0x02, 0x30, 0x00}, r2(300, 0x55);
+  GTLS_Name names[2] = {{r1.data(), r1.size()}, {r2.data(), r2.size()}};
+  Bytes b = built(GTLS_OK, [&](GTLS_Buf * o) {
+    return gtls_msg_build_status_request(names, 2, kNonceExt.data(), kNonceExt.size(), o);
+  });
+  EXPECT_EQ(b, status_request_body({r1, r2}, kNonceExt));
+  GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+  GTLS_StatusRequest sr;
+  ASSERT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK);
+  ASSERT_TRUE(sr.ocsp);
+  ASSERT_EQ(sr.responder_count, 2u);
+  EXPECT_EQ(Bytes(sr.responders[0].p, sr.responders[0].p + sr.responders[0].len), r1);
+  EXPECT_EQ(Bytes(sr.responders[1].p, sr.responders[1].p + sr.responders[1].len), r2);
+  EXPECT_EQ(Bytes(sr.request_extensions, sr.request_extensions + sr.request_extensions_len), kNonceExt);
+  /* Every truncation is refused, and so is a byte after the end. */
+  for (size_t n = 0; n < b.size(); n++) {
+    GTLS_Ext cut = as_ext(GTLS_EXT_STATUS_REQUEST, Bytes(b.begin(), b.begin() + n));
+    Bytes keep(b.begin(), b.begin() + n);
+    cut.data = keep.data();
+    EXPECT_EQ(gtls_msg_parse_ch_status_request(&cut, &sr), GTLS_ERR_CORRUPT) << n;
+  }
+  b.push_back(0);
+  e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT);
+}
+
+TEST(StatusRequest, AnUnknownStatusTypeIsNotOcspAndNotAnError) {
+  for (const Bytes & b : {Bytes{2}, Bytes{2, 0xde, 0xad}, status_request_body({Bytes()}, Bytes{1}, 2)}) {
+    GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+    GTLS_StatusRequest sr;
+    std::memset(&sr, 0x5a, sizeof sr);
+    ASSERT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK);
+    EXPECT_EQ(sr.status_type, 2u);
+    EXPECT_FALSE(sr.ocsp) << "the server treats the extension as absent";
+    EXPECT_EQ(sr.responder_count, 0u);
+    EXPECT_EQ(sr.request_extensions_len, 0u);
+  }
+  Bytes none;
+  GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, none);
+  GTLS_StatusRequest sr;
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT) << "no status_type at all";
+}
+
+TEST(StatusRequest, TheResponderListIsALimitPastItsCap) {
+  std::vector<Bytes> at_cap(GTLS_CH_STATUS_RESPONDERS_MAX, Bytes{0xa2, 0x00});
+  Bytes ok = status_request_body(at_cap, Bytes());
+  GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, ok);
+  GTLS_StatusRequest sr;
+  ASSERT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK);
+  EXPECT_EQ(sr.responder_count, GTLS_CH_STATUS_RESPONDERS_MAX);
+  std::vector<Bytes> past = at_cap;
+  past.push_back(Bytes{0xa2, 0x00});
+  Bytes over = status_request_body(past, Bytes());
+  e = as_ext(GTLS_EXT_STATUS_REQUEST, over);
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_LIMIT);
+  /* The builder will not write what the parser will not read. */
+  std::vector<GTLS_Name> names(GTLS_CH_STATUS_RESPONDERS_MAX + 1, GTLS_Name{past[0].data(), past[0].size()});
+  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) {
+    return gtls_msg_build_status_request(names.data(), names.size(), nullptr, 0, o);
+  });
+  built(GTLS_OK, [&](GTLS_Buf * o) {
+    return gtls_msg_build_status_request(names.data(), names.size() - 1, nullptr, 0, o);
+  });
+}
+
+TEST(StatusRequest, AnEmptyResponderIdIsCorrupt) {
+  Bytes b = status_request_body({Bytes{0xa1, 0x00}, Bytes()}, Bytes());
+  GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+  GTLS_StatusRequest sr;
+  EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT);
+  const Bytes empty;
+  GTLS_Name name = {empty.data(), 0};
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(&name, 1, nullptr, 0, o); });
+}
+
+TEST(StatusRequest, RequestExtensionsAreOneDerSequenceOrNothing) {
+  const std::vector<Bytes> bad = {
+      Bytes{0x31, 0x00},                 /* a SET */
+      Bytes{0x30},                       /* no length */
+      Bytes{0x30, 0x01},                 /* a length past the end */
+      Bytes{0x30, 0x00, 0x00},           /* a byte after the SEQUENCE */
+      Bytes{0x30, 0x81, 0x01, 0x00},     /* a long form the short one could say */
+      Bytes{0x30, 0x80, 0x00, 0x00},     /* indefinite: BER, not DER */
+      Bytes{0x04, 0x00},                 /* an OCTET STRING */
+  };
+  GTLS_StatusRequest sr;
+  for (const Bytes & x : bad) {
+    SCOPED_TRACE(to_hex(x));
+    Bytes b = status_request_body({}, x);
+    GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+    EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_ERR_CORRUPT);
+    built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 0, x.data(), x.size(), o); });
+  }
+  Bytes long_form{0x30, 0x81, 0x80};
+  long_form.insert(long_form.end(), 0x80, 0x00);
+  for (const Bytes & x : {Bytes{0x30, 0x00}, kNonceExt, long_form}) {
+    Bytes b = status_request_body({}, x);
+    GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, b);
+    EXPECT_EQ(gtls_msg_parse_ch_status_request(&e, &sr), GTLS_OK) << to_hex(x);
+  }
+}
+
+TEST(StatusRequest, TheBuilderChecksItsArguments) {
+  const Bytes one{1};
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 1, nullptr, 0, o); });
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 0, nullptr, 1, o); });
+  EXPECT_EQ(gtls_msg_build_status_request(nullptr, 0, nullptr, 0, nullptr), GTLS_ERR_INVALID);
+  Bytes huge(0x10000, 0);
+  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) { return gtls_msg_build_status_request(nullptr, 0, huge.data(), huge.size(), o); });
+}
+
+TEST(ServerHelloStatusRequest, IsEmptyAndABodyIsCorrupt) {
+  EXPECT_EQ(gtls_msg_parse_sh_status_request(nullptr, 0), GTLS_OK);
+  const unsigned char one[1] = {0};
+  EXPECT_EQ(gtls_msg_parse_sh_status_request(one, 1), GTLS_ERR_CORRUPT);
+  /* A 1.2 ServerHello that carries one reports it, with its body. */
+  GTLS_Limits l = limits();
+  Bytes body = server_hello_body({ext(GTLS_EXT_STATUS_REQUEST, Bytes{0})}, true, 0xc02b);
+  GTLS_ServerHello sh;
+  ASSERT_EQ(gtls_msg_parse_server_hello(body.data(), body.size(), &l, &sh), GTLS_OK);
+  EXPECT_EQ(sh.flags, GTLS_SH_FLAG_STATUS_REQUEST);
+  EXPECT_EQ(gtls_msg_parse_sh_status_request(sh.status_request, sh.status_request_len), GTLS_ERR_CORRUPT);
+}
+
+TEST(CertificateStatus, TheMessageRoundTrips) {
+  const Bytes resp = pattern(1000, 3);
+  Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_status(resp.data(), resp.size(), o); });
+  Bytes want{GTLS_HS_CERTIFICATE_STATUS};
+  put24(want, 4 + resp.size());
+  put(want, certificate_status_body(resp));
+  EXPECT_EQ(m, want);
+  GTLS_Limits l = limits();
+  const unsigned char * r = nullptr;
+  size_t n = 0;
+  ASSERT_EQ(gtls_msg_parse_certificate_status(m.data() + 4, m.size() - 4, &l, &r, &n), GTLS_OK);
+  EXPECT_EQ(Bytes(r, r + n), resp);
+  EXPECT_EQ(r, m.data() + 8) << "a view, not a copy";
+  for (size_t cut = 0; cut + 4 < m.size(); cut++) {
+    EXPECT_EQ(gtls_msg_parse_certificate_status(m.data() + 4, cut, &l, &r, &n), GTLS_ERR_CORRUPT) << cut;
+  }
+  m.push_back(0);
+  EXPECT_EQ(gtls_msg_parse_certificate_status(m.data() + 4, m.size() - 4, &l, &r, &n), GTLS_ERR_CORRUPT)
+      << "a trailing byte";
+}
+
+TEST(CertificateStatus, AnEmptyResponseIsCorrupt) {
+  GTLS_Limits l = limits();
+  Bytes b = certificate_status_body(Bytes());
+  const unsigned char * r = nullptr;
+  size_t n = 0;
+  EXPECT_EQ(gtls_msg_parse_certificate_status(b.data(), b.size(), &l, &r, &n), GTLS_ERR_CORRUPT);
+  const Bytes empty;
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_status(empty.data(), 0, o); });
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_status(nullptr, 1, o); });
+  EXPECT_EQ(gtls_msg_build_certificate_status(b.data(), 1, nullptr), GTLS_ERR_INVALID);
+}
+
+TEST(CertificateStatus, AResponseOverTheCapIsALimitAtItsEdge) {
+  GTLS_Limits l = limits();
+  EXPECT_EQ(l.max_status_response_bytes, 16384u);
+  const unsigned char * r = nullptr;
+  size_t n = 0;
+  Bytes edge = certificate_status_body(Bytes(16384, 1));
+  EXPECT_EQ(gtls_msg_parse_certificate_status(edge.data(), edge.size(), &l, &r, &n), GTLS_OK);
+  Bytes over = certificate_status_body(Bytes(16385, 1));
+  EXPECT_EQ(gtls_msg_parse_certificate_status(over.data(), over.size(), &l, &r, &n), GTLS_ERR_LIMIT);
+  l.max_status_response_bytes = 10;
+  Bytes ten = certificate_status_body(Bytes(10, 1));
+  EXPECT_EQ(gtls_msg_parse_certificate_status(ten.data(), ten.size(), &l, &r, &n), GTLS_OK);
+  Bytes eleven = certificate_status_body(Bytes(11, 1));
+  EXPECT_EQ(gtls_msg_parse_certificate_status(eleven.data(), eleven.size(), &l, &r, &n), GTLS_ERR_LIMIT);
+  /* The cap is checked before the bytes are looked for: a length alone past it is enough. */
+  Bytes claim{1, 0, 0, 11};
+  EXPECT_EQ(gtls_msg_parse_certificate_status(claim.data(), claim.size(), &l, &r, &n), GTLS_ERR_LIMIT);
+  Bytes huge(0x1000000, 0);
+  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_status(huge.data(), huge.size(), o); });
+}
+
+TEST(CertificateStatus, AStatusTypeOtherThanOcspIsCorrupt) {
+  GTLS_Limits l = limits();
+  const unsigned char * r = nullptr;
+  size_t n = 0;
+  for (unsigned t : {0u, 2u, 255u}) {
+    Bytes b = certificate_status_body(Bytes{0x30, 0x00}, t);
+    EXPECT_EQ(gtls_msg_parse_certificate_status(b.data(), b.size(), &l, &r, &n), GTLS_ERR_CORRUPT) << t;
+  }
+}
+
+/* --------------------------------------------- TLS 1.3 CertificateEntry status_request */
+
+TEST(CertificateStaples, EachEntryReportsItsOwnStaple) {
+  const Bytes c0(40, 1), c1(50, 2), c2(60, 3);
+  const Bytes s0 = pattern(300, 7), s2 = pattern(17, 9);
+  const unsigned char * der[3] = {c0.data(), c1.data(), c2.data()};
+  const size_t dl[3] = {c0.size(), c1.size(), c2.size()};
+  const unsigned char * st[3] = {s0.data(), nullptr, s2.data()};
+  const size_t sl[3] = {s0.size(), 0, s2.size()};
+  Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) {
+    return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 3, o);
+  });
+  /* Entry 0 is the certificate, then an extension block holding exactly the status_request. */
+  Bytes entry0;
+  put24(entry0, c0.size());
+  put(entry0, c0);
+  put(entry0, ext_block({ext(GTLS_EXT_STATUS_REQUEST, certificate_status_body(s0))}));
+  EXPECT_EQ(Bytes(m.begin() + 8, m.begin() + 8 + entry0.size()), entry0);
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  ASSERT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &c), GTLS_OK);
+  ASSERT_EQ(c.count, 3u);
+  EXPECT_EQ(c.staple_count, 2u);
+  EXPECT_TRUE(c.has_entry_extensions);
+  EXPECT_EQ(Bytes(c.staple[0], c.staple[0] + c.staple_len[0]), s0);
+  EXPECT_EQ(c.staple[1], nullptr);
+  EXPECT_EQ(c.staple_len[1], 0u);
+  EXPECT_EQ(Bytes(c.staple[2], c.staple[2] + c.staple_len[2]), s2);
+  EXPECT_EQ(Bytes(c.der[2], c.der[2] + c.der_len[2]), c2);
+  /* No staples is the plain builder's message, byte for byte. */
+  Bytes plain = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_ctx(nullptr, 0, der, dl, 3, o); });
+  Bytes none = built(GTLS_OK, [&](GTLS_Buf * o) {
+    return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, nullptr, nullptr, 3, o);
+  });
+  EXPECT_EQ(plain, none);
+  for (size_t cut = 0; cut + 4 < m.size(); cut++) {
+    EXPECT_NE(gtls_msg_parse_certificate(m.data() + 4, cut, &l, &c), GTLS_OK) << cut;
+  }
+}
+
+TEST(CertificateStaples, StaplesPastTheirCapAreALimitAtItsEdge) {
+  const Bytes c(40, 1), s{0x30, 0x00};
+  const unsigned char * der[3] = {c.data(), c.data(), c.data()};
+  const size_t dl[3] = {c.size(), c.size(), c.size()};
+  const unsigned char * st[3] = {s.data(), s.data(), s.data()};
+  const size_t sl[3] = {s.size(), s.size(), s.size()};
+  Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) {
+    return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 3, o);
+  });
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg cm;
+  l.max_status_responses = 3;
+  EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_OK);
+  l.max_status_responses = 2;
+  EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_ERR_LIMIT);
+  /* Unstapled entries do not count. */
+  st[1] = nullptr;
+  m = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 3, o); });
+  EXPECT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &cm), GTLS_OK);
+}
+
+TEST(CertificateStaples, AStapleIsACertificateStatusWithItsRefusals) {
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  struct Case {
+    const char * what;
+    Bytes body;
+    GTLS_Result want;
+  } cases[] = {
+      {"an empty response", certificate_status_body(Bytes()), GTLS_ERR_CORRUPT},
+      {"status type 2", certificate_status_body(Bytes{0x30, 0x00}, 2), GTLS_ERR_CORRUPT},
+      {"a byte after the response", [] { Bytes b = certificate_status_body(Bytes{0x30, 0x00}); b.push_back(0); return b; }(),
+       GTLS_ERR_CORRUPT},
+      {"a response over the cap", certificate_status_body(Bytes(16385, 1)), GTLS_ERR_LIMIT},
+      {"an empty extension", Bytes(), GTLS_ERR_CORRUPT},
+  };
+  for (const Case & k : cases) {
+    Bytes body = certificate_body({Bytes(4, 1)}, ext_block({ext(GTLS_EXT_STATUS_REQUEST, k.body)}));
+    EXPECT_EQ(gtls_msg_parse_certificate(body.data(), body.size(), &l, &c), k.want) << k.what;
+  }
+}
+
+TEST(CertificateStaples, AnEntryExtensionNotAllowedThereOrRepeatedIsIllegal) {
+  GTLS_Limits l = limits();
+  GTLS_CertificateMsg c;
+  const Bytes staple = certificate_status_body(Bytes{0x30, 0x00});
+  for (unsigned type : {static_cast<unsigned>(GTLS_EXT_KEY_SHARE), static_cast<unsigned>(GTLS_EXT_SERVER_NAME),
+           static_cast<unsigned>(GTLS_EXT_SIGNATURE_ALGORITHMS), static_cast<unsigned>(GTLS_EXT_EARLY_DATA),
+           static_cast<unsigned>(GTLS_EXT_CERTIFICATE_AUTHORITIES), static_cast<unsigned>(GTLS_EXT_RENEGOTIATION_INFO)}) {
+    Bytes body = certificate_body({Bytes(4, 1)}, ext_block({ext(type, Bytes())}));
+    EXPECT_EQ(gtls_msg_parse_certificate(body.data(), body.size(), &l, &c), GTLS_ERR_PROTOCOL) << type;
+  }
+  Bytes twice = certificate_body({Bytes(4, 1)},
+      ext_block({ext(GTLS_EXT_STATUS_REQUEST, staple), ext(GTLS_EXT_STATUS_REQUEST, staple)}));
+  EXPECT_EQ(gtls_msg_parse_certificate(twice.data(), twice.size(), &l, &c), GTLS_ERR_PROTOCOL);
+  Bytes sct_twice = certificate_body({Bytes(4, 1)},
+      ext_block({ext(GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, Bytes()), ext(GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, Bytes())}));
+  EXPECT_EQ(gtls_msg_parse_certificate(sct_twice.data(), sct_twice.size(), &l, &c), GTLS_ERR_PROTOCOL);
+  /* status_request_v2 is not named here: it is the caller's unsupported_extension, not illegal. */
+  Bytes v2 = certificate_body({Bytes(4, 1)}, ext_block({ext(GTLS_EXT_STATUS_REQUEST_V2, Bytes())}));
+  ASSERT_EQ(gtls_msg_parse_certificate(v2.data(), v2.size(), &l, &c), GTLS_OK);
+  EXPECT_TRUE(c.has_unknown_entry_ext);
+  /* An entry's extensions are capped as any message's are. */
+  l.max_extensions = 1;
+  Bytes two = certificate_body({Bytes(4, 1)},
+      ext_block({ext(GTLS_EXT_STATUS_REQUEST, staple), ext(GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP, Bytes())}));
+  EXPECT_EQ(gtls_msg_parse_certificate(two.data(), two.size(), &l, &c), GTLS_ERR_LIMIT);
+}
+
+TEST(CertificateStaples, TheBuilderRefusesAnEmptyStapleAndOneTooLongForTheEntry) {
+  const Bytes cert(40, 1);
+  const unsigned char * der[1] = {cert.data()};
+  const size_t dl[1] = {cert.size()};
+  const Bytes big(65528, 0x42);
+  const unsigned char * st[1] = {big.data()};
+  size_t sl[1] = {0};
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, nullptr, 1, o); });
+  sl[0] = big.size();
+  built(GTLS_ERR_LIMIT, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
+  sl[0] = big.size() - 1;   /* 65527: the entry's 16-bit extension block exactly full */
+  Bytes m = built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_staples(nullptr, 0, der, dl, st, sl, 1, o); });
+  GTLS_Limits l = limits();
+  l.max_status_response_bytes = 65527;
+  l.max_handshake_message = 1u << 20;
+  GTLS_CertificateMsg c;
+  ASSERT_EQ(gtls_msg_parse_certificate(m.data() + 4, m.size() - 4, &l, &c), GTLS_OK);
+  EXPECT_EQ(c.staple_len[0], 65527u);
+}
+
+/* ------------------------------------------------ TLS 1.3 CertificateRequest status_request */
+
+namespace {
+
+Bytes cr_built(int status_request) {
+  static const GCERT_SigScheme sigs[] = {GCERT_SIG_ED25519};
+  GTLS_CertRequestParams p;
+  std::memset(&p, 0, sizeof p);
+  p.sig_algs = sigs;
+  p.sig_alg_count = 1;
+  p.status_request = status_request;
+  return built(GTLS_OK, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_request(&p, o); });
+}
+
+}  // namespace
+
+TEST(CertRequestStatus, AnEmptyStatusRequestIsReportedAndWrittenWhenAsked) {
+  GTLS_Limits l = limits();
+  GTLS_CertRequest cr;
+  unsigned alert = 0;
+  Bytes with = cr_built(1);
+  ASSERT_EQ(gtls_msg_parse_certificate_request(with.data() + 4, with.size() - 4, &l, &cr, &alert), GTLS_OK);
+  EXPECT_TRUE(cr.has_status_request);
+  Bytes without = cr_built(0);
+  ASSERT_EQ(gtls_msg_parse_certificate_request(without.data() + 4, without.size() - 4, &l, &cr, &alert), GTLS_OK);
+  EXPECT_FALSE(cr.has_status_request);
+  EXPECT_EQ(with.size(), without.size() + 4) << "an extension of type 5 and length 0";
+  EXPECT_EQ(Bytes(with.end() - 4, with.end()), (Bytes{0, 5, 0, 0}));
+}
+
+TEST(CertRequestStatus, AStatusRequestWithABodyIsADecodeError) {
+  GTLS_Limits l = limits();
+  Bytes body{0};
+  put(body, ext_block({ext(GTLS_EXT_SIGNATURE_ALGORITHMS, Bytes{0, 2, 8, 7}),
+      ext(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0, 0, 0, 0})}));
+  GTLS_CertRequest cr;
+  unsigned alert = 0;
+  EXPECT_EQ(gtls_msg_parse_certificate_request(body.data(), body.size(), &l, &cr, &alert), GTLS_ERR_CORRUPT);
+  EXPECT_EQ(alert, GTLS_ALERT_DECODE_ERROR);
+}
+
+TEST(CertRequestStatus, ATls12RequestHasNoExtensionToCarryIt) {
+  static const GCERT_SigScheme sigs[] = {GCERT_SIG_ED25519};
+  static const unsigned char types[] = {GTLS_CERT_TYPE_ECDSA_SIGN};
+  GTLS_CertRequestParams p;
+  std::memset(&p, 0, sizeof p);
+  p.cert_types = types;
+  p.cert_type_count = 1;
+  p.sig_algs = sigs;
+  p.sig_alg_count = 1;
+  p.status_request = 1;
+  built(GTLS_ERR_INVALID, [&](GTLS_Buf * o) { return gtls_msg_build_certificate_request12(&p, o); });
+}
+
+/* ------------------------------------------------------------ fuzz seeds */
+
+namespace {
+
+Bytes msg_seed(const std::string & name) {
+  std::ifstream in(data_dir() + "/../fuzz/corpus/msg/seed-" + name, std::ios::binary);
+  EXPECT_TRUE(in.good()) << name;
+  return Bytes(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+/* A seed that does not reach the parse it is named for starts the fuzzer
+ * outside the certificate-status codec: each reaches it, with its verdict,
+ * under the caps msg_one and status_one take from its first two bytes. */
+TEST(StatusSeeds, EachSeedReachesItsParse) {
+  struct Case {
+    const char * name;
+    unsigned which;   /* bits 4-5 of the options byte */
+    GTLS_Result want;
+  } cases[] = {
+      {"status-request-client", 0, GTLS_OK},
+      {"status-request-responders-and-extensions", 0, GTLS_OK},
+      {"status-request-unknown-type", 0, GTLS_OK},
+      {"status-request-responders-past-cap", 0, GTLS_ERR_LIMIT},
+      {"status-request-bad-extensions", 0, GTLS_ERR_CORRUPT},
+      {"certificate-status", 1, GTLS_OK},
+      {"certificate-status-empty", 1, GTLS_ERR_CORRUPT},
+      {"certificate-status-type-2", 1, GTLS_ERR_CORRUPT},
+      {"certificate-status-over-cap", 1, GTLS_ERR_LIMIT},
+      {"certificate-stapled", 2, GTLS_OK},
+      {"certificate-staples-past-cap", 2, GTLS_ERR_LIMIT},
+      {"certificate-staple-and-sct", 2, GTLS_OK},
+      {"certificate-entry-forbidden-extension", 2, GTLS_ERR_PROTOCOL},
+      {"server-hello12-status-request", 3, GTLS_OK},
+  };
+  for (const Case & c : cases) {
+    SCOPED_TRACE(c.name);
+    Bytes b = msg_seed(c.name);
+    ASSERT_GE(b.size(), 2u);
+    EXPECT_EQ(b[0] & 15u, 13u);
+    EXPECT_EQ((b[0] >> 4) & 3u, c.which);
+    GTLS_Limits l = limits();
+    l.max_extensions = 1u + ((b[0] >> 4) & 15u);
+    l.max_certificates = 1u + ((b[0] >> 4) & 7u);
+    l.max_certificate_bytes = 16u << ((b[0] >> 5) & 7u);
+    l.max_status_response_bytes = 1u << (b[1] & 15u);
+    l.max_status_responses = 1u + ((b[1] >> 4) & 7u);
+    const Bytes body(b.begin() + 2, b.end());
+    GTLS_Result got = GTLS_ERR_INTERNAL;
+    if (c.which == 0) {
+      GTLS_Ext e = as_ext(GTLS_EXT_STATUS_REQUEST, body);
+      GTLS_StatusRequest sr;
+      got = gtls_msg_parse_ch_status_request(&e, &sr);
+    } else if (c.which == 1) {
+      const unsigned char * r = nullptr;
+      size_t n = 0;
+      got = gtls_msg_parse_certificate_status(body.data(), body.size(), &l, &r, &n);
+    } else if (c.which == 2) {
+      GTLS_CertificateMsg m;
+      got = gtls_msg_parse_certificate(body.data(), body.size(), &l, &m);
+      if (got == GTLS_OK) {
+        EXPECT_EQ(m.staple_count, 1u);
+      }
+    } else {
+      GTLS_ServerHello sh;
+      got = gtls_msg_parse_server_hello(body.data(), body.size(), &l, &sh);
+      EXPECT_NE(sh.flags & GTLS_SH_FLAG_STATUS_REQUEST, 0u);
+    }
+    EXPECT_EQ(got, c.want);
+  }
 }
 
 int main(int argc, char ** argv) {

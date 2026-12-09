@@ -1285,6 +1285,88 @@ TEST(ServerState, TheMessageInterfaceOfARealPairLeavesNoRecordLayerBehind) {
   EXPECT_EQ(std::string(reinterpret_cast<const char *>(a), n), "h3");
 }
 
+/* ------------------------------------------------- status_request_v2 (RFC 6961) */
+
+namespace {
+
+/** The same bytes on every run: a counter, so two servers given it draw alike. */
+struct FixedRandom {
+  unsigned char next = 0x10;
+  static GTLS_Result fn(void * user, void * out, size_t n) {
+    FixedRandom * self = static_cast<FixedRandom *>(user);
+    unsigned char * p = static_cast<unsigned char *>(out);
+    for (size_t i = 0; i < n; i++) p[i] = self->next++;
+    return GTLS_OK;
+  }
+};
+
+/** A CertificateStatusRequestListV2 of one ocsp_multi item with no responders and no extensions. */
+const Bytes kStatusRequestV2{0, 7, 2, 0, 4, 0, 0, 0, 0};
+
+/** One TLS 1.3 handshake over the message interface, the client's hello carrying status_request_v2 or not; the server's first flight, by epoch. */
+struct V2Run13 {
+  Bytes ch, sh, flight;
+  bool connected = false;
+  explicit V2Run13(bool v2) {
+    std::unique_ptr<Cred> cred = ed_cred();
+    MessagePair m(*cred);
+    HelloSpec h;
+    if (v2) h.extra.push_back(ext_of(GTLS_EXT_STATUS_REQUEST_V2, kStatusRequestV2));
+    m.raw_hello = h.build();
+    FixedRandom rnd;
+    m.srandom = FixedRandom::fn;
+    m.srandom_user = &rnd;
+    EXPECT_EQ(m.build(), GTLS_OK);
+    ch = MessagePair::pending(m.c, GTLS_EPOCH_INITIAL);
+    EXPECT_EQ(gtls_conn_feed(m.s.conn, GTLS_EPOCH_INITIAL, ch.data(), ch.size(), m.now), GTLS_OK);
+    sh = MessagePair::pending(m.s, GTLS_EPOCH_INITIAL);
+    flight = MessagePair::pending(m.s, GTLS_EPOCH_HANDSHAKE);
+    EXPECT_EQ(gtls_conn_feed(m.c.conn, GTLS_EPOCH_INITIAL, sh.data(), sh.size(), m.now), GTLS_OK);
+    EXPECT_EQ(gtls_conn_feed(m.c.conn, GTLS_EPOCH_HANDSHAKE, flight.data(), flight.size(), m.now), GTLS_OK);
+    m.run();
+    connected = gtls_conn_is_connected(m.c.conn) && gtls_conn_is_connected(m.s.conn);
+  }
+};
+
+/** The handshake messages in @p b, whole. */
+std::vector<Bytes> split_hs(const Bytes & b) {
+  std::vector<Bytes> out;
+  size_t at = 0;
+  while (at + 4 <= b.size()) {
+    size_t n = (static_cast<size_t>(b[at + 1]) << 16) | (static_cast<size_t>(b[at + 2]) << 8) | b[at + 3];
+    if (at + 4 + n > b.size()) break;
+    out.emplace_back(b.begin() + at, b.begin() + at + 4 + n);
+    at += 4 + n;
+  }
+  return out;
+}
+
+}  // namespace
+
+/* D15: status_request_v2 is not read. A TLS 1.3 server must not act on it
+ * (RFC 8446 section 4.4.2.1), and the handshake is the one without it: the
+ * same ServerHello, EncryptedExtensions and Certificate byte for byte under
+ * the same random draws, and a CertificateVerify and Finished that differ only
+ * because the transcript they cover holds the longer hello. */
+TEST(ServerStatusRequestV2, ATls13HandshakeIsTheSameWithItAsWithout) {
+  V2Run13 without(false), with(true);
+  EXPECT_TRUE(without.connected);
+  EXPECT_TRUE(with.connected);
+  EXPECT_EQ(with.ch.size(), without.ch.size() + 4 + kStatusRequestV2.size()) << "the hello carried it";
+  EXPECT_EQ(to_hex(with.sh), to_hex(without.sh));
+  std::vector<Bytes> a = split_hs(without.flight), b = split_hs(with.flight);
+  ASSERT_EQ(a.size(), 4u);
+  ASSERT_EQ(b.size(), 4u);
+  EXPECT_EQ(b[0][0], GTLS_HS_ENCRYPTED_EXTENSIONS);
+  EXPECT_EQ(to_hex(b[0]), to_hex(a[0])) << "nothing acknowledged";
+  EXPECT_EQ(b[1][0], GTLS_HS_CERTIFICATE);
+  EXPECT_EQ(to_hex(b[1]), to_hex(a[1])) << "no staple, no entry extension";
+  EXPECT_EQ(b[2][0], GTLS_HS_CERTIFICATE_VERIFY);
+  EXPECT_EQ(Bytes(b[2].begin(), b[2].begin() + 6), Bytes(a[2].begin(), a[2].begin() + 6)) << "the scheme and length";
+  EXPECT_EQ(b[3][0], GTLS_HS_FINISHED);
+  EXPECT_EQ(b[3].size(), a[3].size());
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

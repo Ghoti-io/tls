@@ -59,6 +59,7 @@
 #define GTLS_HS_CERTIFICATE_VERIFY 15u
 #define GTLS_HS_CLIENT_KEY_EXCHANGE 16u
 #define GTLS_HS_FINISHED 20u
+#define GTLS_HS_CERTIFICATE_STATUS 22u
 #define GTLS_HS_KEY_UPDATE 24u
 #define GTLS_HS_MESSAGE_HASH 254u
 
@@ -72,6 +73,10 @@
 #define GTLS_EXT_USE_SRTP 14u
 #define GTLS_EXT_HEARTBEAT 15u
 #define GTLS_EXT_ALPN 16u
+/* status_request_v2 (RFC 6961): named so that tests can send it. Nothing
+ * reads it; RFC 8446 section 4.4.2.1 deprecates it and forbids a TLS 1.3
+ * server to act on it, and a TLS 1.2 server here passes it over too. */
+#define GTLS_EXT_STATUS_REQUEST_V2 17u
 #define GTLS_EXT_SIGNED_CERTIFICATE_TIMESTAMP 18u
 #define GTLS_EXT_CLIENT_CERT_TYPE 19u
 #define GTLS_EXT_SERVER_CERT_TYPE 20u
@@ -329,10 +334,12 @@ GTLS_Result gtls_msg_retry_client_hello(const void * hello1, size_t hello1_len,
 #define GTLS_SH_FLAG_ALPN 0x100u
 #define GTLS_SH_FLAG_SERVER_NAME 0x200u
 #define GTLS_SH_FLAG_SESSION_TICKET 0x400u
+/** status_request (RFC 6066 section 8): its body is ::gtls_msg_parse_sh_status_request's to judge. */
+#define GTLS_SH_FLAG_STATUS_REQUEST 0x800u
 /** The flags of extensions that only a TLS 1.2 ServerHello may carry; under 1.3 they are unsupported_extension. */
 #define GTLS_SH_FLAGS_TLS12 (GTLS_SH_FLAG_EMS | GTLS_SH_FLAG_RENEGOTIATION | \
     GTLS_SH_FLAG_POINT_FORMATS | GTLS_SH_FLAG_ALPN | GTLS_SH_FLAG_SERVER_NAME | \
-    GTLS_SH_FLAG_SESSION_TICKET)
+    GTLS_SH_FLAG_SESSION_TICKET | GTLS_SH_FLAG_STATUS_REQUEST)
 
 /** A ServerHello or a HelloRetryRequest; @p is_hrr says which. */
 typedef struct GTLS_ServerHello {
@@ -368,6 +375,8 @@ typedef struct GTLS_ServerHello {
   size_t server_name_len;
   const unsigned char * session_ticket;
   size_t session_ticket_len;
+  const unsigned char * status_request;
+  size_t status_request_len;
 } GTLS_ServerHello;
 
 /** 1 when @p random is the fixed value that marks a HelloRetryRequest. */
@@ -378,6 +387,14 @@ int gtls_msg_downgrade_sentinel(const unsigned char * random);
 
 GTLS_Result gtls_msg_parse_server_hello(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_ServerHello * out);
+
+/**
+ * A TLS 1.2 ServerHello's status_request (RFC 6066 section 8): the server
+ * will send a CertificateStatus, and the extension_data is empty. A body is
+ * ::GTLS_ERR_CORRUPT (`decode_error`). Whether one was asked for is the
+ * caller's to say.
+ */
+GTLS_Result gtls_msg_parse_sh_status_request(const unsigned char * data, size_t len);
 
 /* -------------------------------------------------- EncryptedExtensions etc. */
 
@@ -410,17 +427,80 @@ GTLS_Result gtls_msg_parse_alpn_answer(const unsigned char * data, size_t len,
 GTLS_Result gtls_msg_parse_point_formats(const unsigned char * data,
     size_t len, int * has_uncompressed);
 
+/**
+ * A Certificate of either version, as views into the message. The entry
+ * fields are TLS 1.3's (RFC 8446 section 4.4.2) and stay zero under 1.2.
+ */
 typedef struct GTLS_CertificateMsg {
   const unsigned char * context;
   size_t context_len;
   const unsigned char * der[GTLS_CERT_MAX];
   size_t der_len[GTLS_CERT_MAX];
   size_t count;
-  int has_entry_extensions;
+  int has_entry_extensions;         /* some entry's extension block is not empty */
+  /* Per entry: the OCSPResponse of its status_request (RFC 8446 section
+   * 4.4.2.1), 1 to max_status_response_bytes bytes, or NULL with 0. */
+  const unsigned char * staple[GTLS_CERT_MAX];
+  size_t staple_len[GTLS_CERT_MAX];
+  size_t staple_count;              /* entries with a staple */
+  int has_sct;                      /* some entry carries signed_certificate_timestamp (passed over) */
+  int has_unknown_entry_ext;        /* some entry carries a type this library does not name */
 } GTLS_CertificateMsg;
 
+/**
+ * Parse a TLS 1.3 Certificate body (RFC 8446 section 4.4.2).
+ *
+ * Each entry's extensions are read: status_request is a CertificateStatus
+ * (as ::gtls_msg_parse_certificate_status reads one) whose response is kept
+ * in the entry's staple; signed_certificate_timestamp is passed over and
+ * flagged; a type this library does not name is flagged, unread. Nothing is
+ * judged against what was offered: that is the caller's (section 4.4.2: an
+ * entry extension must answer one the peer sent).
+ *
+ * Refused:
+ * - ::GTLS_ERR_CORRUPT (`decode_error`): a length that does not add up,
+ *   trailing bytes, an empty certificate, a staple that does not parse;
+ * - ::GTLS_ERR_LIMIT (`decode_error`): more certificates than
+ *   ::GTLS_Limits::max_certificates (or ::GTLS_CERT_MAX), one longer than
+ *   ::GTLS_Limits::max_certificate_bytes, more extensions in an entry than
+ *   ::GTLS_Limits::max_extensions, a staple longer than
+ *   ::GTLS_Limits::max_status_response_bytes, or more staples than
+ *   ::GTLS_Limits::max_status_responses;
+ * - ::GTLS_ERR_PROTOCOL (`illegal_parameter`): two extensions of one type in
+ *   an entry, or one this library names that RFC 8446 section 4.2 does not
+ *   allow in a Certificate (only status_request and
+ *   signed_certificate_timestamp are).
+ */
 GTLS_Result gtls_msg_parse_certificate(const void * body, size_t len,
     const GTLS_Limits * limits, GTLS_CertificateMsg * out);
+
+/** CertificateStatusType ocsp (RFC 6066 section 8), the only one there is. */
+#define GTLS_STATUS_TYPE_OCSP 1u
+
+/**
+ * A CertificateStatus (RFC 6066 section 8): the body of a TLS 1.2
+ * CertificateStatus message (handshake type 22), and the extension_data of a
+ * TLS 1.3 CertificateEntry's status_request (RFC 8446 section 4.4.2.1). It is
+ * a status_type, which must be ocsp(1), and an OCSPResponse<1..2^24-1>, kept
+ * as a view in @p response; its contents are not read here.
+ *
+ * A status_type other than ocsp, an empty response, a length that does not
+ * add up or trailing bytes is ::GTLS_ERR_CORRUPT (`decode_error`: the
+ * structure has no arm for another type, so nothing after it can be read); a
+ * response longer than ::GTLS_Limits::max_status_response_bytes is
+ * ::GTLS_ERR_LIMIT (`decode_error`).
+ */
+GTLS_Result gtls_msg_parse_certificate_status(const void * body, size_t len,
+    const GTLS_Limits * limits, const unsigned char ** response,
+    size_t * response_len);
+
+/**
+ * A whole TLS 1.2 CertificateStatus message carrying @p response, an
+ * OCSPResponse as DER bytes, 1 to 2^24-1 of them. An empty or missing one is
+ * ::GTLS_ERR_INVALID; a longer one ::GTLS_ERR_LIMIT.
+ */
+GTLS_Result gtls_msg_build_certificate_status(const void * response,
+    size_t response_len, GTLS_Buf * out);
 
 /**
  * A TLS 1.2 Certificate (RFC 5246 section 7.4.2): a u24 list of u24
@@ -705,6 +785,52 @@ GTLS_Result gtls_msg_parse_ch_early_data(const GTLS_Ext * e);
 /** post_handshake_auth in a ClientHello (section 4.2.6): an empty body, else ::GTLS_ERR_CORRUPT. */
 GTLS_Result gtls_msg_parse_ch_post_handshake_auth(const GTLS_Ext * e);
 
+/** Most ResponderIDs read out of a ClientHello's status_request; more is ::GTLS_ERR_LIMIT. A client asking for a staple sends none (RFC 6066 section 8: the responders are known by prior arrangement), so this is room, not a need. */
+#define GTLS_CH_STATUS_RESPONDERS_MAX 16u
+
+/**
+ * A ClientHello's status_request (RFC 6066 section 8), as views into the
+ * message. @p ocsp is set when status_type is ocsp(1), and only then are
+ * @p responders (each a ResponderID as sent, 1 to 65535 bytes) and
+ * @p request_extensions (DER Extensions, empty for none) read. Any other
+ * status_type is not an error: @p ocsp is 0 and the rest is left unread, so
+ * that a server treats the extension as absent.
+ */
+typedef struct GTLS_StatusRequest {
+  unsigned status_type;
+  int ocsp;
+  GTLS_Name responders[GTLS_CH_STATUS_RESPONDERS_MAX];
+  size_t responder_count;
+  const unsigned char * request_extensions;
+  size_t request_extensions_len;
+} GTLS_StatusRequest;
+
+/**
+ * Parse a ClientHello's status_request. For ocsp: responder_id_list<0..2^16-1>
+ * of ResponderID<1..2^16-1> and request_extensions<0..2^16-1>, which when not
+ * empty is one DER SEQUENCE and nothing after it. An empty body, an empty
+ * ResponderID, request_extensions that are not such a SEQUENCE, a length that
+ * does not add up or trailing bytes is ::GTLS_ERR_CORRUPT; more than
+ * ::GTLS_CH_STATUS_RESPONDERS_MAX responders is ::GTLS_ERR_LIMIT. Both are
+ * `decode_error`. @p out is written only on success.
+ */
+GTLS_Result gtls_msg_parse_ch_status_request(const GTLS_Ext * e,
+    GTLS_StatusRequest * out);
+
+/**
+ * Write the extension_data of a ClientHello's status_request (RFC 6066
+ * section 8) into @p out: status_type ocsp, @p responder_count ResponderIDs
+ * (NULL with 0 for none, which is what a client sends) and
+ * @p request_extensions (NULL with 0 for none). ::GTLS_ERR_INVALID: a
+ * missing argument, an empty or over-long ResponderID, or request extensions
+ * that are not one DER SEQUENCE; ::GTLS_ERR_LIMIT: more than
+ * ::GTLS_CH_STATUS_RESPONDERS_MAX responders (more than the parser reads), or
+ * more than a 16-bit length can say.
+ */
+GTLS_Result gtls_msg_build_status_request(const GTLS_Name * responders,
+    size_t responder_count, const unsigned char * request_extensions,
+    size_t request_extensions_len, GTLS_Buf * out);
+
 /** TLS_EMPTY_RENEGOTIATION_INFO_SCSV (RFC 5746 section 3.3), a suite value that is a signal. */
 #define GTLS_SCSV_RENEGOTIATION 0x00ffu
 
@@ -749,8 +875,9 @@ GTLS_Result gtls_msg_parse_ch_tls12(const GTLS_ClientHello * ch, GTLS_ClientHell
  * - TLS 1.3 (RFC 8446 section 4.3.2): @p context, the two signature lists
  *   (@p has_sig_algs_cert says whether signature_algorithms_cert was there),
  *   @p authorities when certificate_authorities was there
- *   (@p has_authorities), and @p filters when oid_filters was there
- *   (@p has_filters). @p cert_types is empty.
+ *   (@p has_authorities), @p filters when oid_filters was there
+ *   (@p has_filters), and @p has_status_request when an empty
+ *   status_request was. @p cert_types is empty.
  * - TLS 1.2 (RFC 5246 section 7.4.4): @p cert_types, @p sig_algs
  *   (supported_signature_algorithms) and @p authorities (possibly empty;
  *   @p has_authorities is set). No context, filters or
@@ -780,6 +907,7 @@ typedef struct GTLS_CertRequest {
   const unsigned char * filters;    /* OIDFilter entries */
   size_t filters_len;
   size_t filter_count;
+  int has_status_request;           /* 1.3: status_request was there (empty: the client may staple) */
 } GTLS_CertRequest;
 
 /** ClientCertificateType values (RFC 5246 section 7.4.4, RFC 8422 section 5.5). */
@@ -795,8 +923,10 @@ typedef struct GTLS_CertRequest {
  * - ::GTLS_ERR_CORRUPT, `decode_error`: a length that does not add up,
  *   trailing bytes, an empty extension block, a signature list that is empty
  *   or odd, an empty certificate_authorities list, an empty or malformed
- *   distinguished name (not a DER Name), an empty filter OID, or an
- *   extension's body with bytes after its contents;
+ *   distinguished name (not a DER Name), an empty filter OID, a
+ *   status_request with a body (RFC 8446 section 4.4.2.1: it is empty in a
+ *   CertificateRequest), or an extension's body with bytes after its
+ *   contents;
  * - ::GTLS_ERR_LIMIT, `decode_error`: more extensions than
  *   ::GTLS_Limits::max_extensions, more than ::GTLS_CH_LIST_MAX schemes in a
  *   list, more names than ::GTLS_Limits::max_ca_names or one longer than
@@ -807,10 +937,12 @@ typedef struct GTLS_CertRequest {
  *   in a CertificateRequest (only signature_algorithms,
  *   signature_algorithms_cert, certificate_authorities, oid_filters,
  *   status_request and signed_certificate_timestamp are);
- * - passed over, not read: status_request and signed_certificate_timestamp,
- *   which ask for a client's OCSP response and SCTs, neither of which this
- *   library's client sends, so neither body decides anything; and every type
- *   this library does not name, which section 4.3.2 says to ignore.
+ * - reported: status_request, empty, in @p has_status_request (the server
+ *   would take an OCSP response in the client's CertificateEntry);
+ * - passed over, not read: signed_certificate_timestamp, which asks for SCTs
+ *   this library's client does not send, so its body decides nothing; and
+ *   every type this library does not name, which section 4.3.2 says to
+ *   ignore.
  *
  * The context is not judged here: whether it must be empty (during the
  * handshake) or new (after it) is the connection's to check (section 4.3.2).
@@ -854,10 +986,11 @@ int gtls_msg_cr_filter_next(const GTLS_CertRequest * cr, size_t * off,
 /**
  * Everything a CertificateRequest is built from. TLS 1.3 uses @p context,
  * the two signature lists (signature_algorithms_cert written when
- * @p sig_alg_cert_count is not 0) and the names (certificate_authorities
- * written when @p authority_count is not 0); oid_filters is never sent. TLS
- * 1.2 uses @p cert_types, @p sig_algs and the names (the list written even
- * when empty).
+ * @p sig_alg_cert_count is not 0), the names (certificate_authorities
+ * written when @p authority_count is not 0) and @p status_request (an empty
+ * status_request written when set, RFC 8446 section 4.4.2.1); oid_filters is
+ * never sent. TLS 1.2 uses @p cert_types, @p sig_algs and the names (the list
+ * written even when empty), and has no extensions to set @p status_request in.
  */
 typedef struct GTLS_CertRequestParams {
   const unsigned char * context;    /* 1.3: NULL with 0 for an empty one */
@@ -871,13 +1004,14 @@ typedef struct GTLS_CertRequestParams {
   const unsigned char * const * authorities; /* DER Names, each well formed; NULL with 0: none */
   const size_t * authority_lens;
   size_t authority_count;
+  int status_request;               /* 1.3: write an empty status_request */
 } GTLS_CertRequestParams;
 
 /**
  * Build a whole TLS 1.3 CertificateRequest. ::GTLS_ERR_INVALID: a missing or
  * empty argument the message needs, a name that is not a well-formed DER
- * Name, or a field of the other version (@p cert_types here, @p context or
- * @p sig_algs_cert for TLS 1.2). ::GTLS_ERR_LIMIT, never a list cut short: a
+ * Name, or a field of the other version (@p cert_types here, @p context,
+ * @p sig_algs_cert or @p status_request for TLS 1.2). ::GTLS_ERR_LIMIT, never a list cut short: a
  * signature list of more than ::GTLS_CH_LIST_MAX schemes (more than either
  * parser here reads), or names past what their length field can say.
  *
@@ -960,9 +1094,11 @@ GTLS_Result gtls_msg_build_server_hello(const GTLS_ServerHelloParams * params,
  * empty extended_master_secret (RFC 7627 section 5.2), then ec_point_formats
  * {uncompressed} when @p point_formats is set (RFC 8422 section 5.2), ALPN
  * when a protocol is given, an empty server_name when @p ack_server_name
- * is set (RFC 6066 section 3), and an empty session_ticket when
+ * is set (RFC 6066 section 3), an empty session_ticket when
  * @p ack_session_ticket is set (RFC 5077 section 3.2: a NewSessionTicket
- * follows). Compression is null.
+ * follows), and an empty status_request when @p ack_status_request is set
+ * (RFC 6066 section 8: a CertificateStatus follows the Certificate).
+ * Compression is null.
  */
 typedef struct GTLS_ServerHello12Params {
   unsigned char random[32];
@@ -974,6 +1110,7 @@ typedef struct GTLS_ServerHello12Params {
   size_t alpn_len;
   int ack_server_name;
   int ack_session_ticket;
+  int ack_status_request;
 } GTLS_ServerHello12Params;
 
 /** Build a whole TLS 1.2 ServerHello, header included. */
@@ -1008,6 +1145,19 @@ GTLS_Result gtls_msg_build_certificate(const unsigned char * const * der,
 GTLS_Result gtls_msg_build_certificate_ctx(const unsigned char * context,
     size_t context_len, const unsigned char * const * der,
     const size_t * der_len, size_t count, GTLS_Buf * out);
+
+/**
+ * As ::gtls_msg_build_certificate_ctx, with an OCSP response stapled to each
+ * entry that has one (RFC 8446 section 4.4.2.1): @p staples[i] with
+ * @p staple_lens[i] bytes goes in entry i's status_request, and a NULL entry
+ * (or NULL @p staples) staples nothing. A staple is 1 to 65527 bytes, what an
+ * entry's 16-bit extension block can hold around it: an empty one is
+ * ::GTLS_ERR_INVALID, a longer one ::GTLS_ERR_LIMIT.
+ */
+GTLS_Result gtls_msg_build_certificate_staples(const unsigned char * context,
+    size_t context_len, const unsigned char * const * der,
+    const size_t * der_len, const unsigned char * const * staples,
+    const size_t * staple_lens, size_t count, GTLS_Buf * out);
 
 GTLS_Result gtls_msg_build_certificate_verify(unsigned scheme,
     const void * signature, size_t signature_len, GTLS_Buf * out);

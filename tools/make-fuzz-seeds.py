@@ -19,8 +19,10 @@ option bytes and a few mutation entries. Every byte of content comes from
 tests/data/rfc8448; the only bytes written here are option bytes, the
 three-byte mutation entries of the pump, the lengths that frame a segment, the
 two-byte extension types edited in the RFC's ClientHello to take the server
-down each of its refusals, and a few seven-byte plaintext records (a
-change_cipher_spec, an alert) that need no key.
+down each of its refusals, a few seven-byte plaintext records (a
+change_cipher_spec, an alert) that need no key, the client-authentication
+messages' structures around the RFC's certificate, and the certificate-status
+structures around it and around a five-byte OCSPResponse.
 `--check` fails if a committed seed differs from what this writes.
 
 The TLS 1.2 seeds come from tests/data/fuzz12: conversations held between
@@ -321,8 +323,8 @@ def main():
         (1, "encrypted-extensions-early-data-and-alpn", struct.pack(">H", 15 + 4) + bytes.fromhex("0010000b0009") + b"\x08http/1.1" + bytes.fromhex("002a0000")),
         (8, "end-of-early-data", b""),
         (8, "end-of-early-data-body", b"\x00"),
-        (13 | 32, "build-encrypted-extensions-early-data", b"h2"),
-        (13 | 48, "build-encrypted-extensions-early-data-acked", b""),
+        (9 | 32, "build-encrypted-extensions-early-data", b"h2"),
+        (9 | 48, "build-encrypted-extensions-early-data-acked", b""),
     ]
     for opt, name, body in named:
         seeds["msg"][name] = bytes([opt]) + body
@@ -355,7 +357,7 @@ def main():
     cr13 = v8(b"\xaa\xbb\xcc") + v16(
         ext(13, sigs) + ext(50, v16(bytes.fromhex("0401"))) +
         ext(47, v16(names(b"Root A", b"Root B"))) + ext(48, filters) +
-        ext(5, bytes.fromhex("0100000000")) + ext(0x1a1a, b"\x00"))
+        ext(5, b"") + ext(0x1a1a, b"\x00"))
     cert_der = msgs[1][4:][1 + 3 + 3:]  # the RFC's server certificate, from its Certificate's first entry
     cert_der = cert_der[:int.from_bytes(msgs[1][4 + 1 + 3:4 + 1 + 3 + 3], "big")]
     cert13_ctx = v8(b"\xaa\xbb\xcc") + struct.pack(">I", len(cert_der) + 5)[1:] + \
@@ -366,6 +368,7 @@ def main():
         (0xfe, "certificate-request-minimal", v8(b"") + v16(ext(13, sigs))),
         (0xfe, "certificate-request-no-signature-algorithms", v8(b"") + v16(ext(47, v16(names(b"A"))))),
         (0xfe, "certificate-request-forbidden-extension", v8(b"") + v16(ext(13, sigs) + ext(51, b""))),
+        (0xfe, "certificate-request-status-request-body", v8(b"") + v16(ext(13, sigs) + ext(5, bytes.fromhex("0100000000")))),
         (0x0e, "certificate-request-small-caps", cr13),
         (0xfe, "certificate-with-context", cert13_ctx),
         (0xfe, "certificate-empty-with-context", v8(b"\xaa\xbb\xcc") + b"\x00\x00\x00"),
@@ -376,6 +379,48 @@ def main():
         (0xff, "certificate12-client", struct.pack(">I", len(cert_der) + 3)[1:] +
          struct.pack(">I", len(cert_der))[1:] + cert_der),
         (0x0f, "post-handshake-auth", b""),
+    ]:
+        seeds["msg"][name] = bytes([opt]) + body
+
+    # The certificate-status codec (option 13 of msg_one, status_one): the
+    # high nibble picks the structure (0xc ClientHello status_request, 0xd
+    # CertificateStatus, 0xe TLS 1.3 Certificate with staples, 0xf TLS 1.2
+    # ServerHello) and sets the generic caps; the first body byte sets the two
+    # staple caps (low nibble: largest response, 1 << n bytes; bits 4-6: most
+    # staples, 1 + n). The OCSPResponse bytes are a minimal DER response
+    # (malformedRequest): nothing here reads inside one.
+    def v24(b):
+        return struct.pack(">I", len(b))[1:] + b
+
+    ocsp = bytes.fromhex("30030a0101")
+    nonce = bytes.fromhex("3011300f06092b0601050507300102040204" + "00")
+    status = b"\x01" + v24(ocsp)
+
+    def entry(der, exts):
+        return v24(der) + v16(exts)
+
+    def cert13(*entries):
+        return v8(b"") + v24(b"".join(entries))
+
+    sh12 = struct.pack(">H", 0x0303) + sh[4 + 2:4 + 2 + 32] + b"\x00" + struct.pack(">H", 0xc02b) + b"\x00" + \
+        v16(ext(0xff01, b"\x00") + ext(23, b"") + ext(5, b""))
+    for opt, name, body in [
+        (0xcd, "status-request-client", b"\x0e" + b"\x01" + v16(b"") + v16(b"")),
+        (0xcd, "status-request-responders-and-extensions",
+         b"\x2e" + b"\x01" + v16(v16(bytes.fromhex("a1023000")) + v16(bytes.fromhex("a2020400"))) + v16(nonce)),
+        (0xcd, "status-request-unknown-type", b"\x0e" + b"\x02" + v16(b"") + v16(b"")),
+        (0xcd, "status-request-responders-past-cap", b"\x0e" + b"\x01" + v16(v16(b"\xa2\x00") * 17) + v16(b"")),
+        (0xcd, "status-request-bad-extensions", b"\x0e" + b"\x01" + v16(b"") + v16(b"\x31\x00")),
+        (0xdd, "certificate-status", b"\x0e" + status),
+        (0xdd, "certificate-status-empty", b"\x0e" + b"\x01" + v24(b"")),
+        (0xdd, "certificate-status-type-2", b"\x0e" + b"\x02" + v24(ocsp)),
+        (0xdd, "certificate-status-over-cap", b"\x02" + status),
+        (0xed, "certificate-stapled", b"\x1e" + cert13(entry(cert_der, ext(5, status)), entry(cert_der, b""))),
+        (0xed, "certificate-staples-past-cap",
+         b"\x0e" + cert13(entry(cert_der, ext(5, status)), entry(cert_der, ext(5, status)))),
+        (0xed, "certificate-staple-and-sct", b"\x1e" + cert13(entry(cert_der, ext(5, status) + ext(18, b"")))),
+        (0xed, "certificate-entry-forbidden-extension", b"\x1e" + cert13(entry(cert_der, ext(51, b"")))),
+        (0xfd, "server-hello12-status-request", b"\x01" + sh12),
     ]:
         seeds["msg"][name] = bytes([opt]) + body
 

@@ -408,6 +408,7 @@ static int sh13_exts_offered(const GTLS_Conn * c, const GTLS_ServerHello * sh) {
     {GTLS_SH_FLAG_ALPN, GTLS_EXT_ALPN},
     {GTLS_SH_FLAG_SERVER_NAME, GTLS_EXT_SERVER_NAME},
     {GTLS_SH_FLAG_SESSION_TICKET, GTLS_EXT_SESSION_TICKET},
+    {GTLS_SH_FLAG_STATUS_REQUEST, GTLS_EXT_STATUS_REQUEST},
   };
   size_t i;
 
@@ -1105,9 +1106,11 @@ static GTLS_Result on_server_hello12(GTLS_Conn * c, const GTLS_ServerHello * sh,
   if ((sh->flags & ~GTLS_SH_FLAGS_TLS12) != 0 ||
       ((sh->flags & GTLS_SH_FLAG_ALPN) != 0 && !offered_ext(c, GTLS_EXT_ALPN)) ||
       ((sh->flags & GTLS_SH_FLAG_SERVER_NAME) != 0 && !offered_ext(c, GTLS_EXT_SERVER_NAME)) ||
-      ((sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0 && !offered_ext(c, GTLS_EXT_SESSION_TICKET))) {
+      ((sh->flags & GTLS_SH_FLAG_SESSION_TICKET) != 0 && !offered_ext(c, GTLS_EXT_SESSION_TICKET)) ||
+      (sh->flags & GTLS_SH_FLAG_STATUS_REQUEST) != 0) {
     /* key_share, pre_shared_key, cookie: 1.3's; anything else unknown or
-     * not offered. */
+     * not offered. This client asks for no staple, so status_request is
+     * never an answer to it. */
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
   }
   /* RFC 7627 section 5.2: a client that requires the extension aborts a

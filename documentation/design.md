@@ -84,7 +84,19 @@ RFC 9325 instead. Two things it requires are not built in either version:
 OCSP stapling (`status_request`, its sections 3.4.1.5 and 4.4.1.5), and the
 revocation check of a client's certificate that a server authenticating
 clients makes (its sections 3.2.2 and 3.5.1); until it is, a server that
-needs it checks the chain its `peer_policy` is shown.
+needs it checks the chain its `peer_policy` is shown. The messages stapling
+needs are already read and written (`status_request` in a ClientHello, a
+TLS 1.2 ServerHello, a TLS 1.3 CertificateRequest and each TLS 1.3
+CertificateEntry; the TLS 1.2 CertificateStatus message; the
+`certificate_revoked` and `bad_certificate_status_response` alerts; and the
+limits `max_status_response_bytes`, `max_status_responses` and
+`max_revocation_checks`), bounded and fuzzed like every other message, but
+nothing yet sends a request, answers one, or decides anything from a staple:
+a client still offers no `status_request`, refuses one acknowledged in a
+TLS 1.2 ServerHello as an answer to an extension it never sent, and refuses
+a TLS 1.3 Certificate entry that carries one; a server still passes the
+extension over. `status_request_v2` (RFC 6961) is not read in either role,
+and a TLS 1.3 server must not act on it (RFC 8446 section 4.4.2.1).
 
 ## Layout
 
@@ -369,7 +381,9 @@ accepted, is the connection's until it is freed, and readable after a
 failure, to log why (`gtls_conn_peer_chain`, `gtls_conn_peer_certificate`).
 What a peer controls is capped as everywhere: the request's lists by
 `max_ca_names`, `max_ca_name_bytes` and `max_oid_filters`, the client's chain
-by `max_certificates` and `max_certificate_bytes`. Three caps are client
+by `max_certificates` and `max_certificate_bytes`, and a stapled OCSP
+response in a TLS 1.3 entry by `max_status_response_bytes` (default 16384)
+and `max_status_responses` (default: `max_certificates`). Three caps are client
 authentication's own. `max_ticket_bytes` bounds a ticket, which an
 identity makes long (it carries the client's leaf); a ticket past it is
 withheld, never issued without the identity
@@ -943,7 +957,10 @@ header as additional data, and the outer type says application data
 | (either role, either version) the policy callback refuses the peer's chain | `GTLS_ERR_POLICY` | `access_denied` |
 | (server, TLS 1.3, asking) anything but a Certificate after its flight, or anything but a CertificateVerify after a chain | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server, TLS 1.3, asking) a Certificate whose request context is not empty | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (either role, TLS 1.3) a Certificate entry's `status_request` that is not one whole CertificateStatus of type `ocsp` with a non-empty response; one past `max_status_response_bytes`, or more stapled entries than `max_status_responses` | `GTLS_ERR_CORRUPT`; `GTLS_ERR_LIMIT` | `decode_error` |
+| (either role, TLS 1.3) a Certificate entry with an extension a Certificate may not carry (any but `status_request` and `signed_certificate_timestamp` among those this library names), or one extension twice | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a Certificate entry with an extension (the request carried none to answer) | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
+| (client, TLS 1.3) a CertificateRequest whose `status_request` has a body (RFC 8446 section 4.4.2.1: it is empty there) | `GTLS_ERR_CORRUPT` | `decode_error` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a CertificateVerify that does not verify over the transcript through the client's Certificate under the client's context string | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
 | (client, TLS 1.3) in the handshake, a CertificateRequest whose context is not empty, or a second one | `GTLS_ERR_PROTOCOL` | `illegal_parameter`; `unexpected_message` |
@@ -2674,8 +2691,9 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
 secret; DTLS; revocation in the handshake, of a server's certificate or a
-client's (no OCSP stapling, no `status_request` in a CertificateRequest, no
-CRL or OCSP check of the client's chain: a server that must refuse a revoked
+client's (no OCSP stapling: the messages are read and written, but no end
+sends a `status_request`, puts one in a CertificateRequest, or reads a
+staple; no CRL or OCSP check of the client's chain: a server that must refuse a revoked
 client certificate does it in its `peer_policy`, which sees the chain and
 the path); the `http` adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client
