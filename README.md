@@ -190,9 +190,11 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
 - **Revocation across resumption** (both roles, both versions): a client's
   session and a server's identity ticket seal the check's bound (the
   earliest expiry of the evidence that found the path good, and no later
-  than the handshake plus `revocation_recheck` when a certificate was left
-  unchecked) and the `GCERT_RevocationId` of each certificate of the path
-  but the anchor, under a fingerprint of the revocation settings. Past the
+  than the check's time plus `revocation_recheck` when a certificate was
+  left unchecked) and the `GCERT_RevocationId` of each certificate of the
+  path but the anchor, under a fingerprint of the revocation settings; a
+  context with no revocation setting seals them only when a staple decided
+  something. Past the
   bound, with an identifier the `revocation_store` now shows revoked, or
   under other revocation settings, the session is passed over and a full
   handshake checks the path again; a client also offers no session past the

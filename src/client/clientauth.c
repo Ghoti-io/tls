@@ -323,13 +323,11 @@ int gtls_revocation_resumable(const GTLS_Context * x, int rev, int64_t bound,
   size_t i;
 
   /* A context whose check is configured resumes only what sealed a
-   * revocation under it (the fingerprints say which configuration), and one
-   * whose check is not, only what sealed none. */
-  if (rev != x->rev_configured) {
-    return 0;
-  }
+   * revocation under it (the fingerprints say which configuration). What
+   * sealed one is always held to it, configured or not: a check that was
+   * not configured seals one when it decided anything from a staple. */
   if (!rev) {
-    return 1;
+    return !x->rev_configured;
   }
   /* Past the bound the evidence is stale, or the soft verdict due again: a
    * full handshake checks once more (the bound itself is inside). */
@@ -373,6 +371,7 @@ GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t) {
   /* What tickets issued on this connection seal again: the same bound and
    * identifiers, since nothing was checked anew. */
   c->rev_ready = 1;
+  c->rev_seals = t->rev;
   c->rev_unidentified = 0;
   c->rev_bound = t->rev ? t->rev_bound : INT64_MAX;
   c->rev_id_count = t->rev && t->rev_id_count <= GTLS_REV_IDS_MAX ? t->rev_id_count : 0u;
@@ -437,9 +436,11 @@ static GTLS_Result on_client_certificate(GTLS_Conn * c, const unsigned char * ms
     return refuse(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER);
   }
   /* Section 4.4.2: an entry extension must answer one the request carried.
-   * A handshake request carries status_request, so a staple may come with
-   * any entry (section 4.4.2.1); a request after the handshake carries
-   * none, and nothing else is ever asked for. */
+   * Every request this library sends, in the handshake or after it, carries
+   * status_request, so a staple may come with any entry (section 4.4.2.1)
+   * and the staple arm cannot be taken today; it stays, so that a request
+   * that stopped asking would refuse what it did not ask for. Nothing else
+   * is ever asked for. */
   if (cert.has_sct || cert.has_unknown_entry_ext ||
       (cert.staple_count != 0 && !c->cr_status_asked)) {
     return refuse(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
@@ -989,8 +990,9 @@ GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned cha
 /**
  * Queue the Certificate (echoing @p ctx) and, with an identity, the
  * CertificateVerify of an answer at @p epoch, each joining @p t. With
- * @p staple (the handshake's answer), the identity's staples go with it, as
- * the request asked, fresh at @p now.
+ * @p staple (a TLS 1.3 answer, in the handshake or after it), the
+ * identity's staples go with it when the request asked, fresh at @p now,
+ * and what went is the report once the answer is queued.
  */
 static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
     const unsigned char * ctx, size_t ctx_len, GTLS_Epoch epoch, GTLS_Hash hash,

@@ -2174,10 +2174,11 @@ static GTLS_Result on_client_hello(GTLS_Conn * c, const unsigned char * msg,
  * client has no path to bound it (a test's verdict stood in for the check,
  * or the path's notAfter could not be read):
  * then no ticket is issued, since one without the identity would resume the
- * client as anonymous. Under a configured revocation check the identity
- * carries the check's bound and the path's identifiers too (revocation.c),
- * and 0 when there are none to seal (a certificate that could not be
- * identified): never sealed without them.
+ * client as anonymous. When there is a revocation to seal (a configured
+ * check, or one that decided anything from a staple) the identity carries
+ * the check's bound and the path's identifiers too (revocation.c), and 0
+ * when there are none (a configured check that has not run, or a
+ * certificate that could not be identified): never sealed without them.
  */
 static int ticket_identity(const GTLS_Conn * c, GTLS_TicketPlain * p) {
   if (c->cauth != GTLS_CLIENT_AUTH_AUTHENTICATED) {
@@ -2186,8 +2187,8 @@ static int ticket_identity(const GTLS_Conn * c, GTLS_TicketPlain * p) {
   if ((!c->peer_not_after_known && !c->peer_from_ticket) || c->leaf == NULL) {
     return 0;
   }
-  if (c->context->rev_configured &&
-      (!c->rev_ready || c->rev_unidentified || c->rev_id_count == 0)) {
+  if ((c->context->rev_configured && !c->rev_ready) ||
+      (c->rev_seals && (c->rev_unidentified || c->rev_id_count == 0))) {
     return 0;
   }
   p->identity = 1;
@@ -2196,7 +2197,7 @@ static int ticket_identity(const GTLS_Conn * c, GTLS_TicketPlain * p) {
   p->policies = c->peer_policies;
   p->leaf = c->leaf;
   p->leaf_len = c->leaf_len;
-  if (c->context->rev_configured) {
+  if (c->rev_seals) {
     p->rev = 1;
     p->rev_bound = c->rev_bound;
     p->rev_ids = c->rev_ids;

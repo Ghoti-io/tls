@@ -9,7 +9,9 @@
  * ways, with and without a KeyUpdate before the answer; and each again
  * with a revocation check whose store finds the client's path good, so
  * that the check runs, and its bound and identifiers are sealed into the
- * tickets (the handshake's and those after the answer). Each failure is
+ * tickets (the handshake's and those after the answer); and a
+ * post-handshake answer whose check waits for evidence the caller fetches,
+ * through the fetch and the resume. Each failure is
  * reported as out-of-memory by the call that met it or by the end that
  * failed, the end that failed holds no secret, nothing leaks, and one past
  * the last allocation the run completes. (TLS 1.2 client authentication and
@@ -19,6 +21,7 @@
  */
 
 #include "clientauth.h"
+#include "fetch_pki.h"
 #include "revocation_build.h"
 
 #include <cstdio>
@@ -268,7 +271,112 @@ SweepRun pha_at(long n, TestAlloc & alloc, const ClientCa & ca, const Cred & id,
   return out;
 }
 
+/**
+ * A post-handshake authentication whose check waits for a fetch: FetchPki's
+ * pair, the server's store empty and fetching on, so the answer's check
+ * suspends; the test fetcher answers every want, the check resumes, and the
+ * identity, its ticket and data both ways follow. The handshake runs with
+ * every allocation; the sweep starts at the request.
+ */
+SweepRun pha_fetch_at(long n, TestAlloc & alloc, long * base) {
+  SweepRun out;
+  alloc.count = 0;
+  alloc.fail_at = -1;
+  FetchPki pki;
+  revb::Store store;
+  Fetcher f;
+  serve(f, pki);
+  Trust strust({pki.root});
+  ClientIds cids;
+  Policy pol;
+  Pair p(*pki.server_cred);
+  p.ccfg.post_handshake_auth = 1;
+  p.scfg.post_handshake_auth = 1;
+  p.scfg.trust = strust.store;
+  p.scfg.revocation_store = store.store;
+  p.scfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+  p.scfg.peer_policy = &Policy::fn;
+  p.scfg.peer_policy_user = &pol;
+  p.scfg.ticket_count = 1;
+  p.keys = {tkey(3)};
+  cids.list(p.ccfg, {pki.client_cred.get()});
+  p.allocator = &alloc.a;
+  out.create = p.build();
+  EXPECT_EQ(out.create, GTLS_OK) << "the handshake runs with every allocation";
+  if (out.create != GTLS_OK) {
+    return out;
+  }
+  p.run();
+  EXPECT_TRUE(p.connected());
+  if (!p.connected()) {
+    return out;
+  }
+  const size_t had = gtls_conn_session_count(p.c.conn);
+  *base = alloc.count;
+  alloc.fail_at = n < 0 ? -1 : *base + n;
+  GTLS_Result r = gtls_conn_request_client_auth(p.s.conn, GTLS_CLIENT_AUTH_REQUIRE);
+  out.any_oom |= r == GTLS_ERR_OOM;
+  bool good = r == GTLS_OK;
+  if (good) {
+    p.run();
+    good = p.connected() && Fetcher::wanted(p.s.conn) != 0;
+  }
+  if (good) {
+    f.fetch(p.s.conn);
+    for (GTLS_Result a : f.results) {
+      out.any_oom |= a == GTLS_ERR_OOM;
+      good = good && a == GTLS_OK;
+    }
+    r = gtls_conn_revocation_resume(p.s.conn, p.now + f.delay);
+    out.any_oom |= r == GTLS_ERR_OOM;
+    good = good && r == GTLS_OK;
+    p.run();
+  }
+  GTLS_ClientAuthStatus ss = GTLS_CLIENT_AUTH_REFUSED;
+  (void)gtls_conn_client_auth(p.s.conn, &ss, nullptr);
+  GTLS_RevocationReport rep;
+  good = good && p.connected() && ss == GTLS_CLIENT_AUTH_AUTHENTICATED && pol.calls == 1 &&
+      gtls_conn_session_count(p.c.conn) == had + 1u && p.c.feed_result == GTLS_OK &&
+      p.s.feed_result == GTLS_OK && gtls_conn_revocation(p.s.conn, &rep) == GTLS_OK &&
+      rep.summary == GTLS_REVOCATION_CHECKED && p.s.conn->rev_id_count == 2u;
+  if (good) {
+    const Bytes up = pattern(3000, 8), down = pattern(900, 9);
+    good = write_and_run(p, p.c, up, out) && write_and_run(p, p.s, down, out) && p.s.got == up &&
+        p.c.got == down && p.connected();
+  }
+  out.clean = good;
+  look_at_failures(p.c.conn, p.s.conn, n, out);
+  return out;
+}
+
 }  // namespace
+
+TEST(AllocAuthPha, FailingEachAllocationOfAPostHandshakeFetchIsReportedAndLeaksNothing) {
+  long base = 0;
+  TestAlloc probe;
+  ASSERT_TRUE(pha_fetch_at(-1, probe, &base).clean) << "the control: the fetch, the resume and the identity";
+  EXPECT_EQ(probe.live, 0);
+  const long total = probe.count - base;
+  TestAlloc again;
+  long base2 = 0;
+  ASSERT_TRUE(pha_fetch_at(-1, again, &base2).clean);
+  ASSERT_EQ(again.count - base2, total) << "the allocations after the handshake are not the same from run to run";
+  ASSERT_GT(total, 20);
+  ASSERT_LT(total, 3000);
+  std::printf("  %ld allocations after the handshake, each failed in turn\n", total);
+  for (long n = 0; n < total; n++) {
+    TestAlloc alloc;
+    long b = 0;
+    SweepRun r = pha_fetch_at(n, alloc, &b);
+    EXPECT_EQ(alloc.live, 0) << "allocation " << n << " of " << total << " leaked";
+    EXPECT_FALSE(r.clean) << "allocation " << n << " of " << total << " failed and nothing noticed";
+    EXPECT_TRUE(r.any_oom) << "allocation " << n << " of " << total << " failed and nothing reported out-of-memory";
+  }
+  TestAlloc past;
+  long b = 0;
+  EXPECT_TRUE(pha_fetch_at(total, past, &b).clean) << "one past the last allocation fails nothing";
+  EXPECT_EQ(past.live, 0);
+}
 
 TEST(AllocAuthPha, FailingEachAllocationOfAPostHandshakeAuthenticationIsReportedAndLeaksNothing) {
   ClientCa ca("pha-sweep", 0x48);

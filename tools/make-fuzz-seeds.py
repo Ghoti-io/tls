@@ -1026,16 +1026,31 @@ def main():
     rs["mtls-resumed-flip-server-flight"] = bytes([0x0f]) + flip(1, 120, 1) + bytes([0, 0x80])
 
     # The session blob and the ticket. The blob is the format in session.h:
-    # version 2, the fields (the protocol version among them), the secret, a
-    # 1.2 session's id, the ticket, and a SHA-256 of all of it.
+    # version 4, the fields (the protocol version among them), the secret, a
+    # 1.2 session's id, the ticket, the client's identity (a flag and its
+    # certificate's digest), the server path's notAfter, the revocation
+    # fingerprint, the revocation (a flag, the bound, the identifier count and
+    # each 105-octet identifier, its serial length last), and a SHA-256 of
+    # all of it.
+    def rev_id(i):
+        serial_len = 1 + (i * 7) % 20
+        serial = bytes([0x30 + i]) * serial_len + bytes(20 - serial_len)
+        return bytes([0x41 + i]) * 32 + bytes([0x51 + i]) * 32 + bytes([0x61 + i]) * 20 + serial + bytes([serial_len])
+
     def blob(suite=0x1301, psk=b"\x11" * 32, ticket=b"\x22" * 120, host=b"example.test",
              alpn=b"h2", lifetime=7200, age_add=0xa1b2c3d4, early=0, received=1700000000,
-             version=0x0304, ems=0, sid=b""):
-        body = bytes([2]) + struct.pack(">HHIII", version, suite, lifetime, age_add, early)
+             version=0x0304, ems=0, sid=b"", ids=0, not_after=2 ** 63 - 1, layout=4):
+        body = bytes([layout]) + struct.pack(">HHIII", version, suite, lifetime, age_add, early)
         body += struct.pack(">q", received) + bytes([ems])
         body += bytes([len(host)]) + host + bytes([len(alpn)]) + alpn
         body += bytes([len(psk)]) + psk + bytes([len(sid)]) + sid
         body += struct.pack(">H", len(ticket)) + ticket
+        body += bytes(1 + 32)
+        if layout >= 4:
+            body += struct.pack(">q", not_after)
+            body += (b"\x5c" * 32 if ids else bytes(32)) + bytes([1 if ids else 0])
+            body += struct.pack(">q", received + 3600 if ids else 0) + bytes([ids])
+            body += b"".join(rev_id(i) for i in range(ids))
         return body + hashlib.sha256(body).digest()
 
     def blob12(**kw):
@@ -1063,6 +1078,16 @@ def main():
     se["blob-time-too-late"] = bytes([0x70]) + blob(received=2 ** 63 - 1)
     se["blob-last-time-that-fits"] = bytes([0x70]) + blob(received=2 ** 63 - 1 - 7200)
     se["blob-old-version"] = bytes([0x70, 1]) + good[1:]
+    # The layout before the server's path was recorded, digested as it was: refused.
+    se["blob-version-3"] = bytes([0x70]) + blob(layout=3)
+    se["blob-server-not-after"] = bytes([0x70]) + blob(not_after=1700086400)
+    se["blob-revocation-1"] = bytes([0x70]) + blob(ids=1)
+    se["blob-revocation-17"] = bytes([0x70]) + blob(ids=17)
+    se["blob12-revocation-2"] = bytes([0x70]) + blob12(ids=2)
+    # A state sealed and opened with a client's identity (bit 5), and with a
+    # revocation beside it (bit 4), in TLS 1.3.
+    se["seal-identity"] = bytes([0x22]) + bytes(range(1, 80))
+    se["seal-identity-revocation"] = bytes([0x32]) + bytes(range(1, 80))
     se["blob12-ticket"] = bytes([0x70]) + blob12()
     se["blob12-id"] = bytes([0x70]) + blob12(ticket=b"", sid=b"\x77" * 32, lifetime=86400)
     se["blob12-ticket-and-id"] = bytes([0x70]) + blob12(sid=b"\x77" * 32)

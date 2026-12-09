@@ -169,13 +169,17 @@ struct GTLS_Context {
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count;
   /* Resumption (context.h): whether any revocation setting is not its
-   * default, which is what makes tickets and sessions carry a revocation
-   * bound and the path's identifiers; the interval a soft verdict that left
-   * a certificate unchecked stays resumable for (a server's held to its
-   * ticket lifetime); and the fingerprint of every revocation setting, which
-   * a client's sessions carry and a server's identity fingerprint covers. */
+   * default, which makes tickets and sessions always carry a revocation
+   * bound and the path's identifiers (one whose check decided anything from
+   * a staple carries them too); the interval a soft verdict that left a
+   * certificate unchecked stays resumable for (a server's held to its
+   * ticket lifetime), and that interval as configured, which the
+   * fingerprint covers; and the fingerprint of every revocation setting,
+   * which a client's sessions carry and a server's identity fingerprint
+   * covers. */
   int rev_configured;
   uint32_t rev_recheck;
+  uint32_t rev_recheck_given;
   unsigned char rev_fp[GTLS_TICKET_FP_LEN];
   /* What this end staples for its own certificates (status.h); borrowed. */
   GTLS_StatusStore * status_store;
@@ -514,13 +518,16 @@ struct GTLS_Conn {
   /* What a ticket (a server's, carrying its client's identity) or a session
    * (a client's) made on this connection seals of the peer's revocation
    * (revocation.c): set once the check has let the path through, or from
-   * the ticket or session resumed. Without @p rev_ready a context whose
-   * check is configured makes nothing resumable, nor with
-   * @p rev_unidentified (a path certificate ::gcert_revocation_id could not
-   * identify). */
+   * the ticket or session resumed. @p rev_seals says whether there is
+   * anything to seal: always under a configured check, and under one that
+   * is not, when the check decided a certificate from evidence (a staple).
+   * Without @p rev_ready a context whose check is configured makes nothing
+   * resumable, nor, with @p rev_seals, does @p rev_unidentified (a path
+   * certificate ::gcert_revocation_id could not identify). */
   int rev_ready;
+  int rev_seals;
   int rev_unidentified;
-  int64_t rev_bound;                /* INT64_MAX for a context whose check is not configured */
+  int64_t rev_bound;                /* INT64_MAX without @p rev_seals */
   GCERT_RevocationId rev_ids[GTLS_REV_IDS_MAX]; /* the path's but the anchor's, the leaf's first */
   size_t rev_id_count;
   /* The OCSP responses the peer stapled, back to back, by the index of the

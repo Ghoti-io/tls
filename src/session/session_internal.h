@@ -204,7 +204,8 @@ size_t gtls_ticket_sealed_len(const GTLS_TicketPlain * p);
  *   cannot be encoded (an identity with no certificate, more than
  *   GCERT_X509_POLICY_SET_MAX policies, a policy with no OID or with one
  *   beside any-policy, or with @p p->rev no identifiers, more than
- *   GTLS_REV_IDS_MAX, or one with a serial of no octets or more than 20); ::GTLS_ERR_LIMIT when @p cap is too small or the
+ *   GTLS_REV_IDS_MAX, or one with a serial of no octets or more than 20);
+ *   ::GTLS_ERR_LIMIT when @p cap is too small or the
  *   ticket would be longer than ::GTLS_TICKET_WIRE_MAX.
  */
 GTLS_Result gtls_ticket_seal(const GTLS_TicketKey * keys, size_t count,

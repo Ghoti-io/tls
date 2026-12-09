@@ -81,10 +81,14 @@
  * check, so what the full handshake's check found is sealed for it: by a
  * client into its session, by a server into a ticket that carries its
  * client's identity (context.h). That is the bound (the earliest time the
- * evidence that found a certificate good stops being fresh, and no later
- * than the handshake's time plus ::GTLS_ContextConfig::revocation_recheck
- * when a certificate was left unchecked) and each certificate's
- * GCERT_RevocationId, with a fingerprint of the revocation configuration.
+ * evidence that found a certificate good stops being fresh, which for
+ * evidence with no nextUpdate is its thisUpdate plus the policy's max_age,
+ * and no later than the check's time plus
+ * ::GTLS_ContextConfig::revocation_recheck when a certificate was left
+ * unchecked) and each certificate's GCERT_RevocationId, with a
+ * fingerprint of the revocation configuration. The check's time is the
+ * handshake's, the resume's after a fetch (conn.h), and a post-handshake
+ * authentication's own.
  * Past the bound, with an identifier the context's
  * ::GTLS_ContextConfig::revocation_store now holds evidence of revocation
  * for (::gcert_revstore_may_be_revoked: a hit is not a verdict, only a
@@ -94,8 +98,11 @@
  * returns ::GTLS_OK and offers nothing), a server does not accept it. A
  * client also offers no session past the earliest notAfter of the server's
  * path, with a revocation check or without. A context with no revocation
- * setting seals none of this but the notAfter, and resumes what it made
- * before.
+ * setting seals the bound and the identifiers only when its check decided
+ * a certificate from a staple, and holds such a session to them as any
+ * other; when it decided nothing it seals none of this but the notAfter.
+ * Sessions serialized before this layout (version 3 and older) are
+ * refused by ::gtls_session_parse, whatever the context.
  *
  * Early data (0-RTT) rides on a ticket whose state carries an allowance:
  * ::GTLS_ContextConfig::max_early_data, and for a server the replay decision
@@ -207,6 +214,9 @@ typedef struct GTLS_SessionInfo {
   int64_t expires;                ///< ::received plus ::lifetime, saturating at INT64_MAX (a parsed session never needs it to).
   uint32_t max_early_data;        ///< What the server would accept as early data, in bytes; 0 if the ticket permits none, and always 0 for TLS 1.2. A client sends it with ::gtls_conn_write_early.
   int client_authenticated;       ///< 1 when the handshake the session came from authenticated this client (::GTLS_CLIENT_AUTH_AUTHENTICATED): resuming it presents the same identity again, so it is offered only from a context that holds an identity with the same certificate (::gtls_conn_set_session), and a resumed connection reports that identity.
+  int64_t server_not_after;       ///< The earliest notAfter on the server's validated path: ::gtls_conn_set_session offers it at that second and not after. INT64_MAX when it is not known (a session made without a validated path).
+  int revocation_sealed;          ///< 1 when the session carries what a revocation check found (a bound and the path's identifiers): a configured check, or one that decided anything from a staple. 0 otherwise.
+  int64_t revocation_bound;       ///< With ::revocation_sealed, the last second ::gtls_conn_set_session offers it without a full handshake (the earliest of ::server_not_after and this ends it); INT64_MAX otherwise.
 } GTLS_SessionInfo;
 
 /** @brief Wipe and free a session. NULL is allowed. */

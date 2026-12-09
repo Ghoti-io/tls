@@ -2059,15 +2059,19 @@ static int session_identity(const GTLS_Conn * c, GTLS_Session * s) {
 }
 
 /**
- * 1 when this connection can make a session: always, but under a
- * configured revocation check only once the check has let the server's path
- * through with every certificate identified (or a resumption brought what
- * its session sealed). A session without them is never made; the
- * connection says so (::gtls_conn_ticket_withheld).
+ * 1 when this connection can make a session. Not when the server's path was
+ * validated but its earliest notAfter could not be read (a session would be
+ * offered past it); not under a configured revocation check before the
+ * check has let the path through (or a resumption brought what its session
+ * sealed); and not when there is a revocation to seal
+ * (GTLS_Conn::rev_seals) with a certificate unidentified. A session without
+ * what it should carry is never made; the connection says so
+ * (::gtls_conn_ticket_withheld).
  */
 static int session_sealable(GTLS_Conn * c) {
-  if (c->context->rev_configured &&
-      (!c->rev_ready || c->rev_unidentified || c->rev_id_count == 0)) {
+  if ((c->peer_has_path && !c->peer_not_after_known) ||
+      (c->context->rev_configured && !c->rev_ready) ||
+      (c->rev_seals && (c->rev_unidentified || c->rev_id_count == 0))) {
     c->ticket_withheld = 1;
     return 0;
   }
@@ -2076,15 +2080,17 @@ static int session_sealable(GTLS_Conn * c) {
 
 /**
  * What @p s seals of the server's path: its earliest notAfter (INT64_MAX
- * when a test's verdict stood in for the path), this context's revocation
- * fingerprint, and under a configured check its bound and identifiers.
+ * when a test's verdict stood in for the path, which has none), this
+ * context's revocation fingerprint, and when there is a revocation to seal
+ * (a configured check, or one that decided anything from a staple) its
+ * bound and identifiers.
  */
 static void session_revocation(const GTLS_Conn * c, GTLS_Session * s) {
   const GTLS_Context * x = c->context;
 
   s->server_not_after = c->peer_not_after_known ? c->peer_not_after : INT64_MAX;
   memcpy(s->rev_fp, x->rev_fp, sizeof s->rev_fp);
-  if (x->rev_configured && c->rev_id_count <= GTLS_REV_IDS_MAX) {
+  if (c->rev_seals && c->rev_id_count <= GTLS_REV_IDS_MAX) {
     s->rev = 1;
     s->rev_bound = c->rev_bound;
     memcpy(s->rev_ids, c->rev_ids, c->rev_id_count * sizeof c->rev_ids[0]);
@@ -2101,6 +2107,7 @@ void gtls_client_resumed_revocation(GTLS_Conn * c) {
   c->peer_not_after = o->server_not_after;
   c->peer_not_after_known = o->server_not_after != INT64_MAX;
   c->rev_ready = 1;
+  c->rev_seals = o->rev;
   c->rev_unidentified = 0;
   c->rev_bound = o->rev ? o->rev_bound : INT64_MAX;
   c->rev_id_count = o->rev && o->rev_id_count <= GTLS_REV_IDS_MAX ? o->rev_id_count : 0u;

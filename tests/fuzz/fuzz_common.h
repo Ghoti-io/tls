@@ -3306,9 +3306,11 @@ inline int resume_one(const uint8_t * data, size_t size) {
  * The session blob and the ticket. Input: an options byte (bits 0-1 which:
  * 0 a blob to parse, 1 bytes to open as a ticket, 2 a state to seal and open,
  * 3 a session to serialise and parse; bits 2-3 the suite; bits 4-6 the cap on
- * a ticket, which only 0 reads; bit 6, with 1, 2 and 3, a TLS 1.2 ticket,
- * state or session instead of a 1.3 one; bit 7, with 2, the clocks of a
- * freshness check taken from the input), then bytes. The tickets of 1 are
+ * a ticket, which only 0 reads; bit 4, with 2 and bit 5, a revocation sealed
+ * beside the identity (state 6 or 7); bit 5, with 2, a client's identity;
+ * bit 6, with 1, 2 and 3, a TLS 1.2 ticket, state or session instead of a
+ * 1.3 one; bit 7, with 2, the clocks of a freshness check taken from the
+ * input), then bytes. The tickets of 1 are
  * opened, as the version bit 6 names, under a key whose name is 0x42 and whose
  * bytes are 0x24; the seeds hold tickets sealed under it with states the
  * sealer would not write, and a well-formed state of the other version.
@@ -3436,6 +3438,22 @@ inline int session_one(const uint8_t * data, size_t size) {
           p.policies.oid_len[i] = 1u + (len - 1u - (i % len)) % 9u;
         }
       }
+      /* With bit 4 too, a revocation: a bound, and 1 to GTLS_REV_IDS_MAX
+       * identifiers cut from the input, each with a serial of 1 to 20 octets. */
+      GCERT_RevocationId ids[GTLS_REV_IDS_MAX];
+      std::memset(ids, 0, sizeof ids);
+      if (with_id && (opt & 0x10u) != 0) {
+        p.rev = 1;
+        p.rev_bound = static_cast<int64_t>(len) * 7919 - 5000;
+        p.rev_id_count = 1u + len % GTLS_REV_IDS_MAX;
+        for (size_t i = 0; i < p.rev_id_count; i++) {
+          unsigned char * o = reinterpret_cast<unsigned char *>(&ids[i]);
+          for (size_t k = 0; k + 1u < sizeof ids[i]; k++) o[k] = body[(i * 31u + k) % len];
+          ids[i].serial_len = static_cast<unsigned char>(1u + body[i % len] % GCERT_REVOCATION_ID_SERIAL_MAX);
+          std::memset(ids[i].serial + ids[i].serial_len, 0, sizeof ids[i].serial - ids[i].serial_len);
+        }
+        p.rev_ids = ids;
+      }
       unsigned char nonce[12];
       for (size_t i = 0; i < sizeof nonce; i++) nonce[i] = static_cast<unsigned char>(len + i);
       std::vector<unsigned char> ticket_buf(GTLS_TICKET_WIRE_MAX);
@@ -3455,8 +3473,13 @@ inline int session_one(const uint8_t * data, size_t size) {
           back.max_early_data != p.max_early_data ||
           back.alpn_len != p.alpn_len || std::memcmp(back.alpn, p.alpn, p.alpn_len) != 0 ||
           back.sni_len != p.sni_len || std::memcmp(back.sni, p.sni, p.sni_len) != 0 ||
-          back.identity != p.identity) {
+          back.identity != p.identity || back.rev != p.rev) {
         die("a sealed state does not open to itself");
+      }
+      if (p.rev && (back.rev_bound != p.rev_bound || back.rev_id_count != p.rev_id_count ||
+                       back.rev_ids == nullptr ||
+                       std::memcmp(back.rev_ids, p.rev_ids, p.rev_id_count * sizeof ids[0]) != 0)) {
+        die("a sealed revocation does not open to itself");
       }
       if (with_id) {
         bool same = back.not_after == p.not_after && back.leaf_len == p.leaf_len &&

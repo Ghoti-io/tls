@@ -599,10 +599,14 @@ static GTLS_Result fp_cert(GSEC_Sha256 * h, const GCERT_X509 * cert) {
  * The fingerprint of the revocation configuration (c->rev_fp): all zero for
  * a context whose every revocation setting is its default (which a session
  * made before revocation was sealed, or put together by hand, holds too);
- * otherwise SHA-256 over a label, then the mode, the scope, the fetch setting, the recheck interval as
- * it applies, every field of the policy (soft_fail is the mode's), the
- * certificate limits given (each a u32, or none), the check budget, and each
- * local responder by its certificate and the CA it answers for. That is
+ * otherwise SHA-256 over a label, then the mode, the scope, the fetch
+ * setting, the recheck interval as configured (0 as the default it stands
+ * for; not as a server's ticket lifetime clamps it, which changes no
+ * verdict), every field of the policy (soft_fail is the mode's), the
+ * certificate limits given (each a u32, or none), the check budget, the
+ * largest staple and the most fetched answers taken (each of which can
+ * turn evidence into none), and each local responder by its certificate
+ * and the CA it answers for. That is
  * everything a verdict depends on but the clock and what the store holds
  * (which a resumption asks of the store as it is then). A client's sessions
  * carry it and a server's identity fingerprint covers it, so nothing made
@@ -632,9 +636,10 @@ static GTLS_Result revocation_fingerprint(GTLS_Context * c) {
   {
     const int64_t fields[] = {
       (int64_t)c->revocation_mode, (int64_t)c->revocation_scope, (int64_t)c->revocation_fetch,
-      (int64_t)c->rev_recheck, p->clock_skew, p->max_age, (int64_t)p->require_next_update,
+      (int64_t)c->rev_recheck_given, p->clock_skew, p->max_age, (int64_t)p->require_next_update,
       (int64_t)p->require_nonce, (int64_t)p->use_deltas, (int64_t)c->has_revocation_limits,
-      (int64_t)c->limits.max_revocation_checks,
+      (int64_t)c->limits.max_revocation_checks, (int64_t)c->limits.max_status_response_bytes,
+      (int64_t)c->limits.max_revocation_answer_bytes,
     };
 
     for (i = 0; i < sizeof fields / sizeof fields[0] && result == GTLS_OK; i++) {
@@ -1014,6 +1019,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   c->rev_configured = revocation_set(config);
   c->rev_recheck = config->revocation_recheck != 0 ? config->revocation_recheck
                                                    : GTLS_REVOCATION_RECHECK_DEFAULT;
+  c->rev_recheck_given = c->rev_recheck;
   c->status_store = config->status_store;
   if (copy_policies(c, config) != GTLS_OK) {
     goto invalid;

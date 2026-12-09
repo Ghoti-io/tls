@@ -714,10 +714,14 @@ GTLS_API GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * conn, int64_t now);
  * ::GTLS_ContextConfig::status_store was sent, withheld and why, or not
  * held, and whether the leaf is must-staple and went without a fresh staple
  * the client asked for. Under TLS 1.2 only the leaf's can be sent. A
- * client's covers the chain it answered a TLS 1.3 handshake
- * CertificateRequest with. The report is written when the Certificate is
- * built, and stays: it is readable during the handshake, after it, and
- * after a failure. Before then, on a resumed handshake, and on a client that
+ * client's covers the chain it last answered a TLS 1.3 CertificateRequest
+ * with: the handshake's, then each answer to a post-handshake request
+ * (::gtls_conn_request_client_auth), which replaces it once that answer is
+ * queued whole (an empty answer leaves a @p count of 0; one to a request
+ * without `status_request` reports every held response
+ * ::GTLS_STAPLE_WITHHELD_NOT_ASKED). The report is written when the
+ * Certificate's flight is queued, and stays: it is readable during the
+ * handshake, after it, and after a failure. Before then, on a resumed handshake, and on a client that
  * sent no chain, it has a @p count of 0.
  *
  * @param out Receives the report. Not NULL; written on ::GTLS_OK only.
@@ -834,7 +838,9 @@ GTLS_API int gtls_conn_resumed(const GTLS_Conn * conn);
  * @brief 1 when a server issued no ticket on this connection (TLS 1.3), or
  * sent the one it promised empty (TLS 1.2, RFC 5077 section 3.3), because it
  * could not carry the client's identity; or when a client kept no session
- * because it could not carry what its revocation check sealed.
+ * because it could not carry what its revocation check sealed, or could
+ * not read the earliest notAfter of the server's validated path (a session
+ * without it would be offered past it).
  *
  * A ticket of a session whose client was authenticated carries the client's
  * certificate (context.h, client authentication), and under a revocation

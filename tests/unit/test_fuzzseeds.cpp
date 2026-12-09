@@ -543,6 +543,37 @@ TEST(FuzzSeeds, PositionsAtAStrideOfBothStreamsOfAResumedHandshakeChangedInTurn)
   EXPECT_GT(runs, 200u);
 }
 
+/* The session seeds are of the layout gtls_session_parse reads now (version
+ * 4), with no revocation, one identifier and the most there can be, so that
+ * the session harness starts from blobs that parse; the layout before it is
+ * refused. */
+TEST(FuzzSeeds, TheSessionBlobSeedsAreOfTheCurrentLayout) {
+  const std::string dir = gtlstest::data_dir() + "/../fuzz/corpus/session/seed-";
+  struct Want {
+    const char * seed;
+    GTLS_Result parse;
+    size_t ids;
+  };
+  for (const Want & w : {Want{"blob", GTLS_OK, 0}, Want{"blob-server-not-after", GTLS_OK, 0},
+           Want{"blob-revocation-1", GTLS_OK, 1}, Want{"blob-revocation-17", GTLS_OK, GTLS_REV_IDS_MAX},
+           Want{"blob12-revocation-2", GTLS_OK, 2}, Want{"blob-version-3", GTLS_ERR_UNSUPPORTED, 0}}) {
+    SCOPED_TRACE(w.seed);
+    const gtlsfuzz::Bytes b = read(dir + w.seed);
+    ASSERT_GE(b.size(), 1u);
+    ASSERT_EQ(b[0] & 3u, 0u) << "the options byte names a blob to parse";
+    GTLS_Session * s = nullptr;
+    ASSERT_EQ(gtls_session_parse(nullptr, nullptr, b.data() + 1, b.size() - 1, &s), w.parse);
+    if (s == nullptr) {
+      continue;
+    }
+    GTLS_SessionInfo info;
+    ASSERT_EQ(gtls_session_info(s, &info), GTLS_OK);
+    EXPECT_EQ(info.revocation_sealed, w.ids != 0 ? 1 : 0);
+    EXPECT_EQ(s->rev_id_count, w.ids);
+    gtls_session_free(s);
+  }
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

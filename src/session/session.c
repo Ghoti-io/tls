@@ -38,6 +38,7 @@
 #include <ghoti.io/security/secret.h>
 #include <ghoti.io/security/sha256.h>
 
+#include <stddef.h>
 #include <string.h>
 
 /* The blob's layout version. 1 was the layout before TLS 1.2 sessions, 2
@@ -132,6 +133,9 @@ GTLS_Result gtls_session_info(const GTLS_Session * s, GTLS_SessionInfo * info) {
       ? INT64_MAX : s->received + (int64_t)s->lifetime;
   info->max_early_data = s->max_early_data;
   info->client_authenticated = s->client_auth;
+  info->server_not_after = s->server_not_after;
+  info->revocation_sealed = s->rev != 0;
+  info->revocation_bound = s->rev ? s->rev_bound : INT64_MAX;
   return GTLS_OK;
 }
 
@@ -330,6 +334,13 @@ static int identity_ok(const unsigned char * p) {
  * with 1 to GTLS_REV_IDS_MAX identifiers, each with a serial of 1 to 20
  * octets.
  */
+/* rev_ok reads an identifier's serial length from its last octet: the
+ * identifiers are GCERT_RevocationId copied as they are, with no padding
+ * and serial_len last. */
+_Static_assert(sizeof(GCERT_RevocationId) == GTLS_REV_ID_LEN, "an identifier is its octets, with no padding");
+_Static_assert(offsetof(GCERT_RevocationId, serial_len) == GTLS_REV_ID_LEN - 1u,
+    "an identifier's serial length is its last octet");
+
 static int rev_ok(const unsigned char * p, size_t count) {
   const unsigned char * rev = p + 8u + GTLS_TICKET_FP_LEN;
   size_t i;

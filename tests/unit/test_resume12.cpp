@@ -11,6 +11,7 @@
  * Copyright 2026 by Corey Pennycuff
  */
 
+#include "fetch_pki.h"
 #include "loop.h"
 #include "../src/session/session_internal.h"
 
@@ -302,6 +303,65 @@ TEST(Resume12, AResumingServerMayRenewWithANewTicket) {
   EXPECT_EQ(s->lifetime, 900u);
   EXPECT_EQ(Bytes(s->master12, s->master12 + 48), is.master) << "the session's own master secret";
   gtls_session_free(s);
+}
+
+/* A client whose revocation check is configured resumes a session, and the
+ * server renews it with a new ticket: the renewed session is the resumed
+ * one's, carrying on its revocation bound, its identifiers and the server
+ * path's notAfter, since nothing was checked in the abbreviated handshake. */
+TEST(Resume12, ARenewedSessionCarriesOnWhatTheResumedOneSealed) {
+  FetchPki pki;
+  revb::Store store;
+  store.crl(revb::crl("inter", 2, {}, kNow - 3600, kNow + 7200));
+  store.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+  GTLS_Session * first = nullptr;
+  GTLS_Session * renewed = nullptr;
+  Bytes master;
+  for (int resuming = 0; resuming < 2; resuming++) {
+    SCOPED_TRACE(resuming ? "the abbreviated handshake" : "the full handshake");
+    Client12 c(pki.root, pki.server_cred->name);
+    c.now = resuming ? kNow + 60 : kNow;
+    c.cfg.revocation_store = store.store;
+    Sim12Options o;
+    o.chain = pki.server_cred->chain;
+    o.key = pki.server_cred->key;
+    o.suite = 0xC02B;
+    o.scheme = 0x0807;
+    o.ack_ticket = true;
+    o.send_ticket = true;
+    o.ticket = Bytes(60, resuming ? 0x33 : 0x22);
+    if (resuming) {
+      o.resume_master = master;
+    }
+    ASSERT_EQ(c.build(), GTLS_OK);
+    if (resuming) {
+      ASSERT_EQ(gtls_conn_set_session(c.conn, first, c.now), GTLS_OK);
+      ASSERT_NE(c.conn->offer, nullptr) << "within its bound and the notAfter, it is offered";
+    }
+    Sim12Server server(o);
+    ASSERT_EQ(resuming ? c.resume(server) : c.handshake(server), GTLS_OK) << gtls_result_string(c.result);
+    EXPECT_EQ(gtls_conn_resumed(c.conn), resuming);
+    ASSERT_EQ(gtls_conn_session_count(c.conn), 1u);
+    (resuming ? renewed : first) = c.session();
+    master = server.master;
+  }
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(renewed, nullptr);
+  EXPECT_EQ(Bytes(renewed->ticket, renewed->ticket + renewed->ticket_len), Bytes(60, 0x33)) << "the renewal";
+  GTLS_SessionInfo a, b;
+  ASSERT_EQ(gtls_session_info(first, &a), GTLS_OK);
+  ASSERT_EQ(gtls_session_info(renewed, &b), GTLS_OK);
+  EXPECT_EQ(a.revocation_sealed, 1);
+  EXPECT_EQ(a.revocation_bound, kNow + 7200 + 300) << "the intermediate's CRL, and the clock skew";
+  EXPECT_EQ(a.server_not_after, kNow + 30 * kDay);
+  EXPECT_EQ(b.revocation_sealed, 1);
+  EXPECT_EQ(b.revocation_bound, a.revocation_bound) << "the check's bound, not the renewal's";
+  EXPECT_EQ(b.server_not_after, a.server_not_after);
+  ASSERT_EQ(renewed->rev_id_count, 2u);
+  ASSERT_EQ(first->rev_id_count, 2u);
+  EXPECT_EQ(std::memcmp(renewed->rev_ids, first->rev_ids, 2 * GTLS_REV_ID_LEN), 0);
+  gtls_session_free(first);
+  gtls_session_free(renewed);
 }
 
 TEST(Resume12, AnEmptyRenewalLeavesNoNewSession) {

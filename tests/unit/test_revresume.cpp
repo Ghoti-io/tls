@@ -118,6 +118,7 @@ struct Rx {
   }
 
   GTLS_ContextConfig & checker() { return k.server_checks ? p->scfg : p->ccfg; }
+  GTLS_Limits & checker_limits() { return k.server_checks ? p->slimits : p->climits; }
   GTLS_Conn * C() const { return p->c.conn; }
   GTLS_Conn * S() const { return p->s.conn; }
   GTLS_Conn * checking() const { return k.server_checks ? S() : C(); }
@@ -173,6 +174,13 @@ struct SessionPtr {
   SessionPtr & operator=(const SessionPtr &) = delete;
 };
 
+GTLS_SessionInfo info_of(const GTLS_Session * s) {
+  GTLS_SessionInfo i;
+  std::memset(&i, 0x5a, sizeof i);
+  EXPECT_EQ(gtls_session_info(s, &i), GTLS_OK);
+  return i;
+}
+
 GTLS_RevocationReport report_of(const GTLS_Conn * conn) {
   GTLS_RevocationReport r;
   std::memset(&r, 0x5a, sizeof r);
@@ -208,17 +216,18 @@ TEST_P(RevResume, UpToTheBoundItResumesAndReportsResumed) {
   EXPECT_EQ(first.outcome[1].expires, kNow + kDay + kSkew);
   SessionPtr s(x.session());
   ASSERT_NE(s.s, nullptr);
-  EXPECT_EQ(s.s->server_not_after, kNow + 30 * kDay) << "the server path's earliest notAfter";
+  EXPECT_EQ(info_of(s.s).server_not_after, kNow + 30 * kDay) << "the server path's earliest notAfter";
   if (!k.server_checks) {
-    EXPECT_EQ(s.s->rev, 1);
-    EXPECT_EQ(s.s->rev_bound, kBound);
+    EXPECT_EQ(info_of(s.s).revocation_sealed, 1);
+    EXPECT_EQ(info_of(s.s).revocation_bound, kBound);
     ASSERT_EQ(s.s->rev_id_count, 2u) << "the leaf and the intermediate; never the anchor";
     GCERT_RevocationId want;
     revb::Cert leaf(x.pki.leaf), inter(x.pki.inter);
     ASSERT_EQ(gcert_revocation_id(&leaf.x, &inter.x, &want), GCERT_OK);
     EXPECT_EQ(std::memcmp(&s.s->rev_ids[0], &want, sizeof want), 0);
   } else {
-    EXPECT_EQ(s.s->rev, 0) << "a client that checks nothing seals nothing";
+    EXPECT_EQ(info_of(s.s).revocation_sealed, 0) << "a client that checks nothing seals nothing";
+    EXPECT_EQ(info_of(s.s).revocation_bound, INT64_MAX);
   }
   for (int64_t at : {kNow + 60, kBound}) {
     SCOPED_TRACE(at);
@@ -241,8 +250,9 @@ TEST_P(RevResume, UpToTheBoundItResumesAndReportsResumed) {
     ASSERT_EQ(x.resume(s.s, kNow + 60), GTLS_OK);
     SessionPtr again(x.session());
     ASSERT_NE(again.s, nullptr);
+    EXPECT_EQ(info_of(again.s).server_not_after, kNow + 30 * kDay) << "the resumed session's notAfter carried on";
     if (!k.server_checks) {
-      EXPECT_EQ(again.s->rev_bound, kBound) << "the bound is the check's, not the resumption's";
+      EXPECT_EQ(info_of(again.s).revocation_bound, kBound) << "the bound is the check's, not the resumption's";
       EXPECT_EQ(again.s->rev_id_count, 2u);
       EXPECT_EQ(std::memcmp(again.s->rev_ids, s.s->rev_ids, 2 * GTLS_REV_ID_LEN), 0);
     }
@@ -308,13 +318,49 @@ TEST_P(RevResume, AnUncheckedCertificateBoundsItByTheRecheckInterval) {
     const int64_t bound = kNow + (recheck == 0 ? GTLS_REVOCATION_RECHECK_DEFAULT : std::min<int64_t>(recheck, kDay + kSkew));
     SessionPtr s(x.session());
     if (!k.server_checks) {
-      EXPECT_EQ(s.s->rev_bound, bound);
+      EXPECT_EQ(info_of(s.s).revocation_bound, bound);
     }
     ASSERT_EQ(x.resume(s.s, bound), GTLS_OK);
     EXPECT_EQ(gtls_conn_resumed(x.S()), 1) << x.why();
     ASSERT_EQ(x.resume(s.s, bound + 1), GTLS_OK);
     EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
   }
+}
+
+/* Evidence with no nextUpdate (an OCSP response for the leaf that names
+ * none) stays fresh for the policy's max_age from its thisUpdate, which is
+ * then the leaf's expiry and, sooner than the intermediate's, the bound. */
+TEST_P(RevResume, EvidenceWithNoNextUpdateBoundsItByThePolicysMaxAge) {
+  const RevCase & k = GetParam();
+  revb::Store ev;
+  ev.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+  Rx x(k);
+  revb::Response resp;
+  resp.responder_name = "inter";
+  resp.signer_tag = 2;
+  resp.singles.push_back(revb::single_for(x.pki.inter, x.checked_leaf()));
+  resp.singles.back().this_update = kNow - 60;
+  resp.singles.back().has_next = false;
+  resp.produced_at = kNow - 50;
+  ev.ocsp(revb::build(resp));
+  GCERT_RevocationPolicy pol;
+  std::memset(&pol, 0, sizeof pol);
+  pol.max_age = 1000;
+  x.checker().revocation_store = ev.store;
+  x.checker().revocation_policy = &pol;
+  ASSERT_EQ(x.go(), GTLS_OK);
+  ASSERT_TRUE(x.p->connected()) << x.why();
+  GTLS_RevocationReport r = report_of(x.checking());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  const int64_t bound = kNow - 60 + 1000;
+  EXPECT_EQ(r.outcome[0].expires, bound) << "thisUpdate plus max_age";
+  EXPECT_EQ(x.checking()->rev_bound, bound);
+  SessionPtr s(x.session());
+  ASSERT_EQ(x.resume(s.s, bound), GTLS_OK);
+  EXPECT_EQ(gtls_conn_resumed(x.S()), 1) << x.why();
+  ASSERT_EQ(x.resume(s.s, bound + 1), GTLS_OK);
+  EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
 }
 
 /* ============================================ revoked after the session */
@@ -372,30 +418,77 @@ TEST_P(RevResume, ASessionMadeUnderOneRevocationConfigurationDoesNotResumeUnderA
   GCERT_RevocationPolicy pol;
   std::memset(&pol, 0, sizeof pol);
   pol.max_age = 86400;
+  /* Two local responders (they need answer nothing here: the store decides). */
+  CertSpec rs;
+  rs.subject = "local";
+  rs.issuer = "inter";
+  rs.key_tag = 0x4a;
+  rs.signer_tag = 2;
+  revb::Cert local_a(make_cert(rs));
+  rs.key_tag = 0x4c;
+  revb::Cert local_b(make_cert(rs));
+  const GCERT_OcspLocalResponder resp_a[] = {{&local_a.x, nullptr}};
+  const GCERT_OcspLocalResponder resp_b[] = {{&local_b.x, nullptr}};
+  GCERT_Limits glim;
+  std::memset(&glim, 0, sizeof glim);
+  using Edit = std::function<void(Rx &)>;
   struct Change {
     const char * what;
     bool before_configured;
-    std::function<void(GTLS_ContextConfig &)> edit;
+    Edit edit;
     bool resumes;
+    Edit before = nullptr;
   };
   const std::vector<Change> changes = {
-      {"the same", true, [](GTLS_ContextConfig &) {}, true},
-      {"soft to hard", true, [](GTLS_ContextConfig & c) { c.revocation_mode = GTLS_REVOCATION_HARD; }, false},
-      {"path to leaf scope", true, [](GTLS_ContextConfig & c) { c.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF; }, false},
-      {"another recheck", true, [](GTLS_ContextConfig & c) { c.revocation_recheck = 1800; }, false},
+      {"the same", true, [](Rx &) {}, true},
+      {"soft to hard", true, [](Rx & x) { x.checker().revocation_mode = GTLS_REVOCATION_HARD; }, false},
+      {"path to leaf scope", true, [](Rx & x) { x.checker().revocation_scope = GTLS_REVOCATION_SCOPE_LEAF; }, false},
+      {"another recheck", true, [](Rx & x) { x.checker().revocation_recheck = 1800; }, false},
       {"the default recheck spelled out", true,
-          [](GTLS_ContextConfig & c) { c.revocation_recheck = GTLS_REVOCATION_RECHECK_DEFAULT; }, true},
-      {"fetching", true, [](GTLS_ContextConfig & c) { c.revocation_fetch = GTLS_REVOCATION_FETCH_ON; }, false},
-      {"a policy field", true, [&pol](GTLS_ContextConfig & c) { c.revocation_policy = &pol; }, false},
-      {"no check before", false, [](GTLS_ContextConfig &) {}, false},
-      {"no check after", true, [](GTLS_ContextConfig & c) { c.revocation_store = nullptr; }, false},
-      {"no check either time", false, [](GTLS_ContextConfig & c) { c.revocation_store = nullptr; }, true},
+          [](Rx & x) { x.checker().revocation_recheck = GTLS_REVOCATION_RECHECK_DEFAULT; }, true},
+      {"fetching", true, [](Rx & x) { x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON; }, false},
+      {"fetching with a nonce", true, [](Rx & x) { x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_NONCE; }, false,
+          [](Rx & x) { x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON; }},
+      {"a policy field", true, [&pol](Rx & x) { x.checker().revocation_policy = &pol; }, false},
+      {"a local responder added", true,
+          [&resp_a](Rx & x) {
+            x.checker().revocation_responders = resp_a;
+            x.checker().revocation_responder_count = 1;
+          },
+          false},
+      {"a local responder swapped", true,
+          [&resp_b](Rx & x) {
+            x.checker().revocation_responders = resp_b;
+            x.checker().revocation_responder_count = 1;
+          },
+          false,
+          [&resp_a](Rx & x) {
+            x.checker().revocation_responders = resp_a;
+            x.checker().revocation_responder_count = 1;
+          }},
+      {"certificate limits given", true, [&glim](Rx & x) { x.checker().revocation_limits = &glim; }, false},
+      {"another check budget", true,
+          [](Rx & x) { x.checker_limits().max_revocation_checks = x.checker_limits().max_revocation_checks - 1; }, false},
+      {"another largest staple", true,
+          [](Rx & x) { x.checker_limits().max_status_response_bytes = x.checker_limits().max_status_response_bytes / 2; },
+          false},
+      {"another bound on fetched answers", true,
+          [](Rx & x) {
+            x.checker_limits().max_revocation_answer_bytes = x.checker_limits().max_revocation_answer_bytes / 2;
+          },
+          false},
+      {"no check before", false, [](Rx &) {}, false},
+      {"no check after", true, [](Rx & x) { x.checker().revocation_store = nullptr; }, false},
+      {"no check either time", false, [](Rx & x) { x.checker().revocation_store = nullptr; }, true},
   };
   for (const Change & ch : changes) {
     SCOPED_TRACE(ch.what);
     GTLS_Session * made = nullptr;
     {
       Rx first(k, ch.before_configured);
+      if (ch.before) {
+        ch.before(first);
+      }
       ASSERT_EQ(first.go(), GTLS_OK);
       ASSERT_TRUE(first.p->connected()) << first.why();
       made = first.session();
@@ -403,7 +496,10 @@ TEST_P(RevResume, ASessionMadeUnderOneRevocationConfigurationDoesNotResumeUnderA
     SessionPtr s(made);
     ASSERT_NE(s.s, nullptr);
     Rx second(k);
-    ch.edit(second.checker());
+    if (ch.before) {
+      ch.before(second);
+    }
+    ch.edit(second);
     second.p->offer = s.s;
     second.p->now = kNow + 60;
     ASSERT_EQ(second.go(), GTLS_OK);
@@ -436,7 +532,7 @@ TEST_P(RevResume, AClientDoesNotOfferASessionPastTheServersNotAfter) {
     ASSERT_EQ(x.go(), GTLS_OK);
     ASSERT_TRUE(x.p->connected()) << x.why();
     SessionPtr s(x.session());
-    EXPECT_EQ(s.s->server_not_after, end);
+    EXPECT_EQ(info_of(s.s).server_not_after, end);
     ASSERT_EQ(x.resume(s.s, end), GTLS_OK);
     EXPECT_TRUE(x.offered());
     EXPECT_EQ(gtls_conn_resumed(x.C()), 1) << x.why();
@@ -444,6 +540,128 @@ TEST_P(RevResume, AClientDoesNotOfferASessionPastTheServersNotAfter) {
     EXPECT_FALSE(x.offered()) << "one second past it";
     EXPECT_EQ(gtls_conn_resumed(x.C()), 0);
     expect_failed(x.C(), GTLS_ERR_CERT_EXPIRED, GTLS_ALERT_CERTIFICATE_EXPIRED);
+  }
+}
+
+/* A client that has validated the server's path but cannot read its earliest
+ * notAfter (as when a certificate on it no longer parses) keeps no session,
+ * which would otherwise be offered past it, with a revocation check or
+ * without, and says so; the handshake itself is not failed. */
+TEST_P(RevResume, AClientThatCannotReadTheServersNotAfterKeepsNoSession) {
+  const RevCase & k = GetParam();
+  if (k.server_checks) {
+    GTEST_SKIP() << "the client's own sessions";
+  }
+  for (int configured = 0; configured < 2; configured++) {
+    for (int seam = 0; seam < 2; seam++) {
+      SCOPED_TRACE(::testing::Message() << "configured " << configured << ", notAfter unread " << seam);
+      Rx x(k, configured != 0);
+      ASSERT_EQ(x.p->build(), GTLS_OK);
+      x.C()->seam_no_not_after = seam;
+      x.run();
+      ASSERT_TRUE(x.p->connected()) << x.why();
+      EXPECT_EQ(x.C()->peer_has_path, 1) << "a real path";
+      EXPECT_EQ(x.C()->peer_not_after_known, seam ? 0 : 1) << "the seam took";
+      EXPECT_EQ(gtls_conn_session_count(x.C()) != 0, seam == 0);
+      EXPECT_EQ(gtls_conn_ticket_withheld(x.C()), seam);
+    }
+  }
+}
+
+/* A client with no revocation setting still judges the server's staple. When
+ * the staple decided the leaf, the session is held to it: the bound is the
+ * earliest of the staple's expiry (its nextUpdate and the clock skew) and the
+ * check's time plus the default recheck (the intermediate went unchecked),
+ * the leaf and intermediate are identified, and past the bound the session
+ * is not offered. Without a staple nothing is sealed and the session resumes
+ * as before, later than any bound would have allowed (the control). */
+TEST_P(RevResume, AStapleHoldsTheSessionOfAClientWithNoRevocationSetting) {
+  const RevCase & k = GetParam();
+  if (k.server_checks) {
+    GTEST_SKIP() << "the client checks the server's staple";
+  }
+  const int64_t next = kNow + 1800;
+  for (int stapled = 0; stapled < 2; stapled++) {
+    SCOPED_TRACE(stapled ? "a staple" : "no staple");
+    GTLS_StatusStore * ss = nullptr;
+    ASSERT_EQ(gtls_status_store_new(nullptr, &ss), GTLS_OK);
+    std::unique_ptr<GTLS_StatusStore, void (*)(GTLS_StatusStore *)> hold(ss, gtls_status_store_free);
+    Rx x(k, false);
+    if (stapled) {
+      const Bytes staple = revb::ocsp(x.pki.inter, "inter", 2, x.pki.leaf, GCERT_OCSP_GOOD, kNow - 3600, next);
+      ASSERT_EQ(gtls_status_store_set(ss, x.pki.leaf.data(), x.pki.leaf.size(), x.pki.inter.data(),
+                    x.pki.inter.size(), staple.data(), staple.size(), nullptr, kNow, nullptr),
+          GTLS_OK);
+      x.p->scfg.status_store = ss;
+    }
+    ASSERT_EQ(x.go(), GTLS_OK);
+    ASSERT_TRUE(x.p->connected()) << x.why();
+    GTLS_RevocationReport r = report_of(x.C());
+    EXPECT_EQ(r.outcome[0].source, stapled ? GCERT_SOURCE_STAPLE : GCERT_SOURCE_NONE);
+    SessionPtr s(x.session());
+    ASSERT_NE(s.s, nullptr);
+    const GTLS_SessionInfo i = info_of(s.s);
+    EXPECT_EQ(i.revocation_sealed, stapled);
+    if (!stapled) {
+      EXPECT_EQ(i.revocation_bound, INT64_MAX);
+      ASSERT_EQ(x.resume(s.s, kNow + 3 * 3600), GTLS_OK);
+      EXPECT_TRUE(x.offered()) << "nothing to hold it to";
+      EXPECT_EQ(gtls_conn_resumed(x.C()), 1) << x.why();
+      continue;
+    }
+    const int64_t bound = next + kSkew;
+    EXPECT_EQ(i.revocation_bound, bound) << "the staple's expiry, before the recheck's";
+    EXPECT_EQ(s.s->rev_id_count, 2u);
+    ASSERT_EQ(x.resume(s.s, bound), GTLS_OK);
+    EXPECT_TRUE(x.offered());
+    EXPECT_EQ(gtls_conn_resumed(x.C()), 1) << x.why();
+    ASSERT_EQ(x.resume(s.s, bound + 1), GTLS_OK);
+    EXPECT_FALSE(x.offered()) << "past the staple's expiry";
+    EXPECT_EQ(gtls_conn_resumed(x.C()), 0);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+  }
+}
+
+/* A server holds the recheck interval to its ticket lifetime (an unchecked
+ * leaf bounds the ticket at the check's time plus the lifetime when that is
+ * shorter); and its fingerprint covers the interval as configured, so a
+ * ticket made under one ticket lifetime resumes under another that clamps
+ * the same interval differently. */
+TEST_P(RevResume, TheRecheckIsHeldToTheTicketLifetimeAndTheClampIsNotFingerprinted) {
+  const RevCase & k = GetParam();
+  if (!k.server_checks) {
+    GTEST_SKIP() << "a server's ticket lifetime";
+  }
+  {
+    revb::Store only_root;
+    only_root.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+    Rx x(k);
+    x.checker().revocation_store = only_root.store;
+    x.p->scfg.ticket_lifetime = 1200;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    ASSERT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(x.S()->rev_bound, kNow + 1200) << "the default hour, clamped to the lifetime";
+  }
+  GTLS_Session * made = nullptr;
+  {
+    Rx first(k);
+    first.p->scfg.revocation_recheck = 100000;
+    ASSERT_EQ(first.go(), GTLS_OK);
+    ASSERT_TRUE(first.p->connected()) << first.why();
+    made = first.session();
+  }
+  SessionPtr s(made);
+  ASSERT_NE(s.s, nullptr);
+  for (uint32_t lifetime : {static_cast<uint32_t>(GTLS_TICKET_LIFETIME_MAX), 50000u}) {
+    SCOPED_TRACE(lifetime);
+    Rx second(k);
+    second.p->scfg.revocation_recheck = 100000;
+    second.p->scfg.ticket_lifetime = lifetime;
+    second.p->offer = s.s;
+    second.p->now = kNow + 60;
+    ASSERT_EQ(second.go(), GTLS_OK);
+    EXPECT_TRUE(second.p->connected()) << second.why();
+    EXPECT_EQ(gtls_conn_resumed(second.S()), 1) << "the same configuration, clamped or not";
   }
 }
 
@@ -522,6 +740,32 @@ TEST(RevResumeUnidentified, NothingResumableIsMadeAndEachEndSaysSo) {
       EXPECT_EQ(gtls_conn_session_count(x.C()) != 0, flag == 0);
       EXPECT_EQ(gtls_conn_ticket_withheld(x.C()), flag);
     }
+  }
+}
+
+/* A context whose check is configured resumes only what sealed a revocation
+ * under it. A session that carries this context's fingerprint but no
+ * revocation (put together by hand: every session such a context makes seals
+ * one) is not offered; the same session as made is (the control). The
+ * fingerprint alone cannot tell them apart. */
+TEST(RevResumeUnsealed, AConfiguredClientDoesNotOfferASessionThatSealedNoRevocation) {
+  for (int strip = 0; strip < 2; strip++) {
+    SCOPED_TRACE(strip ? "the revocation taken out" : "as made");
+    Rx x(kCases[0]);
+    ASSERT_EQ(x.go(), GTLS_OK);
+    ASSERT_TRUE(x.p->connected()) << x.why();
+    SessionPtr s(x.session());
+    ASSERT_NE(s.s, nullptr);
+    ASSERT_EQ(s.s->rev, 1);
+    if (strip) {
+      s.s->rev = 0;
+      s.s->rev_bound = 0;
+      s.s->rev_id_count = 0;
+      std::memset(s.s->rev_ids, 0, sizeof s.s->rev_ids);
+    }
+    ASSERT_EQ(x.resume(s.s, kNow + 60), GTLS_OK);
+    EXPECT_EQ(x.offered(), strip == 0);
+    EXPECT_EQ(gtls_conn_resumed(x.C()), strip == 0 ? 1 : 0);
   }
 }
 
@@ -699,6 +943,9 @@ TEST(PhaRevocation, TheClientStaplesAndTheServerJudgesTheStaple) {
         GTLS_OK);
     x.p.ccfg.status_store = cs.s;
     x.connect();
+    GTLS_StapleReport before;
+    ASSERT_EQ(gtls_conn_staple_report(x.C(), &before), GTLS_OK);
+    EXPECT_EQ(before.count, 0u) << "the handshake asked for no certificate";
     x.ask();
     if (bad) {
       expect_failed(x.S(), GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE);
@@ -712,6 +959,179 @@ TEST(PhaRevocation, TheClientStaplesAndTheServerJudgesTheStaple) {
     EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
     EXPECT_EQ(r.outcome[0].stapled, 1);
     EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STAPLE);
+    /* The client's report is its answer's now. */
+    GTLS_StapleReport after;
+    ASSERT_EQ(gtls_conn_staple_report(x.C(), &after), GTLS_OK);
+    EXPECT_EQ(after.count, 2u);
+    EXPECT_EQ(after.asked, 1);
+    EXPECT_EQ(after.entry[0].outcome, GTLS_STAPLE_SENT);
+    EXPECT_EQ(after.entry[1].outcome, GTLS_STAPLE_NONE_HELD);
+  }
+}
+
+namespace {
+
+/** @p msg, a handshake CertificateRequest with an empty context, without its extension of @p type. */
+Bytes without_extension(const Bytes & msg, unsigned type) {
+  EXPECT_GE(msg.size(), 7u);
+  EXPECT_EQ(msg[4], 0u) << "an empty context";
+  Bytes exts;
+  size_t at = 7;
+  while (at + 4 <= msg.size()) {
+    const unsigned t = (static_cast<unsigned>(msg[at]) << 8) | msg[at + 1];
+    const size_t n = (static_cast<size_t>(msg[at + 2]) << 8) | msg[at + 3];
+    if (t != type) {
+      exts.insert(exts.end(), msg.begin() + static_cast<long>(at), msg.begin() + static_cast<long>(at + 4 + n));
+    }
+    at += 4 + n;
+  }
+  Bytes body{0, static_cast<unsigned char>(exts.size() >> 8), static_cast<unsigned char>(exts.size())};
+  body.insert(body.end(), exts.begin(), exts.end());
+  Bytes out{msg[0], static_cast<unsigned char>(body.size() >> 16), static_cast<unsigned char>(body.size() >> 8),
+      static_cast<unsigned char>(body.size())};
+  out.insert(out.end(), body.begin(), body.end());
+  return out;
+}
+
+}  // namespace
+
+/* A request without status_request (put together by hand: every request
+ * this library makes asks) gets no staple from a client that holds one: the
+ * answer carries none, and the client's report says the response was
+ * withheld because nobody asked. The server's store decides the chain. */
+TEST(PhaRevocation, ARequestThatDoesNotAskGetsNoStaple) {
+  PhaRx x;
+  load_good(x.store);
+  Staples cs;
+  const Bytes staple = revb::ocsp(x.pki.inter, "inter", 2, x.pki.client);
+  ASSERT_EQ(gtls_status_store_set(cs.s, x.pki.client.data(), x.pki.client.size(), x.pki.inter.data(),
+                x.pki.inter.size(), staple.data(), staple.size(), nullptr, kNow, nullptr),
+      GTLS_OK);
+  x.p.ccfg.status_store = cs.s;
+  x.connect();
+  GTLS_Context * sx = const_cast<GTLS_Context *>(x.S()->context);
+  Bytes plain = without_extension(Bytes(sx->pha_cr_msg, sx->pha_cr_msg + sx->pha_cr_len), GTLS_EXT_STATUS_REQUEST);
+  ASSERT_LT(plain.size(), sx->pha_cr_len) << "the server's own request asks";
+  struct Restore {
+    GTLS_Context * x;
+    unsigned char * msg;
+    size_t len;
+    ~Restore() {
+      x->pha_cr_msg = msg;
+      x->pha_cr_len = len;
+    }
+  } restore{sx, sx->pha_cr_msg, sx->pha_cr_len};
+  sx->pha_cr_msg = plain.data();
+  sx->pha_cr_len = plain.size();
+  x.ask();
+  ASSERT_TRUE(x.p.connected()) << x.why();
+  EXPECT_EQ(status_of(x.S()), GTLS_CLIENT_AUTH_AUTHENTICATED);
+  GTLS_StapleReport rep;
+  ASSERT_EQ(gtls_conn_staple_report(x.C(), &rep), GTLS_OK);
+  EXPECT_EQ(rep.count, 2u);
+  EXPECT_EQ(rep.asked, 0);
+  EXPECT_EQ(rep.entry[0].outcome, GTLS_STAPLE_WITHHELD_NOT_ASKED);
+  GTLS_RevocationReport r = report_of(x.S());
+  EXPECT_EQ(r.outcome[0].stapled, 0);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
+}
+
+/* Under soft fail with the client's leaf left unchecked (the store holds the
+ * root's CRL only), the identity is reported, and the tickets issued after it
+ * are bounded at the check's time plus the recheck interval: they resume as
+ * the client up to it and not past it. */
+TEST(PhaRevocation, ASoftCheckThatLeftTheLeafUncheckedBoundsTheTicketsByTheRecheck) {
+  PhaRx x;
+  x.store.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+  x.p.scfg.revocation_recheck = 900;
+  x.connect();
+  x.p.now = kNow + 100;
+  x.ask();
+  ASSERT_TRUE(x.p.connected()) << x.why();
+  EXPECT_EQ(status_of(x.S()), GTLS_CLIENT_AUTH_AUTHENTICATED);
+  GTLS_RevocationReport r = report_of(x.S());
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  const int64_t bound = kNow + 100 + 900;
+  EXPECT_EQ(x.S()->rev_bound, bound) << "the post-handshake check's time, not the handshake's";
+  GTLS_Session * s = nullptr;
+  ASSERT_EQ(gtls_conn_session(x.C(), gtls_conn_session_count(x.C()) - 1, &s), GTLS_OK);
+  SessionPtr held(s);
+  for (int64_t at : {bound, bound + 1}) {
+    SCOPED_TRACE(at);
+    x.p.now = at;
+    ASSERT_EQ(x.p.again(s, at), GTLS_OK);
+    x.p.run();
+    ASSERT_TRUE(x.p.connected()) << x.why();
+    EXPECT_EQ(status_of(x.S()), at == bound ? GTLS_CLIENT_AUTH_AUTHENTICATED : GTLS_CLIENT_AUTH_NOT_REQUESTED);
+  }
+}
+
+/* A client that answers under request mode with no certificate declines;
+ * there is no chain to check, nothing is reported, and the policy does not
+ * run. */
+TEST(PhaRevocation, ADeclineUnderRequestChecksNothing) {
+  PhaRx x;
+  load_good(x.store);
+  x.p.ccfg.identities = nullptr;
+  x.p.ccfg.identity_count = 0;
+  x.connect();
+  const size_t had = gtls_conn_session_count(x.C());
+  x.ask(GTLS_CLIENT_AUTH_REQUEST);
+  ASSERT_TRUE(x.p.connected()) << x.why();
+  EXPECT_EQ(status_of(x.S()), GTLS_CLIENT_AUTH_DECLINED);
+  EXPECT_EQ(report_of(x.S()).summary, GTLS_REVOCATION_NOT_RUN);
+  EXPECT_EQ(x.policy.calls, 0);
+  EXPECT_EQ(Fetcher::wanted(x.S()), 0u);
+  EXPECT_EQ(gtls_conn_session_count(x.C()), had) << "no identity, so no ticket carries one";
+}
+
+/* What the wait's calls say once the connection has moved on without it: a
+ * local close leaves the wait to finish (the verdict is reported, and no
+ * ticket follows a close_notify); the peer's close_notify likewise; a failure
+ * drops it, after which nothing is wanted and the resume is FAILED. */
+TEST(PhaRevocation, TheWaitAfterACloseOrAFailure) {
+  for (int how = 0; how < 3; how++) {
+    SCOPED_TRACE(how == 0 ? "closed here" : how == 1 ? "closed by the peer" : "failed");
+    PhaRx x;
+    x.p.scfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    x.connect();
+    const size_t had = gtls_conn_session_count(x.C());
+    x.ask();
+    ASSERT_GE(Fetcher::wanted(x.S()), 1u);
+    if (how == 0) {
+      ASSERT_EQ(gtls_conn_close(x.S()), GTLS_OK);
+    } else if (how == 1) {
+      ASSERT_EQ(gtls_conn_close(x.C()), GTLS_OK);
+    } else {
+      const unsigned char junk[] = {0x17, 0x03, 0x03, 0x00, 0x20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+          16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+      size_t used = 0;
+      EXPECT_NE(gtls_conn_stream_feed(x.S(), junk, sizeof junk, x.p.now, &used), GTLS_OK);
+    }
+    x.p.run();
+    if (how == 2) {
+      ASSERT_TRUE(gtls_conn_is_failed(x.S()));
+      EXPECT_EQ(Fetcher::wanted(x.S()), 0u) << "the failure dropped the wait";
+      EXPECT_EQ(gtls_conn_revocation_resume(x.S(), x.p.now), GTLS_ERR_FAILED);
+      EXPECT_EQ(status_of(x.S()), GTLS_CLIENT_AUTH_PENDING);
+      continue;
+    }
+    if (how == 1) {
+      EXPECT_TRUE(gtls_conn_peer_closed(x.S()));
+    }
+    ASSERT_GE(Fetcher::wanted(x.S()), 1u) << "the wait outlives the close";
+    x.f.fetch(x.S());
+    EXPECT_EQ(gtls_conn_revocation_resume(x.S(), x.p.now + x.f.delay), GTLS_OK);
+    x.p.run();
+    EXPECT_FALSE(gtls_conn_is_failed(x.S())) << x.why();
+    EXPECT_EQ(Fetcher::wanted(x.S()), 0u);
+    EXPECT_EQ(status_of(x.S()), GTLS_CLIENT_AUTH_AUTHENTICATED);
+    EXPECT_EQ(report_of(x.S()).summary, GTLS_REVOCATION_CHECKED);
+    if (how == 0) {
+      EXPECT_EQ(gtls_conn_session_count(x.C()), had) << "no ticket after this end's close_notify";
+    }
+    EXPECT_EQ(gtls_conn_revocation_resume(x.S(), x.p.now), GTLS_ERR_INVALID) << "nothing waits now";
   }
 }
 

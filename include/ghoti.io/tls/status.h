@@ -64,13 +64,14 @@
  *   (::GTLS_StatusSetReport::must_staple_missed), as RFC 7633 section 4.3.2
  *   asks ("inform the administrator").
  * - **A client** staples its own identity's certificates, under TLS 1.3
- *   only, when the server's handshake CertificateRequest carried
- *   `status_request`, by the same rule (TLS 1.2 has no way for a client to
- *   staple, and nothing is stapled to an answer after the handshake). A
+ *   only, when the server's CertificateRequest carried `status_request`,
+ *   in the handshake or after it (post-handshake authentication), by the
+ *   same rule (TLS 1.2 has no way for a client to staple). A
  *   must-staple client leaf without a fresh response is reported and
  *   counted the same way; a server reports it and does not enforce it.
  *
- * What one handshake stapled is reported by ::gtls_conn_staple_report.
+ * What the last chain this end sent stapled is reported by
+ * ::gtls_conn_staple_report.
  */
 
 #ifndef GHOTI_IO_GTLS_STATUS_H
@@ -313,7 +314,9 @@ typedef struct GTLS_StapleReport {
   /**
    * Entries in @p entry: the chain this end sent, leaf first. 0 when it sent
    * none (yet): a resumed handshake, a client that sent no certificate, or
-   * one that has not sent its flight. The report, and the store's count of
+   * one that has not sent its flight. A client's answer to a request after
+   * the handshake replaces the report with its own once it is queued whole
+   * (an empty answer leaves 0). The report, and the store's count of
    * a missed must-staple, are written only once the whole flight that
    * carries the chain is built and queued (a server's through its
    * Finished, or under TLS 1.2 its ServerHelloDone; a client's through its

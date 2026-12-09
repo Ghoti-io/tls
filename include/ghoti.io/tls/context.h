@@ -851,9 +851,15 @@ typedef struct GTLS_ContextConfig {
    * session. Each holds the identifier (::GCERT_RevocationId) of every
    * certificate of the peer's path but the anchor, and a revocation bound:
    * the earliest time the evidence that decided the path stops being fresh
-   * (GTLS_RevocationOutcome::expires), and, when a certificate was left
-   * unchecked under ::GTLS_REVOCATION_SOFT, no later than the handshake's
-   * time plus ::revocation_recheck. A client's session also holds the
+   * (GTLS_RevocationOutcome::expires: a nextUpdate plus the clock skew,
+   * or for evidence with no nextUpdate its thisUpdate plus the policy's
+   * max_age), and, when a certificate was left unchecked under
+   * ::GTLS_REVOCATION_SOFT, no later than the check's time (the
+   * handshake's, a fetch's resume, or the post-handshake authentication's)
+   * plus ::revocation_recheck. A context that sets none of these settings
+   * still checks staples; it seals the bound and the identifiers only when
+   * that check decided a certificate from one, and then holds the session
+   * to them as any other. A client's session also holds the
    * earliest notAfter of the server's path. The ticket or session is bound
    * to these settings too (mode, scope, policy, local responders, limits,
    * fetching and ::revocation_recheck): one made under other settings, past
@@ -921,15 +927,18 @@ typedef struct GTLS_ContextConfig {
    */
   const GCERT_Limits * revocation_limits;
   /**
-   * Seconds a session stays resumable after a handshake that left a
+   * Seconds a session stays resumable after a check that left a
    * certificate in scope unchecked under ::GTLS_REVOCATION_SOFT: the
-   * revocation bound it seals is no later than the handshake's time plus
-   * this, after which a resumption is passed over and the full handshake
-   * checks again. 0, the default, is ::GTLS_REVOCATION_RECHECK_DEFAULT (an
-   * hour). At most ::GTLS_TICKET_LIFETIME_MAX (::GTLS_ERR_INVALID above
-   * it); a server's is also held to its own ticket lifetime
-   * (::ticket_lifetime): a longer interval is clamped to it, which changes
-   * nothing, since no ticket outlives its lifetime.
+   * revocation bound it seals
+   * is no later than the check's time plus this, after which a resumption
+   * is passed over and the full handshake checks again. 0, the default, is
+   * ::GTLS_REVOCATION_RECHECK_DEFAULT (an hour). At most
+   * ::GTLS_TICKET_LIFETIME_MAX (::GTLS_ERR_INVALID above it); a server's is
+   * also held to its own ticket lifetime (::ticket_lifetime): a longer
+   * interval is clamped to it, which changes nothing, since no ticket
+   * outlives its lifetime. The configuration fingerprint covers the value
+   * configured, not the clamp, so a changed ticket lifetime passes no
+   * identity ticket over.
    */
   uint32_t revocation_recheck;
   /** @} */

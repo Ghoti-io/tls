@@ -394,19 +394,35 @@ static int64_t rev_later(int64_t now, uint32_t seconds) {
   return now > INT64_MAX - (int64_t)seconds ? INT64_MAX : now + (int64_t)seconds;
 }
 
+/** 1 when @p report decided a certificate of @p p but the anchor from evidence. */
+static int rev_decided(const RevPath * p, const GTLS_RevocationReport * report) {
+  size_t i;
+
+  for (i = 0; i + 1u < p->n && i < report->count; i++) {
+    if (report->outcome[i].source != GCERT_SOURCE_NONE) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /**
- * Once the check has let the path through at @p now: what a ticket or a
- * session made on this connection seals of it (GTLS_Conn::rev_ready). For a
- * context whose check is not configured, no bound and no identifiers (a
- * session resumes as before revocation was sealed). For one whose check is,
- * the identifier of each certificate but the anchor, and the bound: the
- * earliest time the evidence that found a certificate good stops being
- * fresh, and, when a certificate in scope was left unchecked (soft fail),
- * no later than @p now plus the recheck interval. A certificate
- * ::gcert_revocation_id cannot identify leaves the connection nothing
- * resumable to make (GTLS_Conn::rev_unidentified); a failure of the call
- * for want of memory does too, since nothing about the path changes if it
- * is tried again.
+ * Once the check has let the path through at @p now (the check's time: the
+ * resume's after a fetch, and a post-handshake check's own): what a ticket
+ * or a session made on this connection seals of it (GTLS_Conn::rev_ready).
+ * For a context whose check is not configured and decided nothing (no
+ * staple), no bound and no identifiers (a session resumes as before
+ * revocation was sealed). Otherwise (GTLS_Conn::rev_seals), the identifier
+ * of each certificate but the anchor, and the bound: the earliest time the
+ * evidence that found a certificate good stops being fresh, and, when a
+ * certificate in scope was left unchecked (soft fail), no later than @p now
+ * plus the recheck interval. Evidence with no nextUpdate has an expiry
+ * too (certificate gives it thisUpdate plus the policy's max_age); a good
+ * outcome with none (expires 0), which certificate does not report, is
+ * bounded as an unchecked one rather than not at all. A certificate ::gcert_revocation_id cannot identify
+ * leaves the connection nothing resumable to make
+ * (GTLS_Conn::rev_unidentified); a failure of the call for want of memory
+ * does too, since nothing about the path changes if it is tried again.
  */
 static void rev_seal(GTLS_Conn * c, const RevPath * p, const GTLS_RevocationReport * report,
     int64_t now) {
@@ -417,15 +433,22 @@ static void rev_seal(GTLS_Conn * c, const RevPath * p, const GTLS_RevocationRepo
   size_t i;
 
   c->rev_ready = 1;
+  c->rev_seals = 0;
   c->rev_unidentified = 0;
   c->rev_id_count = 0;
   memset(c->rev_ids, 0, sizeof c->rev_ids);
   c->rev_bound = INT64_MAX;
-  if (!x->rev_configured) {
+  if (!x->rev_configured && !rev_decided(p, report)) {
     return;
   }
+  c->rev_seals = 1;
+  /* Neither arm can be taken: a validated path (GCERT_Chain) is the leaf,
+   * at most GCERT_X509_CHAIN_MAX intermediates and an anchor from the trust
+   * store, never the leaf alone, so rev_path makes it mid_count + 2 long
+   * and the identifiers fit GTLS_REV_IDS_MAX. Were one taken, nothing
+   * resumable is made rather than something sealed short. */
   if (p->n < 2u || p->n - 1u > GTLS_REV_IDS_MAX) {
-    c->rev_unidentified = 1; /* a path is at least a leaf and an anchor */
+    c->rev_unidentified = 1;
     return;
   }
   for (i = 0; i + 1u < p->n; i++) {
@@ -441,7 +464,11 @@ static void rev_seal(GTLS_Conn * c, const RevPath * p, const GTLS_RevocationRepo
     if (o->status == GCERT_OUTCOME_NOT_CHECKED) {
       continue; /* outside the check's scope */
     }
-    until = o->status == GCERT_OUTCOME_GOOD && o->expires != 0 ? o->expires : recheck;
+    if (o->status != GCERT_OUTCOME_GOOD) {
+      until = recheck; /* left unchecked, which only soft fail lets through */
+    } else {
+      until = o->expires != 0 ? o->expires : recheck; /* defensive: a good outcome always expires */
+    }
     if (until < bound) {
       bound = until;
     }

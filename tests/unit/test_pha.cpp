@@ -802,11 +802,6 @@ TEST(Pha, AContextThatIsNotTheRequests) {
   }
 }
 
-/* A request after the handshake carries no status_request (unlike the
- * handshake's), so a staple with the answer is an extension nobody asked
- * for (RFC 8446 section 4.4.2): unsupported_extension, before the chain is
- * even judged. The same staple with an extension the request did not ask
- * for and without one is the control. */
 /* The request asks for staples (status_request, empty), as the handshake's
  * does: a staple with the chain is taken with it, and judged once the
  * answer's Finished is in; here a CertificateVerify is due next either way. */
