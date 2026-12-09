@@ -548,32 +548,37 @@ def run_rev_case(case, echo, pems):
         if case.staple:
             srv += ["--ocsp-response", "/pki/rev-%s.ocsp" % case.staple]
         srv += case.theirs
-        out = tempfile.NamedTemporaryFile(prefix="gtls-gnutls-serv.", delete=False)
-        err = open(out.name + ".err", "w")
-        proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE] + srv,
-                                stdout=out, stderr=err)
+        fd, path = tempfile.mkstemp(prefix="gtls-gnutls-serv.")
+        os.close(fd)
         try:
-            if not base.wait_listening(port, proc):
-                return Outcome(False, "gnutls-serv did not start listening")
-            ours = [echo, "client", "--server-name", base.REV_NAME, "--time", now,
-                    "--ca", os.path.join(rev, "root.der")] + case.ours + ["127.0.0.1", str(port)]
+            so, se = base.open_streams(path)
+            with so, se:
+                proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount,
+                                         IMAGE] + srv, stdout=so, stderr=se)
             try:
-                r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
-                ours_text, rc = r.stdout + r.stderr, r.returncode
-            except subprocess.TimeoutExpired:
-                ours_text, rc = "(our client was still waiting)", 1
+                if not base.wait_listening(port, proc):
+                    return Outcome(False, "gnutls-serv did not start listening")
+                ours = [echo, "client", "--server-name", base.REV_NAME, "--time", now,
+                        "--ca", os.path.join(rev, "root.der")] + case.ours + ["127.0.0.1", str(port)]
+                try:
+                    r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+                    ours_text, rc = r.stdout + r.stderr, r.returncode
+                except subprocess.TimeoutExpired:
+                    ours_text, rc = "(our client was still waiting)", 1
+            finally:
+                subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            theirs = base.read_streams(path)
         finally:
-            subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            out.close()
-            err.close()
-        theirs = base.read_streams(out.name)
-        os.unlink(out.name)
-        os.unlink(out.name + ".err")
+            for p in (path, path + ".err"):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
         o = Outcome(rc == 0, "" if rc == 0 else ours_text.replace("\n", " ").strip(), ours_text, theirs)
         o.every = [base.parse_ours(ours_text, i) for i in range(len(re.findall(r"^ok suite=", ours_text, re.M)))]
         return o
@@ -661,37 +666,42 @@ def run_case(case, echo, pems):
             if case.client_auth == "require":
                 srv += ["--require-client-cert"]
         srv += case.theirs
-        out = tempfile.NamedTemporaryFile(prefix="gtls-gnutls-serv.", delete=False)
-        err = open(out.name + ".err", "w")
-        proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE] + srv,
-                                stdout=out, stderr=err)
+        fd, path = tempfile.mkstemp(prefix="gtls-gnutls-serv.")
+        os.close(fd)
         try:
-            if not base.wait_listening(port, proc):
-                return Outcome(False, "gnutls-serv did not start listening")
-            ours = [echo, "client", "--server-name", case.server_name, "--time", now,
-                    "--ca", os.path.join(PKI, case.kind + "-ca.der")]
-            if case.key_update:
-                ours += ["--key-update", "--expect", "hello\nhello"]
-            if case.resumed is not None:
-                ours += ["--resume"]
-            ours += base.ours_auth_args(case) + case.ours + ["127.0.0.1", str(port)]
+            so, se = base.open_streams(path)
+            with so, se:
+                proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount,
+                                         IMAGE] + srv, stdout=so, stderr=se)
             try:
-                r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
-                ours_text, rc = r.stdout + r.stderr, r.returncode
-            except subprocess.TimeoutExpired:
-                ours_text, rc = "(our client was still waiting)", 1
+                if not base.wait_listening(port, proc):
+                    return Outcome(False, "gnutls-serv did not start listening")
+                ours = [echo, "client", "--server-name", case.server_name, "--time", now,
+                        "--ca", os.path.join(PKI, case.kind + "-ca.der")]
+                if case.key_update:
+                    ours += ["--key-update", "--expect", "hello\nhello"]
+                if case.resumed is not None:
+                    ours += ["--resume"]
+                ours += base.ours_auth_args(case) + case.ours + ["127.0.0.1", str(port)]
+                try:
+                    r = subprocess.run(ours, capture_output=True, text=True, timeout=CASE_TIMEOUT)
+                    ours_text, rc = r.stdout + r.stderr, r.returncode
+                except subprocess.TimeoutExpired:
+                    ours_text, rc = "(our client was still waiting)", 1
+            finally:
+                subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            theirs = base.read_streams(path)
         finally:
-            subprocess.run([ENGINE, "rm", "-f", name], capture_output=True)
-            try:
-                proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            out.close()
-            err.close()
-        theirs = base.read_streams(out.name)
-        os.unlink(out.name)
-        os.unlink(out.name + ".err")
+            for p in (path, path + ".err"):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
         o = Outcome(rc == 0, "" if rc == 0 else ours_text.replace("\n", " ").strip(), ours_text, theirs)
         o.every = [base.parse_ours(ours_text, i) for i in range(len(re.findall(r"^ok suite=", ours_text, re.M)))]
         return o

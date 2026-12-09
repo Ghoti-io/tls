@@ -1038,7 +1038,10 @@ POLL = 0.1          # how often a wait looks again when no output has come
 
 
 def joined(out, err):
-    """A program's standard output, then its standard error: each whole, never one inside the other."""
+    """A program's standard output, then its standard error: each whole, never one inside the other.
+    For a transcript only, once the program has ended: the line break put after
+    an unfinished last line of stdout is not the program's, so a wait never
+    looks at this (Typist.wait_for gives each stream to its predicate apart)."""
     if out and err and not out.endswith("\n"):
         out += "\n"
     return out + err
@@ -1071,9 +1074,12 @@ class Typist:
     passed: never after a fixed delay, which a loaded machine outruns (a
     container that took longer than the delay to start had its input closed
     before its handshake was done). Its stdout and stderr are read apart and
-    shown as stdout then stderr (see open_streams), and a wait looks again
-    every POLL seconds as well as when output comes, for a condition outside
-    the output (a file the program writes after the last thing it prints)."""
+    shown as stdout then stderr (see open_streams); what a step waits for is
+    looked for in each stream on its own, never across the two, so neither
+    the order the streams are shown in nor a line still being written can
+    make it hold. A wait looks again every POLL seconds as well as when
+    output comes, for a condition outside the output (a file the program
+    writes after the last thing it prints)."""
 
     def __init__(self, cmd):
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1112,11 +1118,12 @@ class Typist:
             return self._text()
 
     def wait_for(self, ready, seconds=STEP_TIMEOUT):
-        """True once ready(output) holds; False when the process ended or the time ran out first."""
+        """True once ready(stdout) or ready(stderr) holds, each as written so far;
+        False when the process ended or the time ran out first."""
         end = time.time() + seconds
         with self.cv:
             while True:
-                if ready(self._text()):
+                if ready(self.out.decode("utf-8", "replace")) or ready(self.err.decode("utf-8", "replace")):
                     return True
                 left = end - time.time()
                 if self.eof or left <= 0:
@@ -1173,11 +1180,18 @@ def typist_problems():
                             % (took, seen))
     finally:
         shutil.rmtree(d, ignore_errors=True)
+    # A line still being written on stdout, beside output on stderr, is not seen as a whole line.
+    t = Typist(["sh", "-c", "printf 'hello' ; printf 'depth=0\\n' >&2; sleep 0.6; printf ' world\\n'"])
+    early = t.wait_for(line_seen("hello"), seconds=0.4)
+    t.finish(10)
+    if early:
+        problems.append("Typist: a line still being written was taken for a whole line")
     return problems
 
 
 def line_seen(word):
-    """Ready once a line that is exactly @p word has been printed: the echo of what was typed."""
+    """Ready once a line that is exactly @p word has been printed, its line break
+    included: the echo of what was typed. Each stream is looked at on its own."""
     pat = re.compile(r"(^|\n)%s\r?\n" % re.escape(word))
     return lambda t: pat.search(t) is not None
 
