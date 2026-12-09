@@ -19,7 +19,12 @@
 extern "C" {
 #include "../../src/client/client_internal.h"
 #include "../../src/core/core_internal.h"
+#include "../../src/status/status_internal.h"
 }
+
+#include <ghoti.io/certificate/crl.h>
+#include <ghoti.io/certificate/ocsp.h>
+#include <ghoti.io/certificate/revocation.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -1262,13 +1267,14 @@ inline int record_one(const uint8_t * data, size_t size) {
 
 /* ------------------------------------------------- the server and the client, as streams */
 
-inline Bytes read_data(const std::string & name) {
+/** A file of tests/data/@p sub. */
+inline Bytes read_test_file(const char * sub, const std::string & name) {
 #ifdef GTLS_TEST_DATA
   const std::string dir = GTLS_TEST_DATA;
 #else
   const std::string dir = "tests/data";
 #endif
-  std::ifstream in(dir + "/pki/" + name, std::ios::binary);
+  std::ifstream in(dir + "/" + sub + "/" + name, std::ios::binary);
   Bytes out;
   char buf[4096];
   while (in.read(buf, sizeof buf) || in.gcount() > 0) {
@@ -1278,6 +1284,59 @@ inline Bytes read_data(const std::string & name) {
     }
   }
   return out;
+}
+
+inline Bytes read_data(const std::string & name) {
+  return read_test_file("pki", name);
+}
+
+/**
+ * tests/data/revocation: OpenSSL's P-256 PKI (root, intermediate, leaves the
+ * intermediate signed) and its evidence, every response and list fresh at
+ * @p now, an hour after the latest of their thisUpdates.
+ */
+struct RevFixtures {
+  Bytes root, inter, leaf, leaf_pkcs8, staple_leaf, client_leaf;
+  Bytes leaf_good, staple_leaf_good, client_leaf_good, inter_good, root_crl, inter_crl;
+  int64_t now = 0;
+};
+
+inline const RevFixtures & rev_fixtures() {
+  static RevFixtures f;
+  static bool loaded = false;
+  if (!loaded) {
+    loaded = true;
+    auto rd = [](const char * name) {
+      Bytes b = read_test_file("revocation", name);
+      if (b.empty()) die("the revocation fixtures could not be read");
+      return b;
+    };
+    f.root = rd("root.der");
+    f.inter = rd("inter.der");
+    f.leaf = rd("leaf.der");
+    f.leaf_pkcs8 = rd("leaf.pkcs8");
+    f.staple_leaf = rd("staple-leaf.der");
+    f.client_leaf = rd("client-leaf.der");
+    f.leaf_good = rd("leaf-good.ocsp");
+    f.staple_leaf_good = rd("staple-leaf-good.ocsp");
+    f.client_leaf_good = rd("client-leaf-good.ocsp");
+    f.inter_good = rd("inter-good.ocsp");
+    f.root_crl = rd("root-empty.crl");
+    f.inter_crl = rd("inter-empty.crl");
+    int64_t latest = 0;
+    for (const Bytes * b : {&f.leaf_good, &f.staple_leaf_good, &f.client_leaf_good, &f.inter_good}) {
+      GCERT_Ocsp o;
+      if (gcert_ocsp_parse(b->data(), b->size(), &o) != GCERT_OK) die("a fixture's OCSP response");
+      latest = o.produced_at > latest ? o.produced_at : latest;
+    }
+    for (const Bytes * b : {&f.root_crl, &f.inter_crl}) {
+      GCERT_Crl c;
+      if (gcert_crl_parse(b->data(), b->size(), nullptr, &c) != GCERT_OK) die("a fixture's CRL");
+      latest = c.this_update > latest ? c.this_update : latest;
+    }
+    f.now = latest + 3600;
+  }
+  return f;
 }
 
 struct Pcg {
@@ -2613,6 +2672,142 @@ inline int client_stream_one(const uint8_t * data, size_t size) {
   return 0;
 }
 
+/* ------------------------------------------------------- the status store */
+
+/**
+ * A status store set with a response from the input. Input: a mode byte,
+ * then the OCSPResponse. Bits 0-1 of the mode pick the certificate and its
+ * issuer (rev_fixtures' leaf, must-staple leaf and client leaf, each the
+ * intermediate's, or the intermediate, the root's); bit 2 sets that
+ * certificate's good fixture response first; bits 3-5 move the clock from
+ * the fixtures' `now` (-2 days, -1 hour, 0, +1 hour, +2 days, +30 days,
+ * +10 years), or (7) to the first second the response is no longer sent,
+ * as a set of it at the fixtures' time reports (that time when the set
+ * refuses it); bits 6-7 the policy (the defaults; an age limit of an hour;
+ * nextUpdate required; a response bound of 600 bytes).
+ *
+ * Properties: the result is a documented one; on any result but GTLS_OK
+ * what was held for the certificate (whether, its status and thisUpdate) is
+ * as before, and the report's held is 0; on GTLS_OK the store holds exactly
+ * the bytes given, with the status, times and must-staple the set reported
+ * and a send window the report's freshness agrees with; a second set of the
+ * same bytes is GTLS_OK or MISMATCH (older is never claimed of the same
+ * thisUpdate); a removal leaves nothing held. Nothing leaks (the store is
+ * freed every run).
+ */
+inline int status_store_one(const uint8_t * data, size_t size) {
+  if (size < 1) {
+    return 0;
+  }
+  const RevFixtures & f = rev_fixtures();
+  const unsigned mode = data[0];
+  const uint8_t * body = data + 1;
+  const size_t len = size - 1;
+  const Bytes * certs[4] = {&f.leaf, &f.staple_leaf, &f.client_leaf, &f.inter};
+  const Bytes * issuers[4] = {&f.inter, &f.inter, &f.inter, &f.root};
+  const Bytes * goods[4] = {&f.leaf_good, &f.staple_leaf_good, &f.client_leaf_good, &f.inter_good};
+  const unsigned which = mode & 3u;
+  const Bytes & cert = *certs[which];
+  const Bytes & issuer = *issuers[which];
+  static const int64_t shifts[7] = {-2 * 86400, -3600, 0, 3600, 2 * 86400, 30 * 86400, 10 * 365 * 86400LL};
+  const unsigned clock = (mode >> 3) & 7u;
+  GCERT_RevocationPolicy rp;
+  gcert_revocation_policy_default(&rp);
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  GTLS_StatusPolicy policy;
+  std::memset(&policy, 0, sizeof policy);
+  switch ((mode >> 6) & 3u) {
+    case 1:
+      rp.max_age = 3600;
+      policy.revocation = &rp;
+      break;
+    case 2:
+      rp.require_next_update = 1;
+      policy.revocation = &rp;
+      break;
+    case 3:
+      lim.max_status_response_bytes = 600;
+      policy.limits = &lim;
+      break;
+    default:
+      break;
+  }
+  int64_t now = f.now;
+  if (clock < 7) {
+    now += shifts[clock];
+  } else {
+    GTLS_StatusStore * probe = nullptr;
+    GTLS_StatusSetReport pr;
+    if (gtls_status_store_new(nullptr, &probe) != GTLS_OK) die("a status store");
+    if (len != 0 && gtls_status_store_set(probe, cert.data(), cert.size(), issuer.data(), issuer.size(), body, len,
+                        &policy, f.now, &pr) == GTLS_OK) {
+      now = pr.send_until;   /* the response is usable here, and not sent */
+    }
+    gtls_status_store_free(probe);
+  }
+  GTLS_StatusStore * st = nullptr;
+  if (gtls_status_store_new(nullptr, &st) != GTLS_OK) die("a status store");
+  if ((mode & 4u) != 0 && gtls_status_store_set(st, cert.data(), cert.size(), issuer.data(), issuer.size(),
+                              goods[which]->data(), goods[which]->size(), nullptr, f.now, nullptr) != GTLS_OK) {
+    die("a fixture's good response was not stored");
+  }
+  auto held = [&](GTLS_StatusSetReport & r) {
+    std::memset(&r, 0x5a, sizeof r);
+    if (gtls_status_store_get_report(st, cert.data(), cert.size(), now, &r) != GTLS_OK) die("a report");
+    return r.held;
+  };
+  GTLS_StatusSetReport before;
+  const int held_before = held(before);
+  GTLS_StatusSetReport rep;
+  std::memset(&rep, 0x5a, sizeof rep);
+  const GTLS_Result r = gtls_status_store_set(st, cert.data(), cert.size(), issuer.data(), issuer.size(),
+      len == 0 ? nullptr : body, len, &policy, now, &rep);
+  if (r != GTLS_OK && r != GTLS_ERR_MISMATCH && r != GTLS_ERR_LIMIT && r != GTLS_ERR_INVALID && r != GTLS_ERR_OOM) {
+    die("a status store set gave an undocumented result");
+  }
+  GTLS_StatusSetReport after;
+  const int held_after = held(after);
+  if (r != GTLS_OK) {
+    if (rep.held != 0) die("a refused response was reported held");
+    if (held_after != held_before ||
+        (held_before && (after.status != before.status || after.this_update != before.this_update))) {
+      die("a refused response changed what was held");
+    }
+  } else {
+    if (rep.held != 1 || !held_after) die("a stored response was not held");
+    if (rep.status != GCERT_REVOCATION_GOOD && rep.status != GCERT_REVOCATION_REVOKED) {
+      die("a stored response is neither good nor revoked");
+    }
+    if (after.status != rep.status || after.this_update != rep.this_update || after.next_update != rep.next_update ||
+        after.send_from != rep.send_from || after.send_until != rep.send_until ||
+        after.refresh_at != rep.refresh_at || after.must_staple != rep.must_staple) {
+      die("what the store holds is not what the set reported");
+    }
+    if (!(rep.send_from < rep.send_until) || now >= rep.send_until || rep.refresh_at < rep.send_from ||
+        rep.refresh_at >= rep.send_until) {
+      die("a stored response's send window is not one");
+    }
+    if (after.fresh != (now >= rep.send_from && now < rep.send_until ? 1 : 0)) {
+      die("a held response's freshness disagrees with its window");
+    }
+    GTLS_StatusEntry * e = gtls_status_acquire(st, cert.data(), cert.size());
+    if (e == nullptr || e->len != len || std::memcmp(e->der, body, len) != 0) {
+      die("the store does not hold the bytes it was given");
+    }
+    gtls_status_release(st, e);
+    GTLS_StatusSetReport again;
+    const GTLS_Result r2 = gtls_status_store_set(st, cert.data(), cert.size(), issuer.data(), issuer.size(), body,
+        len, &policy, now, &again);
+    if (r2 != GTLS_OK || again.older) die("the same response set twice was not taken again");
+    if (gtls_status_store_remove(st, cert.data(), cert.size()) != GTLS_OK) die("a removal");
+    GTLS_StatusSetReport gone;
+    if (held(gone)) die("a removed response is still held");
+  }
+  gtls_status_store_free(st);
+  return 0;
+}
+
 /* ------------------------------------------------- two endpoints and mutated bytes */
 
 struct PumpRandom {
@@ -2690,6 +2885,21 @@ struct PumpRandom {
  * it, to sign with). In a TLS 1.2 resume run bit 2 does the same for the
  * first handshake, and the resumed one (an abbreviated handshake, which has
  * no CertificateRequest) ends authenticated on both ends.
+ *
+ * Bit 5 of that last byte, in the pump (not a resume run) under either
+ * version, checks the server's path for revocation under hard fail: the
+ * server presents the P-256 leaf and intermediate of tests/data/revocation
+ * (rev_fixtures; a TLS 1.2 run picks the P-256 kind for its suites and
+ * groups), the client trusts that root, and every clock is the fixtures'.
+ * Without the fetch bit the server staples from a status store holding the
+ * leaf's and the intermediate's good responses, and the client's evidence
+ * store holds the root's CRL (a TLS 1.2 server staples the leaf alone).
+ * With it (bit 7 under TLS 1.3, bit 4 under TLS 1.2) the server staples
+ * nothing, the client fetches with an empty store, and the harness answers
+ * each want from the fixtures (the leaf's OCSP response, the root's CRL for
+ * the intermediate; anything else unavailable) and resumes the client,
+ * whose bytes meanwhile are held. An unmutated run ends with the client's
+ * report CHECKED, and the server's staple report SENT when it stapled.
  */
 inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (size < 1) {
@@ -2708,6 +2918,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   bool pha = false;            /* after the handshake, the server requires a certificate; the client has one */
   bool pha_declined = false;   /* after the handshake, the server requests one; the client has none */
   unsigned kind = 0;
+  bool rev = false;            /* the client checks the server's path for revocation */
+  bool rev_fetch = false;      /* ... fetching what it lacks, the server stapling nothing */
   if (size >= 3 && (size - 1) % 3 == 2) {
     const unsigned last = data[size - 1];
     tls12 = (last & 0x40u) != 0;
@@ -2716,6 +2928,11 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       server13 = (last & 0x80u) != 0;
       mtls = (last & 4u) != 0;
       mtls_declined = !resume && !mtls && (last & 8u) != 0;
+      rev = !resume && (last & 0x20u) != 0;
+      rev_fetch = rev && (last & 0x10u) != 0;
+      if (rev) {
+        kind = 1;   /* the fixtures' keys are P-256 */
+      }
     } else if (!resume) {
       mtls = (last & 1u) != 0;
       mtls_declined = !mtls && (last & 2u) != 0;
@@ -2724,6 +2941,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
         pha = (last & 8u) != 0;
         pha_declined = !pha && (last & 0x10u) != 0;
       }
+      rev = (last & 0x20u) != 0;
+      rev_fetch = rev && (last & 0x80u) != 0;
     } else {
       mode = last & 7u;
       no_early = (last & 8u) != 0;   /* the client offers early data and writes none */
@@ -2747,10 +2966,12 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (ed_leaf.empty() || ed_ca.empty() || ed_key.empty()) {
     die("the test certificates could not be read");
   }
-  const Bytes & leaf = tls12 ? pki12().leaf[kind] : ed_leaf;
-  const Bytes & ca = tls12 ? pki12().ca[kind] : ed_ca;
-  const Bytes & key_der = tls12 ? pki12().pkcs8[kind] : ed_key;
-  const char * host = tls12 ? pki12().name[kind] : "ed.example.com";
+  const RevFixtures * rf = rev ? &rev_fixtures() : nullptr;
+  const int64_t now = rev ? rf->now : 1700000000;
+  const Bytes & leaf = rev ? rf->leaf : tls12 ? pki12().leaf[kind] : ed_leaf;
+  const Bytes & ca = rev ? rf->root : tls12 ? pki12().ca[kind] : ed_ca;
+  const Bytes & key_der = rev ? rf->leaf_pkcs8 : tls12 ? pki12().pkcs8[kind] : ed_key;
+  const char * host = rev ? "example.test" : tls12 ? pki12().name[kind] : "ed.example.com";
   const size_t host_len = std::strlen(host);
   GCERT_TrustStore * store = nullptr;
   GCERT_Key * key = nullptr;
@@ -2764,10 +2985,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   gtls_context_config_default(&scfg);
   ccfg.trust = store;
   scfg.role = GTLS_ROLE_SERVER;
-  const void * chain[1] = {leaf.data()};
-  size_t lens[1] = {leaf.size()};
+  const void * chain[2] = {leaf.data(), rev ? rf->inter.data() : nullptr};
+  size_t lens[2] = {leaf.size(), rev ? rf->inter.size() : 0};
   const char * names[1] = {host};
-  GTLS_Identity id = {chain, lens, 1, key, names, 1};
+  GTLS_Identity id = {chain, lens, rev ? 2u : 1u, key, names, 1};
   scfg.identities = &id;
   scfg.identity_count = 1;
   static const char * const calpn[] = {"h2", "http/1.1"};
@@ -2851,10 +3072,35 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   lim.max_records_per_key = 6;
   ccfg.limits = &lim;
   scfg.limits = &lim;
+  /* Revocation: the client's evidence store, and the server's staples. */
+  GCERT_RevocationStore * revstore = nullptr;
+  GTLS_StatusStore * staples = nullptr;
+  if (rev) {
+    if (gcert_revstore_new(nullptr, nullptr, &revstore) != GCERT_OK) die("an evidence store");
+    if (!rev_fetch &&
+        gcert_revstore_add_crl(revstore, rf->root_crl.data(), rf->root_crl.size(), GCERT_STORE_LOADED, now,
+            nullptr) != GCERT_OK) {
+      die("the root's CRL");
+    }
+    ccfg.revocation_store = revstore;
+    ccfg.revocation_mode = GTLS_REVOCATION_HARD;
+    if (rev_fetch) {
+      ccfg.revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    } else {
+      if (gtls_status_store_new(nullptr, &staples) != GTLS_OK ||
+          gtls_status_store_set(staples, rf->leaf.data(), rf->leaf.size(), rf->inter.data(), rf->inter.size(),
+              rf->leaf_good.data(), rf->leaf_good.size(), nullptr, now, nullptr) != GTLS_OK ||
+          gtls_status_store_set(staples, rf->inter.data(), rf->inter.size(), rf->root.data(), rf->root.size(),
+              rf->inter_good.data(), rf->inter_good.size(), nullptr, now, nullptr) != GTLS_OK) {
+        die("the server's staples");
+      }
+      scfg.status_store = staples;
+    }
+  }
   GTLS_TicketKey ticket_key;
   std::memset(&ticket_key, 0x6c, sizeof ticket_key);
-  ticket_key.not_before = 1699990000;
-  ticket_key.not_after = 1700100000;
+  ticket_key.not_before = now - 10000;
+  ticket_key.not_after = now + 100000;
   scfg.ticket_keys = &ticket_key;      /* every pump server issues tickets; resume mode uses one */
   scfg.ticket_key_count = 1;
   /* Early data on both sides: the tickets carry an allowance, and a resuming
@@ -2903,7 +3149,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
         Bytes wire(p, p + n);
         (void)gtls_conn_stream_consume(pair[dir], n);
         size_t used = 0;
-        if (gtls_conn_stream_feed(pair[1 - dir], wire.data(), wire.size(), 1700000000, &used) != GTLS_OK) {
+        if (gtls_conn_stream_feed(pair[1 - dir], wire.data(), wire.size(), now, &used) != GTLS_OK) {
           die("the first handshake of a resume run failed");
         }
       }
@@ -2928,8 +3174,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   if (session != nullptr && (mode == 1 || mode == 4 || mode == 6)) {
     GTLS_ContextConfig scfg2 = scfg;
     std::memset(&ticket_key2, 0x6d, sizeof ticket_key2);
-    ticket_key2.not_before = 1699990000;
-    ticket_key2.not_after = 1700100000;
+    ticket_key2.not_before = now - 10000;
+    ticket_key2.not_after = now + 100000;
     if (mode == 1) {
       scfg2.ticket_keys = &ticket_key2;
       prefix = hostile_early;
@@ -2976,7 +3222,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   }
   note(c);
   note(s);
-  if (session != nullptr && gtls_conn_set_session(c, session, 1700000000) != GTLS_OK) die("set session");
+  if (session != nullptr && gtls_conn_set_session(c, session, now) != GTLS_OK) die("set session");
   if (gtls_conn_start(c) != GTLS_OK || gtls_conn_start(s) != GTLS_OK) die("start");
   note(c);
   note(s);
@@ -3024,11 +3270,39 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   }
   size_t sent[2] = {0, 0};
   GTLS_Conn * ends[2] = {c, s};
+  /* A client waiting for its fetches is answered from the fixtures and resumed. */
+  int suspensions = 0;
+  auto answer_wants = [&]() {
+    const GTLS_RevocationWant * wants = nullptr;
+    size_t count = 0;
+    if (gtls_conn_revocation_wanted(c, &wants, &count) != GTLS_OK) die("the wants");
+    if (count == 0) return;
+    if (!rev_fetch) die("a client that does not fetch was suspended");
+    suspensions++;
+    for (size_t i = 0; i < count; i++) {
+      const Bytes cert(wants[i].cert, wants[i].cert + wants[i].cert_len);
+      GTLS_Result r;
+      if (cert == rf->leaf) {
+        r = gtls_conn_revocation_answer(c, i, GCERT_EVIDENCE_OCSP, rf->leaf_good.data(), rf->leaf_good.size());
+      } else if (cert == rf->inter) {
+        r = gtls_conn_revocation_answer(c, i, GCERT_EVIDENCE_CRL, rf->root_crl.data(), rf->root_crl.size());
+      } else {
+        r = gtls_conn_revocation_unavailable(c, i);
+      }
+      if (r != GTLS_OK) die("an answer within the bounds was not taken");
+    }
+    const GTLS_Result r = gtls_conn_revocation_resume(c, now);
+    note(c);
+    if (r != GTLS_OK && !gtls_conn_is_failed(c)) die("a resume failed without failing the connection");
+    if (r == GTLS_OK && gtls_conn_is_failed(c)) die("a connection failed on a resume that returned OK");
+    if (gtls_conn_revocation_wanted(c, &wants, &count) != GTLS_OK || count != 0) die("still waiting after a resume");
+  };
   if (messages) {
     /* The handshake by epoch, as QUIC carries it: every epoch's bytes, in
      * pieces of the feed size, a message completing within one call. */
     for (int round = 0; round < 30; round++) {
       bool moved = false;
+      if (rev_fetch) answer_wants();
       for (int dir = 0; dir < 2; dir++) {
         for (int e = 0; e < GTLS_EPOCH_COUNT; e++) {
           const unsigned char * p = nullptr;
@@ -3050,7 +3324,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
           GTLS_Conn * to = ends[1 - dir];
           for (size_t at = 0; at < wire.size() && !gtls_conn_is_failed(to);) {
             const size_t k = chunk == 0 ? wire.size() - at : std::min(chunk, wire.size() - at);
-            const GTLS_Result r = gtls_conn_feed(to, static_cast<GTLS_Epoch>(e), wire.data() + at, k, 1700000000);
+            const GTLS_Result r = gtls_conn_feed(to, static_cast<GTLS_Epoch>(e), wire.data() + at, k, now);
             note(to);
             if (r != GTLS_OK && !gtls_conn_is_failed(to)) die("feed failed without failing the connection");
             if (r == GTLS_OK && gtls_conn_is_failed(to)) die("connection failed on a call that returned OK");
@@ -3086,6 +3360,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   GTLS_Result stopped_with = GTLS_OK;
   for (int round = 0; round < 60 && !messages; round++) {
     bool moved = false;
+    if (rev_fetch) answer_wants();
     for (int dir = 0; dir < 2; dir++) {
       GTLS_Conn * from = ends[dir];
       GTLS_Conn * to = ends[1 - dir];
@@ -3115,7 +3390,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       while (at < wire.size() && !gtls_conn_is_failed(to)) {
         size_t k = chunk == 0 ? wire.size() - at : (wire.size() - at < chunk ? wire.size() - at : chunk);
         size_t used = 0;
-        GTLS_Result r = gtls_conn_stream_feed(to, wire.data() + at, k, 1700000000, &used);
+        GTLS_Result r = gtls_conn_stream_feed(to, wire.data() + at, k, now, &used);
         note(to);
         if (r != GTLS_OK && !gtls_conn_is_failed(to)) die("feed failed without failing the connection");
         if (r == GTLS_OK && gtls_conn_is_failed(to)) die("connection failed on a call that returned OK");
@@ -3261,6 +3536,18 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     (void)gtls_conn_close(c);
     (void)gtls_conn_close(s);
   }
+  if (rev && flips.empty()) {
+    GTLS_RevocationReport rr;
+    if (gtls_conn_revocation(c, &rr) != GTLS_OK || rr.summary != GTLS_REVOCATION_CHECKED) {
+      die("an unmutated revocation pump did not check the server's path");
+    }
+    if (suspensions != (rev_fetch ? 1 : 0)) die("an unmutated revocation pump did not wait once exactly when it fetched");
+    GTLS_StapleReport sr;
+    if (!rev_fetch && (gtls_conn_staple_report(s, &sr) != GTLS_OK || sr.count == 0 ||
+                          sr.entry[0].outcome != GTLS_STAPLE_SENT)) {
+      die("an unmutated revocation pump's server did not staple");
+    }
+  }
   for (int round = 0; round < 6; round++) {
     for (int dir = 0; dir < 2; dir++) {
       const unsigned char * p = nullptr;
@@ -3270,7 +3557,7 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
       Bytes wire(p, p + n);
       (void)gtls_conn_stream_consume(ends[dir], n);
       size_t used = 0;
-      (void)gtls_conn_stream_feed(ends[1 - dir], wire.data(), wire.size(), 1700000000, &used);
+      (void)gtls_conn_stream_feed(ends[1 - dir], wire.data(), wire.size(), now, &used);
       note(ends[1 - dir]);
     }
   }
@@ -3288,6 +3575,8 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
   gcert_key_free(ckey);
   gcert_trust_free(store);
   gcert_trust_free(cstore);
+  gtls_status_store_free(staples);
+  gcert_revstore_free(revstore);
   return 0;
 }
 

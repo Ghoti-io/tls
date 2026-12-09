@@ -34,6 +34,10 @@ for a few), then what the peer said: as it was for the record harnesses, and
 for fuzz_client as segments, a message to a segment, framed as that harness's
 TLS 1.2 mode says. The pump and the resuming pump get TLS 1.2 option bytes.
 
+The status-store seeds are tests/data/revocation's OCSP responses, OpenSSL's,
+behind the mode byte status_store_one reads; the pump's revocation seeds are
+option bytes alone (the fixtures are the harness's).
+
 A seed this does not write is stale: --check reports it, and a run removes it.
 
 The ticket seeds are the one place content is written here that no vector
@@ -269,7 +273,7 @@ def main():
     nst = simple["server.construct-a-newsessionticket-handshake-message.newsessionticket"]
     resumed = load("resumed")
     seeds = {"client": {}, "msg": {}, "server": {}, "stream": {}, "record": {}, "record12": {}, "pump": {},
-             "resume": {}, "session": {}}
+             "resume": {}, "session": {}, "status": {}}
 
     def flight(v, name, extra_initial):
         sh = v["server.construct-a-serverhello-handshake-message%s.serverhello" % ("@2" if extra_initial else "")]
@@ -1246,6 +1250,54 @@ def main():
     rs["mtls12-resumed-rsa"] = tls12(0x0f, 0x47)
     rs["mtls12-resumed-bytewise"] = tls12(0x2f, 0x44)
     rs["mtls12-resumed-flip-client-hello"] = tls12(0x0f, 0x44, flip(0, 100, 1))
+
+    # Revocation in the pump (pump_core): bit 5 of the last byte checks the
+    # server's path against tests/data/revocation's evidence, stapled from a
+    # status store; bit 7 (TLS 1.3) or bit 4 (TLS 1.2) has the client fetch it
+    # instead, held while it waits. Bit 2 is the message interface, bit 0 a
+    # client certificate as above.
+    pm = seeds["pump"]
+    pm["rev-stapled"] = bytes([0x0f, 0, 0x20])
+    pm["rev-stapled-bytewise"] = bytes([0x2f, 0, 0x20])
+    pm["rev-stapled-retry"] = bytes([0x1f, 0, 0x20])
+    pm["rev-stapled-messages"] = bytes([0x0f, 0, 0x24])
+    pm["rev-stapled-mtls"] = bytes([0x0f, 0, 0x21])
+    pm["rev-stapled-pha"] = bytes([0x0f, 0, 0x28])
+    pm["rev-stapled-flip-staple"] = bytes([0x0f]) + flip(1, 700, 1) + bytes([0, 0x20])
+    pm["rev-fetched"] = bytes([0x0f, 0, 0xa0])
+    pm["rev-fetched-threes"] = bytes([0x4f, 0, 0xa0])
+    pm["rev-fetched-messages"] = bytes([0x0f, 0, 0xa4])
+    pm["rev-fetched-flip-late"] = bytes([0x0f]) + flip(1, 1200, 1) + bytes([0, 0xa0])
+    pm["rev12-stapled"] = tls12(0x0f, 0x60)
+    pm["rev12-stapled-bytewise"] = tls12(0x2f, 0x60)
+    pm["rev12-stapled-flip-status"] = tls12(0x0f, 0x60, flip(1, 900, 1))
+    pm["rev12-fetched"] = tls12(0x0f, 0x70)
+    pm["rev12-fetched-mtls"] = tls12(0x0f, 0x74)
+    # The status store (status_store_one): bits 0-1 the certificate (leaf,
+    # must-staple leaf, client leaf, intermediate), bit 2 its good response set
+    # first, bits 3-5 the clock, bits 6-7 the policy.
+    rev = ROOT / "tests" / "data" / "revocation"
+    st = seeds["status"]
+    clock = 2 << 3   # the fixtures' own time
+    for name, mode in (("leaf-good", 0), ("leaf-revoked", 0), ("leaf-no-next-update", 0),
+                       ("staple-leaf-good", 1), ("staple-leaf-revoked", 1), ("staple-leaf-stale", 1),
+                       ("staple-leaf-delegated", 1), ("client-leaf-good", 2), ("client-leaf-revoked", 2),
+                       ("inter-good", 3)):
+        body = (rev / (name + ".ocsp")).read_bytes()
+        st[name] = bytes([mode | clock]) + body
+        st[name + "-over-good"] = bytes([mode | 4 | clock]) + body
+    body = (rev / "leaf-good.ocsp").read_bytes()
+    for i, shift in enumerate(("2days-early", "hour-early", "", "hour-late", "2days-late", "30days-late",
+                               "10years-late", "at-its-end")):
+        if shift:
+            st["leaf-good-" + shift] = bytes([i << 3]) + body
+    st["leaf-good-age-hour"] = bytes([clock | 0x40]) + body
+    st["leaf-no-next-update-required"] = bytes([clock | 0x80]) + (rev / "leaf-no-next-update.ocsp").read_bytes()
+    st["leaf-good-bound"] = bytes([clock | 0xc0]) + body
+    st["leaf-for-client"] = bytes([2 | clock]) + body
+    st["staple-leaf-stale-at-its-end"] = bytes([1 | (7 << 3)]) + (rev / "staple-leaf-stale.ocsp").read_bytes()
+    st["leaf-no-next-update-at-its-end"] = bytes([7 << 3]) + (rev / "leaf-no-next-update.ocsp").read_bytes()
+    st["empty"] = bytes([clock])
 
     bad = 0
     for kind, files in seeds.items():

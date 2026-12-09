@@ -1269,6 +1269,8 @@ rev-answer-copy-leaked	src/client/revocation.c	        gcu_allocator_free(c->all
 rev-hold-oom-unreported	src/client/revocation.c	  if (result != GTLS_OK) {\n    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);\n  }\n  return GTLS_OK;\n}\n\n/** 1 for a URL	  if (result != GTLS_OK) {\n    return GTLS_OK;\n  }\n  return GTLS_OK;\n}\n\n/** 1 for a URL	testRevsweep	Cases/RevSweep.FailingEachAllocationAcrossAFetchIsOomAndLeaksNothing/Tls13ServerChecks
 status-set-oom-entry-leaked	src/status/status.c	    if (e != NULL) {\n      gcu_allocator_free(s->allocator, e);\n    }\n    return GTLS_ERR_OOM;	    return GTLS_ERR_OOM;	testRevsweep	RevSweepStatusStore.FailingEachAllocationKeepsWhatWasHeldAndLeaksNothing
 rev-held-rec-dropped-unwiped	src/client/revocation.c	  gtls_buf_free(\&c->held_msg);\n  gtls_buf_free(\&c->held_rec);\n  c->held_charge = 0;	  gtls_buf_free(\&c->held_msg);\n  gcu_allocator_free(c->held_rec.allocator, c->held_rec.data);\n  c->held_rec.data = NULL;\n  c->held_rec.len = 0;\n  c->held_rec.cap = 0;\n  c->held_charge = 0;	testRevsweep	RevSweepWipe.RecordsHeldWhileSuspendedAndTheirDataAreWiped
+fuzz-rev-answers-not-passed	src/client/revocation.c	      a->der = w->answer[i].der;	      a->der = NULL;	testFuzzseeds	FuzzSeeds.EverySeedRunsCleanThroughItsHarness
+fuzz-status-stale-stored	src/status/status.c	  if (send_until <= send_from || now >= send_until) {	  if (send_until <= send_from) {	testFuzzseeds	FuzzSeeds.EverySeedRunsCleanThroughItsHarness
 PLANTS
 }
 

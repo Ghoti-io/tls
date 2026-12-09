@@ -1124,8 +1124,9 @@ $(eval $(call fuzz-rule,fuzz_pump,pump))
 $(eval $(call fuzz-rule,fuzz_stream,stream))
 $(eval $(call fuzz-rule,fuzz_resume,resume))
 $(eval $(call fuzz-rule,fuzz_session,session))
+$(eval $(call fuzz-rule,fuzz_status,status))
 
-FUZZERS := client msg server record record12 pump stream resume session
+FUZZERS := client msg server record record12 pump stream resume session status
 
 fuzz: $(addprefix fuzz-run-,$(FUZZERS)) ## Build and run every fuzzer
 

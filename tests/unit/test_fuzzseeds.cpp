@@ -76,6 +76,7 @@ const Harness kHarnesses[] = {
     {"pump", gtlsfuzz::pump_one, 25},
     {"resume", gtlsfuzz::resume_one, 65},
     {"session", gtlsfuzz::session_one, 34},
+    {"status", gtlsfuzz::status_store_one, 30},
 };
 
 /* The TLS 1.2 states, the client's and the server's. */
@@ -408,13 +409,14 @@ TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
     gtlsfuzz::pump_one(b.data(), b.size());
   }
   const unsigned pump_not = (1u << GTLS_STATE_S_WAIT_EOED) | (1u << GTLS_STATE_WAIT_CERT12) |
-      (1u << GTLS_STATE_WAIT_SKE) | (1u << GTLS_STATE_WAIT_SHD);
+      (1u << GTLS_STATE_WAIT_SKE);
   EXPECT_EQ(gtlsfuzz::visited(), kAllStates & ~pump_not)
       << "two real endpoints with a few flipped bytes visit every state of both roles and both versions "
          "(the ones a record-fed TLS 1.3 end passes through inside one call through the message "
-         "interface) but the three a TLS 1.2 client passes through inside the one record this library's "
-         "server sends its first flight in, and the one a server waits in for early data, which only a "
-         "resumption reaches (the resume harness does); missing "
+         "interface) but two of the three a TLS 1.2 client passes through inside the one record this "
+         "library's server sends its first flight in (the third, WAIT_SHD, is where a client that fetches "
+         "revocation evidence waits: it suspends at the ServerHelloDone), and the one a server waits in "
+         "for early data, which only a resumption reaches (the resume harness does); missing "
       << missing_states(gtlsfuzz::visited(), kAllStates & ~pump_not) << ", extra "
       << missing_states(kAllStates & ~pump_not, gtlsfuzz::visited());
   gtlsfuzz::visited() = 0;
