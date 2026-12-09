@@ -12,6 +12,13 @@
 # chain its staple revokes with bad_certificate (OpenSSL and this library send
 # certificate_revoked), and gnutls-serv will not load a revoked or stale
 # response unless told to ignore what it finds (--ignore-ocsp-response-errors).
+# Not a difference: status_request_v2 (RFC 6961), which this library leaves
+# out by decision (documentation/design.md, Revocation). GnuTLS 3.8.9 does
+# not speak it either: gnutls-cli --ocsp offers status_request alone, and
+# gnutls-serv, holding a staple, answers status_request_v2 offered alone
+# with no acknowledgment and no CertificateStatus, as
+# tools/oracle/probe-status-request-v2.py shows. No case can differ over it.
+#
 # The case in which this server staples nothing runs gnutls-cli without
 # --ocsp, because with --ocsp and no staple gnutls-cli would look for a
 # responder to fetch from, and the harness never fetches. For the same reason

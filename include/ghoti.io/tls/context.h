@@ -484,9 +484,14 @@ typedef struct GTLS_PeerChain {
    * ::GTLS_REVOCATION_NOT_RUN, this is the only way to see it): valid, like
    * @p der, until ::gtls_conn_free, and never changed after the check.
    * ::gtls_conn_peer_chain copies this pointer, not the report. NULL when no
-   * check ran: a resumed connection (bounded instead by what its full
-   * handshake's check sealed), a failure before the check, or a test's
-   * verdict in place of the chain check.
+   * check has decided: a resumed connection (bounded instead by what its full
+   * handshake's check sealed), a failure before the check, a test's verdict
+   * in place of the chain check, a check waiting for evidence the caller
+   * fetches (::gtls_conn_revocation_wanted), and one that stopped before it
+   * decided (its path or its run failed, or the connection failed while it
+   * waited). A report is never shown with no outcomes: when it is not NULL,
+   * it has one for every certificate of ::GTLS_PeerChain::path and the
+   * anchor.
    */
   const GTLS_RevocationReport * revocation;
 } GTLS_PeerChain;

@@ -960,7 +960,8 @@ Bytes status_request_ext(unsigned type, const std::vector<Bytes> & responders, c
 /* The server reads a ClientHello's status_request whole: more responders
  * than the parser keeps still asks (the list is not used), a status_type
  * other than ocsp does not ask, and bytes that do not parse are
- * decode_error. */
+ * decode_error. status_request_v2 (RFC 6961) alone does not ask either,
+ * under TLS 1.2 as under 1.3: a server holding a staple sends none. */
 TEST_P(Stapling, AClientHellosStatusRequestIsReadWhole) {
   const std::vector<Bytes> seventeen(GTLS_CH_STATUS_RESPONDERS_MAX + 1, Bytes{0xa2, 0x00});
   const Bytes truncated = ext_of(GTLS_EXT_STATUS_REQUEST, Bytes{1, 0x00});
@@ -972,6 +973,7 @@ TEST_P(Stapling, AClientHellosStatusRequestIsReadWhole) {
       {"seventeen responders", status_request_ext(1, seventeen, Bytes()), 1},
       {"a status_type that is not ocsp", status_request_ext(2, {}, Bytes()), 0},
       {"truncated", truncated, -1},
+      {"status_request_v2 alone", ext_of(GTLS_EXT_STATUS_REQUEST_V2, Bytes{0, 7, 2, 0, 4, 0, 0, 0, 0}), 0},
   };
   for (const Case & c : cases) {
     SCOPED_TRACE(c.name);

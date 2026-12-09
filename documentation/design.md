@@ -92,9 +92,10 @@ through the caller. A server checks a chain its client sends after the
 handshake the same way, and a resumed handshake, in either role, is bounded
 by what the full handshake's check sealed. See [Revocation](#revocation),
 which maps each clause.
-`status_request_v2` (RFC 6961), a "should" there for TLS 1.2, is left out
-by decision, with the reasons under Revocation (RFC 8446 section 4.4.2.1
-deprecates it).
+`status_request_v2` (RFC 6961), which NIST SP 800-52 Rev. 2 says a TLS
+1.2 server and client should use where their implementation has it
+(sections 3.4.2.5 and 4.4.2.5), is left out by decision, with the reasons
+under Revocation (RFC 8446 section 4.4.2.1 deprecates it).
 
 ## Layout
 
@@ -1186,6 +1187,8 @@ since there is no Certificate for it to follow.
 | 3.4.1.5 | a server supports `status_request` (OCSP stapling) | a server with a `status_store` staples each fresh response it holds, under TLS 1.2 the leaf's in a CertificateStatus and under TLS 1.3 every certificate's on its own entry (see OCSP stapling, below); without a store it staples nothing and says so in `gtls_conn_staple_report` |
 | 4.4.1.5 | a client offers `status_request` and uses the staples | every ClientHello offers it and the staples are checked; a server's TLS 1.3 CertificateRequest asks the client for its own |
 | Table 3-1 | the TLS feature `status_request` (must-staple) in a server certificate | enforced for the server's leaf, in every mode |
+| 3.4.2.5 | a TLS 1.2 server whose implementation has `status_request_v2` (RFC 6961) should support it (a "should") | **a departure, by decision** (below): not built. A TLS 1.2 client that offers `status_request_v2` alone gets no staple; one that also offers `status_request` gets the leaf's |
+| 4.4.2.5 | a TLS 1.2 client whose implementation has `status_request_v2` should offer it (a "should") | **a departure, by decision** (below): never offered. The status of a TLS 1.2 server's intermediates comes from the evidence store and fetching |
 
 What a client does when a certificate's status cannot be determined is
 `revocation_mode`'s: soft by default, so that a context that sets nothing
@@ -1209,10 +1212,23 @@ for, the status of intermediates, is covered by TLS 1.3's staple on each
 entry and, under TLS 1.2, by the evidence store and fetching. A client of
 this library never offers it and a server passes it over in a ClientHello
 (its flight is byte-identical with and without it), so no handshake fails
-for its absence. What remains: a TLS 1.2 client with no evidence store and
+for its absence; a TLS 1.2 client that offers it and not `status_request`
+gets no staple, as one that offers neither. What remains: a TLS 1.2 client with no evidence store and
 no fetching gets no status for an intermediate, which soft mode reports as
 unchecked (the caller can refuse it in `peer_policy`) and hard mode
 refuses; and a TLS 1.2 server staples its leaf only, as most servers do.
+
+That neither pinned oracle speaks it is measured:
+`tools/oracle/probe-status-request-v2.py` runs OpenSSL 3.5.7 and GnuTLS
+3.8.9, in the images the interop gates use, against a socket of its own.
+Asked for stapling (`s_client -status`, `gnutls-cli --ocsp`), each client's
+ClientHello carries `status_request` and not `status_request_v2`. Each
+server, holding a staple for its leaf, is sent three TLS 1.2 ClientHellos:
+offered `status_request` alone, it acknowledges it and sends a
+CertificateStatus (the control); offered `status_request_v2` alone, its
+ServerHello acknowledges nothing and no CertificateStatus follows; offered
+both, it answers `status_request` only. The script exits 1 if a control
+fails or either peer sends or acknowledges extension 17.
 
 ## OCSP stapling
 
@@ -2925,12 +2941,16 @@ across reads, and the runner wants exactly one.
 
 **Why the rest fail or are skipped.** Most failures and almost every skip
 are features this library does not have: TLS 1.0 and 1.1 (433
-of the 754 failures), DTLS and QUIC, RSA key exchange and CBC suites, client
-certificates, renegotiation, session-id resumption, early data on the
-server, Encrypted ClientHello, raw public keys, signed certificate timestamps, certificate
-compression, PAKE and external PSKs, ALPS, Channel ID, NPN, keying material
-exporters, and BoringSSL's own callbacks, compliance policies and
-workarounds. Some are policy: a server chooses its identity by
+of the 754 failures), DTLS and QUIC, RSA key exchange and CBC suites,
+renegotiation, session-id resumption, Encrypted ClientHello, raw public
+keys, signed certificate timestamps, certificate compression, PAKE and
+external PSKs, ALPS, Channel ID, NPN, keying material exporters, and
+BoringSSL's own callbacks, compliance policies and workarounds. Client
+certificates (in both roles) and early data on the server are built; their
+tests that are skipped ask for TLS 1.0 or 1.1 or for one of BoringSSL's own
+options (a client certificate kept only as its SHA-256, a callback the API
+does not have, a reason for refusing early data it does not report), and
+those that fail are named one by one in `tests/bogo/reasons.txt`. Some are policy: a server chooses its identity by
 `server_name` alone, the default otherwise, never by suite or signature
 algorithm among several; a TLS 1.2 peer must offer extended master secret
 (RFC 7627 section 5.4 lets it be required); SHA-1 signatures are neither
