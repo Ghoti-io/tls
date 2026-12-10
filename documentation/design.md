@@ -2833,6 +2833,15 @@ X25519/X25519MLKEM768`) completes on X25519 from its second share without a
 retry, and a default server meeting an `s_client` that shares X25519 alone
 but lists X25519MLKEM768 retries into the hybrid. Every default case
 (`default-*`) must settle on X25519MLKEM768, both stacks' first group.
+OpenSSL's own report of the group is read from the line that names the
+negotiated one ("Negotiated TLS1.3 group:", "Peer Temp Key:" or "Server
+Temp Key:", or an `s_server`'s "Shared groups:" when it was given one
+group), the name compared whole: "X25519" is a substring of
+"X25519MLKEM768", so a search for the name anywhere in the output could not
+tell a hybrid from its ECDH part. `--anchors` runs the matcher on both sides
+of that line. GnuTLS 3.8.9, as its image is built, lists no ML-KEM group, so
+the second population has no hybrid case; it becomes an oracle for them once
+the image is built with an ML-KEM provider (leancrypto).
 
 **Resumption is in the population, in both roles.** This library's server
 issues tickets under a key the example program draws, and a first `s_client`
