@@ -430,6 +430,30 @@ versions (the bound and the identifiers sealed in sessions and identity
 tickets, the session blob at version 4), and the revocation check of a chain
 sent after the handshake, with staples and fetching.
 
+**Built (2026-12-09, later):** revocation under the heavy gates, once, over
+the final code (GCC 16.2.0; clang 19.1.7 for the fuzzers): `make test` is
+1,667 tests in 45 binaries, fourteen of them skipping themselves where a
+role does not apply; ASan and UBSan, and Valgrind over all 45 binaries, are
+clean; ThreadSanitizer is clean with the evidence store and the status store
+shared under contention, and its two plants are caught, and the
+constant-time gate and its three plants hold, both measured before the last
+three fixes, none of which touches shared state or branches on a secret;
+every fuzzer replayed its seeds and then ran 300 seconds (61 million inputs,
+a new status-store harness and a revocation mode of the pump among them)
+without a trap, before the last fix, whose code `make test` runs every seed
+through; `controls.sh` catches every
+one of its 1,212 plants; coverage is 97.7% of 9,758 lines, every line never
+executed classified in `documentation/design.md`; the 32-bit and big-endian
+targets give the host's answers; and under wine 1,667 tests ran, all
+passing but the same fourteen. OpenSSL, GnuTLS, tlsfuzzer and BoGo give
+their pinned results (OpenSSL 361 cases, GnuTLS 235, tlsfuzzer 174 scripts,
+BoGo 938 passing). The pass found two defects, each fixed with a test: a
+post-handshake message longer than a record (a CertificateRequest with a
+long list of authorities, or a Certificate with a long chain) went out as
+one oversized record, and the issuer named for an indirect CRL's signer that
+is elsewhere on the path than the next certificate was none, or could be
+the wrong one.
+
 **Not built, in the order they are planned:** the `http`
 adapter; QUIC
 hardening and DTLS. Left out of TLS 1.2 by decision, with the reasons in
