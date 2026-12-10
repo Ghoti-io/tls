@@ -1719,11 +1719,14 @@ share, the server's share and both secrets cannot disagree about it.
 | A ciphertext of the wrong length | client | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | Any other failure to decapsulate (the decapsulation key's own hash check, FIPS 203 section 7.3) | client | `GTLS_ERR_INTERNAL` | `internal_error` |
 | The ECDH part: an X25519 key whose secret is all zero, a P-256 point not uncompressed or not on the curve | both | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
-| A ciphertext that does not decrypt | client | (none at the share) | `decrypt_error` at the server's `Finished` |
+| A ciphertext that does not decrypt | client | (none at the share) | over the record layer, `bad_record_mac` at the first encrypted record; on the message interface, `decrypt_error` at the server's `Finished` |
 
 The last row is not a check: ML-KEM's implicit rejection gives a key the
-server does not hold, so the handshake keys differ and the first record or
-the `Finished` fails, as for any key mismatch. The length of a share is the
+server does not hold, so the handshake keys differ, as for any key mismatch.
+A stream client opens the server's first encrypted record with keys the
+server did not seal it under, and fails there with `bad_record_mac`; a client
+on the message interface, whose handshake messages arrive already opened,
+fails at the `Finished` with `decrypt_error`. The length of a share is the
 only thing a client checks of the ciphertext itself, and the server's own
 encapsulation cannot fail on a well-formed key except for the generator.
 
@@ -1751,7 +1754,13 @@ encapsulation cannot fail on a well-formed key except for the generator.
   client lists is a hybrid, only a hybrid share is taken, and with none the
   server sends a HelloRetryRequest for that first group. A server whose list
   puts an ECDH group first keeps the general rule, so the client's X25519
-  share is taken at once. The tests run both orders.
+  share is taken at once. The tests run both orders. The rule has a cost: a
+  client that lists a hybrid but shares only a classical group (an explicit
+  list that starts with one, for instance) gets a HelloRetryRequest from a
+  default server, a round trip, and on a resumption the retry means early
+  data is refused (RFC 8446 section 4.2.10). That is the price of settling on
+  the hybrid whenever both ends have it, which is the point of listing it
+  first; a server that would rather not pay it lists an ECDH group first.
 - **TLS 1.2 never negotiates them.** A context without TLS 1.3 has the three
   ECDH groups by default and refuses a list that names a hybrid
   (`GTLS_ERR_INVALID`); a TLS 1.2 server passes over the hybrids in a
@@ -1800,10 +1809,13 @@ SecP256r1MLKEM768 ones. Sixteen pass: each role completing in it, a share
 truncated or padded, a low-order X25519 part and X25519's high bit, an
 encapsulation key not reduced mod q, a TLS 1.2 client refusing it, a default
 client and a default server negotiating it, a client configured with it alone, and
-one sharing it alongside a classical group. Two fail, by the share policy above: the runner lists
+one sharing it alongside a classical group. Two fail, by the share policy above, with the
+runner's own words "expected 2 key shares, but found 1": the runner lists
 X25519MLKEM768 after a classical group and expects a share for it in the
 first ClientHello, where this client shares only its first group (and the
-first ECDH group after a hybrid). Two are refused as configurations: a TLS
+first ECDH group after a hybrid). The explicit-list rule stays as built:
+RFC 8446 section 4.2.8 lets a client choose which groups it shares, and a
+server that wants the hybrid asks for it. Two are refused as configurations: a TLS
 1.2-only context with a hybrid in its list. The ML-KEM-1024 and two-hybrid
 tests name groups that are not built.
 
