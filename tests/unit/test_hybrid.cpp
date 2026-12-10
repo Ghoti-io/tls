@@ -348,6 +348,23 @@ TEST(HybridClientShares, SecP256r1MLKEM768IsThePointThenTheKeyAndSharesItsP256Ke
 
 /* ------------------------------------------------ the client, both groups */
 
+TEST(HybridClientShares, TwoHybridSharesInOneHelloAreRefused) {
+  /* One decapsulation key is kept, so one hybrid share is made. The share
+   * rule never asks for two; this is the guard should it ever be changed to. */
+  World w;
+  w.build();
+  const GTLS_Group two[2] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768};
+  std::vector<GTLS_KeyShare> shares(2);
+  EXPECT_EQ(gtls_conn_gen_shares(w.conn, two, 2, shares.data()), GTLS_ERR_INVALID);
+  EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
+  /* The control: a hybrid and an ECDH group are two shares. */
+  const GTLS_Group mixed[2] = {GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_X25519};
+  EXPECT_EQ(gtls_conn_gen_shares(w.conn, mixed, 2, shares.data()), GTLS_OK);
+  EXPECT_EQ(shares[0].pub_len, 1249u);
+  EXPECT_EQ(shares[1].pub_len, 32u);
+}
+
 TEST(HybridClient, EachGroupCompletesAgainstAServerWrittenFromTheDraft) {
   for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
     for (size_t chunk : {size_t(0), size_t(1), size_t(100)}) {

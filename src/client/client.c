@@ -753,25 +753,22 @@ static GTLS_Result hybrid_client_secret(GTLS_Conn * c, GTLS_Group group,
     const unsigned char * kx, size_t kx_len, unsigned char * out, size_t * out_len) {
   GTLS_Group ecdh = ecdh_group(group);
   size_t plen = ecdh_pub_len(ecdh);
-  size_t ct_len;
   size_t n = 0;
   GTLS_Result result;
 
-  if (kx_len < plen) {
+  /* One comparison of the whole: the ciphertext's length is the client's
+   * check, and a share shorter than its ECDH part fails it too. */
+  if (kx_len != GSEC_MLKEM768_CT_LEN + plen) {
     return GTLS_ERR_PROTOCOL;
   }
-  ct_len = kx_len - plen;
-  if (ct_len != GSEC_MLKEM768_CT_LEN) {
-    return GTLS_ERR_PROTOCOL; /* the ciphertext's length is the client's check */
-  }
-  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, ct_len), plen,
+  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, GSEC_MLKEM768_CT_LEN), plen,
       out + ecdh_at(group, GSEC_MLKEM768_SS_LEN), &n);
   if (result != GTLS_OK) {
     return result;
   }
   if (c->mlkem_dk == NULL ||
       gsec_mlkem768_decaps(c->mlkem_dk, GSEC_MLKEM768_DK_LEN,
-          kx + kem_at(group, plen), ct_len,
+          kx + kem_at(group, plen), GSEC_MLKEM768_CT_LEN,
           out + kem_at(group, n)) != GSEC_OK) {
     return GTLS_ERR_INTERNAL;
   }
