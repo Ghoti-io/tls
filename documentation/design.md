@@ -1764,8 +1764,14 @@ encapsulation cannot fail on a well-formed key except for the generator.
   test rather than overrunning the buffer.
 
 **Keys and randomness.** A client makes a fresh ML-KEM-768 key pair for each
-ClientHello, the second after a HelloRetryRequest included, and never reuses
-one (hybrid-design section 2). The key pair and the server's encapsulation
+key share it makes, and never uses one for a second share (hybrid-design
+section 2): a HelloRetryRequest that names a group gets a share, and a key
+pair, of its own. A HelloRetryRequest that names no group (one that carries
+only a cookie) is the exception, by RFC 8446 section 4.1.2: the second
+ClientHello repeats the first's key_share unchanged, so it carries the same
+encapsulation key and the client keeps the decapsulation key for it. That is
+one share sent twice, not a key pair reused for another; the tests pin both
+cases. The key pair and the server's encapsulation
 draw from the kernel generator inside `security`, not through this library's
 test seam for randomness, so a handshake in a hybrid group cannot be
 replayed byte for byte. The tests that pin a ClientHello byte for byte, the
@@ -1797,8 +1803,9 @@ tests name groups that are not built.
 allocated when a client makes a hybrid share, so a server, and a client that
 shares no hybrid, never carries it; a client that cannot allocate it fails
 with `GTLS_ERR_OOM`. It is wiped and freed wherever the ECDH private keys are
-wiped: once the ServerHello is read, when a HelloRetryRequest replaces the
-share, on failure and on free. Neither
+wiped: once the ServerHello is read, when a HelloRetryRequest that names a
+group replaces the share (one that carries only a cookie keeps it, with the
+share it repeats), on failure and on free. Neither
 part of the secret has a buffer of its own: the client decapsulates into,
 and computes its ECDH part into, the scratch area that holds an (EC)DHE
 secret, and the server encapsulates into its flight's, each part at its

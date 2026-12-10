@@ -598,6 +598,17 @@ TEST(HybridClientRetry, IntoEachHybrid) {
     ASSERT_EQ(shares.size(), 1u);
     EXPECT_EQ(shares[0].group, static_cast<unsigned>(c.into));
     EXPECT_EQ(shares[0].kx.size(), c.size);
+    /* A retry that names a group gets a fresh key pair (hybrid-design
+     * section 2): the second hello's encapsulation key is not the first's. */
+    std::vector<Share> first;
+    ASSERT_NO_FATAL_FAILURE(read_hello(ch, &first, &groups));
+    for (const Share & f : first) {
+      if (f.group != 0x11ec) continue;
+      Bytes ek1(f.kx.begin(), f.kx.begin() + kEk);
+      const size_t at = c.into == GTLS_GROUP_X25519MLKEM768 ? 0 : 65;
+      Bytes ek2(shares[0].kx.begin() + at, shares[0].kx.begin() + at + kEk);
+      EXPECT_NE(ek1, ek2) << c.into;
+    }
     w.drain(GTLS_EPOCH_INITIAL);
     s.accept_hello(ch2);
     ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK) << c.into;
@@ -607,6 +618,47 @@ TEST(HybridClientRetry, IntoEachHybrid) {
     EXPECT_EQ(gtls_conn_group(w.conn), c.into);
     EXPECT_TRUE(gtls_conn_retried(w.conn));
   }
+}
+
+TEST(HybridClientRetry, ACookieOnlyRetryResendsTheSameShares) {
+  /* RFC 8446 section 4.1.2: a HelloRetryRequest that names no group leaves
+   * the key_share as it was, so the second ClientHello carries the same
+   * encapsulation key and the client keeps the decapsulation key for it. */
+  World w;
+  w.build();
+  SimOptions o = w.server_options();
+  o.hrr = true;
+  o.hrr_group = GTLS_GROUP_NONE;
+  o.cookie = {0x01, 0x02, 0x03};
+  o.group = GTLS_GROUP_X25519;
+  SimServer s(o);
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  Bytes dk = held_dk(w.conn);
+  Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+  w.drain(GTLS_EPOCH_INITIAL);
+  s.accept_hello(ch);
+  ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.hrr_msg), GTLS_OK);
+  EXPECT_EQ(held_dk(w.conn), dk) << "kept for the share sent again";
+  Bytes ch2 = w.out(GTLS_EPOCH_INITIAL);
+  std::vector<Share> one, two;
+  std::vector<unsigned> groups;
+  ASSERT_NO_FATAL_FAILURE(read_hello(ch, &one, &groups));
+  ASSERT_NO_FATAL_FAILURE(read_hello(ch2, &two, &groups));
+  ASSERT_EQ(groups_of(two), (std::vector<unsigned>{0x11ec, 0x001d}));
+  ASSERT_EQ(one.size(), two.size());
+  for (size_t i = 0; i < one.size(); i++) {
+    EXPECT_EQ(one[i].kx, two[i].kx) << "share " << i << ": the same encapsulation and X25519 keys";
+  }
+  w.drain(GTLS_EPOCH_INITIAL);
+  s.accept_hello(ch2);
+  ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
+  EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+  EXPECT_FALSE(conn_holds(w.conn, dk));
+  for (const Bytes * m : {&s.ee_wire, &s.cert_msg, &s.cv_msg, &s.fin_msg}) {
+    ASSERT_EQ(w.feed(GTLS_EPOCH_HANDSHAKE, *m), GTLS_OK);
+  }
+  EXPECT_EQ(gtls_conn_group(w.conn), GTLS_GROUP_X25519);
+  EXPECT_TRUE(gtls_conn_retried(w.conn));
 }
 
 /* ------------------------------------------------------- the client's wipes */
