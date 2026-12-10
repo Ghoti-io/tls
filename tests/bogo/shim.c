@@ -2058,6 +2058,7 @@ static int io_write(Io * io, const unsigned char * data, size_t len) {
 typedef struct Run {
   const Args * args;
   GTLS_Session * session;     /* a client's: the latest one it was sent */
+  int64_t start;              /* the clock of connection 0, in Unix seconds */
 } Run;
 
 static int peer_cert_matches(const GTLS_Conn * conn, const char * path) {
@@ -2314,7 +2315,12 @@ static int run_connection(Run * run, int n) {
   int session_offered = 0;    /* a client: gtls_conn_set_session took the session */
   unsigned char early_got[EARLY_DATA_MAX];
   size_t early_len = 0;
-  int64_t now = (int64_t)time(NULL);
+  /* Connection n runs at the first connection's clock plus n resumption
+   * delays, not at the wall clock plus them: the runner asks for a session to
+   * be offered 19 s into a 20 s lifetime, and the wall clock moves on between
+   * connections, by a second or more on a loaded host, which put the offer
+   * past the lifetime. */
+  int64_t now = run->start;
   unsigned char id[8];
 
   if ((status = build_conf(a, n, 0, &c)) != 0 || (status = build_conf(a, n, 1, &retry)) != 0) {
@@ -2699,6 +2705,7 @@ int main(int argc, char ** argv) {
   }
   run.args = a;
   run.session = NULL;
+  run.start = (int64_t)time(NULL);
   for (int n = 0; n <= a->resume_count && status == 0; n++) {
     status = run_connection(&run, n);
   }

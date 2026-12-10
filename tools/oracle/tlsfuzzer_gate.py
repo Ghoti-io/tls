@@ -39,6 +39,13 @@ floor. Every other script in the image has a `notrun` line with the reason it
 does not apply, and the gate fails when the image has a script the list does
 not name either way.
 
+A script is stopped when it has printed nothing for QUIET_LIMIT seconds (a
+probe stopped answering), or, as a backstop, at SCRIPT_CAP. It is not stopped
+for being slow: the longest scripts take 800 to 1,000 seconds on an idle host
+and more under load, and they print as each probe ends (PYTHONUNBUFFERED, so
+the pipe does not hold the lines back). Each result line gives the script's
+longest silence, the margin QUIET_LIMIT has to keep.
+
 Client authentication runs the same way: a block whose server options ask for
 a client certificate (`--client-auth request|require`, or `--pha` for
 post-handshake authentication) gets the issuing CA by `@PKI@/<kind>-ca.der`,
@@ -94,7 +101,15 @@ ENGINE = base.ENGINE
 LIST = os.path.join(HERE, "tlsfuzzer-scripts.txt")
 IMAGE = os.environ.get("GHOTI_TLS_TLSFUZZER_IMAGE", "localhost/ghoti-tls-oracle-tlsfuzzer:51aad6e")
 PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
-SCRIPT_TIMEOUT = 1200
+# A script is stopped when it prints nothing for QUIET_LIMIT seconds, not when
+# it is slow. A wall-clock cap of 1200 s once did that job: the two `-n 0`
+# length scripts take 800 to 1,013 s on an idle host and were stopped at 1200 s
+# under ordinary load, every probe answering, which failed the gate for the
+# host's load. The longest silence measured in a whole run is printed with each
+# result; QUIET_LIMIT is set well above it. SCRIPT_CAP only ends a script that
+# keeps printing and never finishes.
+QUIET_LIMIT = 300
+SCRIPT_CAP = 4 * 3600
 SCRIPT_FLOOR = 174       # runs that must match their pins, every listed one
 PROBE_PASS_FLOOR = 62727 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
@@ -453,12 +468,78 @@ class Relay:
                     s.shutdown(socket.SHUT_WR)
                     break
                 held += d
-            t.join(SCRIPT_TIMEOUT)
+            t.join(SCRIPT_CAP)
         finally:
             s.close()
 
     def close(self):
         self.listener.close()
+
+
+_quiet = {}   # the longest silence of each script's last run, by key
+
+
+def run_watched(cmd, quiet=None, cap=None):
+    """(rc, output, longest silence in seconds) of @p cmd, stdout and stderr
+    together. The command is stopped, with rc 124 and a line saying why, when it
+    has printed nothing for @p quiet seconds or has run for @p cap."""
+    quiet = QUIET_LIMIT if quiet is None else quiet
+    cap = SCRIPT_CAP if cap is None else cap
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    chunks = []
+    started = time.time()
+    last = [started]
+    longest = [0.0]
+
+    def read():
+        while True:
+            d = p.stdout.read1(65536)
+            if not d:
+                break
+            now = time.time()
+            longest[0] = max(longest[0], now - last[0])
+            last[0] = now
+            chunks.append(d)
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    why = None
+    while p.poll() is None:
+        now = time.time()
+        if now - last[0] > quiet:
+            why = "(stopped: nothing printed for %d s)" % quiet
+        elif now - started > cap:
+            why = "(stopped: still running at %d s)" % cap
+        if why:
+            p.kill()
+            break
+        time.sleep(0.2)
+    p.wait()
+    reader.join(10)
+    longest[0] = max(longest[0], time.time() - last[0])
+    out = b"".join(chunks).decode("utf-8", "replace")
+    if why:
+        return 124, out + "\n" + why, longest[0]
+    return p.returncode, out, longest[0]
+
+
+def watch_problems():
+    """run_watched stops a command that goes quiet, and lets one that keeps
+    printing run past the quiet limit (checked against a local shell)."""
+    problems = []
+    rc, out, _ = run_watched(["sh", "-c", "echo a; sleep 5; echo b"], quiet=1, cap=30)
+    if rc != 124 or "nothing printed" not in out or "b" in out.split():
+        problems.append("run_watched: a command silent for 5 s under a 1 s limit was not stopped (rc %d, %r)"
+                        % (rc, out))
+    rc, out, longest = run_watched(["sh", "-c", "echo 1; sleep 0.7; for i in 2 3 4 5 6 7 8; do echo $i; sleep 0.3; "
+                                    "done"], quiet=1, cap=30)
+    if rc != 0 or out.split() != [str(i) for i in range(1, 9)] or not 0.5 < longest < 1:
+        problems.append("run_watched: a command printing for 2.8 s, never silent for 1 s, was stopped under a 1 s "
+                        "limit or its longest silence (0.7 s) misread (rc %d, %r, %.2f)" % (rc, out, longest))
+    rc, out, _ = run_watched(["sh", "-c", "i=0; while [ $i -lt 50 ]; do echo x; i=$((i+1)); sleep 0.1; done"],
+                             quiet=1, cap=1)
+    if rc != 124 or "still running" not in out:
+        problems.append("run_watched: a command printing for 5 s was not stopped at a 1 s cap (rc %d)" % rc)
+    return problems
 
 
 def run_entry(e, echo, relay=False, drop=()):
@@ -481,15 +562,11 @@ def run_entry(e, echo, relay=False, drop=()):
         if relay:
             via = Relay(port)
         cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", "%s:/pki:ro,z" % pems_dir(),
-               IMAGE, "python3",
+               "-e", "PYTHONUNBUFFERED=1", IMAGE, "python3",
                "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(via.port if via else port)] + e.args
         for probe in sorted(e.excludes):
             cmd += ["-e", probe]
-        try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT)
-            rc, out = r.returncode, r.stdout + r.stderr
-        except subprocess.TimeoutExpired as t:
-            rc, out = 124, (t.stdout or b"").decode("utf-8", "replace") + "\n(timed out)"
+        rc, out, _quiet[e.key] = run_watched(cmd)
     finally:
         if via is not None:
             via.close()
@@ -757,6 +834,7 @@ def main():
         problems += plant_problems(entries)
         problems += batching_problems(entries)
         problems += images_problems("tlsfuzzer")
+        problems += watch_problems()
         for p in problems:
             print("tlsfuzzer: %s" % p, file=sys.stderr)
         if not problems:
@@ -823,7 +901,8 @@ def main():
                 stats["passed"] += totals[1]
             if diff:
                 failures.append((e, diff))
-                print("DIFFERS  %-70s %.0fs" % (e.key, secs), flush=True)
+                print("DIFFERS  %-70s %.0fs, longest silence %.0fs" % (e.key, secs, _quiet.get(e.key, 0)),
+                      flush=True)
                 for d in diff:
                     print("           " + d)
                 tail = srv.strip().splitlines()[-15:]
@@ -832,7 +911,8 @@ def main():
                     print("             | " + l)
             else:
                 stats["clean" if not e.fails else "pinned"] += 1
-                print("%-8s %-70s %.0fs" % ("PASS" if not e.fails else "AS-PINNED", e.key, secs), flush=True)
+                print("%-8s %-70s %.0fs, longest silence %.0fs"
+                      % ("PASS" if not e.fails else "AS-PINNED", e.key, secs, _quiet.get(e.key, 0)), flush=True)
     run_all(chosen, args.echo, args.j, report)
     print()
     print("scripts: %d run, %d with every probe passing, %d failing only as pinned, %d differing"
