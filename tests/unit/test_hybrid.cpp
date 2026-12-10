@@ -118,7 +118,7 @@ std::vector<unsigned> groups_of(const std::vector<Share> & s) {
 /** A client's whole run against the simulated server in @p group, with @p tweak applied to its options. */
 GTLS_Result run_against(GTLS_Group group, std::vector<GTLS_Group> client_groups,
     const std::function<void(SimOptions &)> & tweak, World * keep = nullptr,
-    SimServer ** keep_server = nullptr) {
+    SimServer ** keep_server = nullptr, size_t chunk = 0) {
   World local;
   World & w = keep != nullptr ? *keep : local;
   if (!client_groups.empty()) {
@@ -130,7 +130,7 @@ GTLS_Result run_against(GTLS_Group group, std::vector<GTLS_Group> client_groups,
   o.group = group;
   if (tweak) tweak(o);
   SimServer * s = new SimServer(o);
-  GTLS_Result r = w.run(*s);
+  GTLS_Result r = w.run(*s, chunk);
   if (keep_server != nullptr) {
     *keep_server = s;
   } else {
@@ -372,7 +372,7 @@ TEST(HybridClient, EachGroupCompletesAgainstAServerWrittenFromTheDraft) {
       std::vector<GTLS_Group> list;
       if (g == GTLS_GROUP_SECP256R1MLKEM768) list = {g};
       SimServer * s = nullptr;
-      ASSERT_EQ(run_against(g, list, nullptr, &w, &s), GTLS_OK) << g << " chunk " << chunk;
+      ASSERT_EQ(run_against(g, list, nullptr, &w, &s, chunk), GTLS_OK) << g << " chunk " << chunk;
       std::unique_ptr<SimServer> owned(s);
       EXPECT_EQ(gtls_conn_group(w.conn), g);
       EXPECT_FALSE(gtls_conn_retried(w.conn));
@@ -440,8 +440,10 @@ TEST(HybridClient, AnEcdhPartTheCurveRefusesIsIllegalParameter) {
           [](Bytes & p) { std::fill(p.begin() + kCt, p.end(), 0); }},
       {"P-256 point off the curve", GTLS_GROUP_SECP256R1MLKEM768, [](Bytes & p) { p[64] ^= 1; }},
       {"P-256 point compressed form byte", GTLS_GROUP_SECP256R1MLKEM768, [](Bytes & p) { p[0] = 2; }},
-      {"P-256 point at infinity encoding", GTLS_GROUP_SECP256R1MLKEM768,
-          [](Bytes & p) { std::fill(p.begin(), p.begin() + 65, 0); }},
+      /* 0x04 then zeros: the uncompressed form, so it passes the form check
+       * and reaches the curve check, which (0, 0) fails. */
+      {"P-256 point uncompressed (0, 0)", GTLS_GROUP_SECP256R1MLKEM768,
+          [](Bytes & p) { std::fill(p.begin() + 1, p.begin() + 65, 0); p[0] = 4; }},
   };
   for (const Case & c : cases) {
     World w;
