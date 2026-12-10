@@ -1321,6 +1321,8 @@ hybrid-preferred	src/server/server.c	(hybrid_only \&\& !gtls_group_is_hybrid((un
 wipe-client-hybrid-partial	src/client/client.c	  (void)gsec_wipe(c->scratch.ecdhe, sizeof c->scratch.ecdhe);	  (void)gsec_wipe(c->scratch.ecdhe, 32);	testHybrid	HybridClientWipe.*
 wipe-server-hybrid-partial	src/server/server.c	  (void)gsec_wipe(c->scratch.flight.ecdhe, sizeof c->scratch.flight.ecdhe);	  (void)gsec_wipe(c->scratch.flight.ecdhe, 32);	testHybrid	HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout
 wipe-client-mlkem-dk	src/client/client.c	  (void)gsec_wipe(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk);\n		testHybrid	HybridClientWipe.*
+tls12-ske-hybrid-curve	src/client/client.c	  if ((ske.group != GTLS_GROUP_X25519 \&\& ske.group != GTLS_GROUP_SECP256R1 \&\&\n          ske.group != GTLS_GROUP_SECP384R1) ||\n      !offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	  if (!offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	testNegative12	*HybridCurve*
+hrr-group-already-shared	src/client/client.c	        share_sent(c, sh->group)) {	        (unsigned)c->share_groups[0] == sh->group) {	testHybrid	HybridClientRetry.ARetryForAGroupAlreadySharedIsIllegal
 PLANTS
 }
 

@@ -1690,7 +1690,7 @@ answers with a HelloRetryRequest, whose second ClientHello is the first with
 the key_share replaced by one share, for the group asked for, the cookie
 echoed before psk_key_exchange_modes (or last), and the padding recomputed. A
 HelloRetryRequest for a group the first ClientHello already sent a share for
-is `illegal_parameter` (RFC 8446 section 4.1.4), and so is a ServerHello in a
+is `illegal_parameter` (RFC 8446 section 4.2.8), and so is a ServerHello in a
 group it did not.
 
 ## Hybrid key exchange
@@ -1756,7 +1756,12 @@ encapsulation cannot fail on a well-formed key except for the generator.
   ECDH groups by default and refuses a list that names a hybrid
   (`GTLS_ERR_INVALID`); a TLS 1.2 server passes over the hybrids in a
   client's list when it picks its curve, and a TLS 1.2 client takes a
-  ServerKeyExchange only on X25519, P-256 or P-384.
+  ServerKeyExchange only on X25519, P-256 or P-384. That curve check is not
+  the only thing keeping the client's key in bounds: a key share holds up to
+  a hybrid's 1249 bytes and the ClientKeyExchange keeps 97, so the copy has a
+  length check of its own (`internal_error` should it ever fail), and the
+  plant that removes the curve check (`tls12-ske-hybrid-curve`) fails the
+  test rather than overrunning the buffer.
 
 **Keys and randomness.** A client makes a fresh ML-KEM-768 key pair for each
 ClientHello, the second after a HelloRetryRequest included, and never reuses

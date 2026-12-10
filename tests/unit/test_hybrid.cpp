@@ -460,7 +460,7 @@ TEST(HybridClientRetry, ARetryForAGroupAlreadySharedIsIllegal) {
       o.hrr = true;
       o.hrr_group = g;
     }, &w);
-    EXPECT_EQ(r, GTLS_ERR_PROTOCOL) << g << ": RFC 8446 section 4.1.4";
+    EXPECT_EQ(r, GTLS_ERR_PROTOCOL) << g << ": RFC 8446 section 4.2.8";
     EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_ILLEGAL_PARAMETER) << g;
   }
 }

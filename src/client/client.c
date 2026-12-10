@@ -1188,7 +1188,7 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
         ours = 1;
       }
     }
-    /* RFC 8446 section 4.1.4: a group the client did not list, or one it
+    /* RFC 8446 section 4.2.8: a group the client did not list, or one it
      * already sent a share for, is illegal_parameter. */
     if (!ours || !offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, sh->group) ||
         share_sent(c, sh->group)) {
@@ -2108,6 +2108,13 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
   result = gtls_conn_gen_share(c, (GTLS_Group)ske.group, &share);
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  /* A key share holds up to a hybrid's 1249 bytes, the ClientKeyExchange's
+   * copy an ECDH point's 97: only the curve check above keeps a hybrid out,
+   * so the copy is bounded here too rather than by that check alone. */
+  if (share.pub_len > sizeof c->kx12_pub) {
+    gtls_conn_wipe_kx(c);
+    return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
   }
   memcpy(c->kx12_pub, share.pub, share.pub_len);
   c->kx12_pub_len = share.pub_len;
