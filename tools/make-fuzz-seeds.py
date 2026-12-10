@@ -40,6 +40,17 @@ option bytes alone (the fixtures are the harness's).
 
 A seed this does not write is stale: --check reports it, and a run removes it.
 
+The hybrid seeds (X25519MLKEM768 and SecP256r1MLKEM768) need what no vector
+holds: a ServerHello with a 1120- or 1153-byte share for fuzz_client's hybrid
+client (options bits 6-7), and ClientHellos that list and share a hybrid for
+fuzz_server. Their ECDH parts are the RFC's keys (RFC 8448's X25519 keys, and
+the P-256 keys of its HelloRetryRequest trace); the ML-KEM parts are written
+here: an encapsulation key of all zeros, which passes FIPS 203's modulus check,
+and a ciphertext of SHA-256 output, which decapsulates (to a key the server
+does not hold) under whatever key pair the client drew. The ServerHello echoes
+the hybrid client's empty session id (a client without middlebox
+compatibility sends none).
+
 The ticket seeds are the one place content is written here that no vector
 holds: a ticket is sealed with a key the fuzz harness holds (session_one's, and
 server_one's), because no mutation of a byte can make an authentic one, and a
@@ -266,6 +277,50 @@ def segments12(records):
     return out
 
 
+HYBRID_CT = b"".join(hashlib.sha256(b"ghoti tls fuzz ciphertext %d" % i).digest() for i in range(34))[:1088]
+HYBRID_EK = bytes(1184)
+
+
+def hybrid_server_hello(random, group, share):
+    """A ServerHello for fuzz_client's hybrid client: TLS 1.3, AES-128-GCM, echoing its empty session id."""
+    exts = struct.pack(">HHH", 0x002b, 2, 0x0304)
+    exts += struct.pack(">HHHH", 0x0033, 4 + len(share), group, len(share)) + share
+    body = b"\x03\x03" + random + b"\x00" + b"\x13\x01\x00" + struct.pack(">H", len(exts)) + exts
+    return b"\x02" + struct.pack(">I", len(body))[1:] + body
+
+
+def with_groups_and_shares(record, groups, shares):
+    """The RFC's ClientHello record with its supported_groups and key_share replaced; every length fixed."""
+    hs = record[5:]
+    assert hs[0] == 1 and record[0] == 22
+    at = 4 + 2 + 32
+    at += 1 + hs[at]
+    at += 2 + struct.unpack(">H", hs[at:at + 2])[0]
+    at += 1 + hs[at]
+    ext_len = struct.unpack(">H", hs[at:at + 2])[0]
+    head, exts = hs[:at], hs[at + 2:at + 2 + ext_len]
+    assert at + 2 + ext_len == len(hs)
+    out = b""
+    seen = set()
+    i = 0
+    while i < len(exts):
+        t, n = struct.unpack(">HH", exts[i:i + 4])
+        body = exts[i + 4:i + 4 + n]
+        if t == 0x000a:
+            g = b"".join(struct.pack(">H", x) for x in groups)
+            body = struct.pack(">H", len(g)) + g
+        elif t == 0x0033:
+            e = b"".join(struct.pack(">HH", x, len(k)) + k for x, k in shares)
+            body = struct.pack(">H", len(e)) + e
+        seen.add(t)
+        out += struct.pack(">HH", t, len(body)) + body
+        i += 4 + n
+    assert {0x000a, 0x0033} <= seen
+    hs = head + struct.pack(">H", len(out)) + out
+    hs = hs[:1] + struct.pack(">I", len(hs) - 4)[1:] + hs[4:]
+    return record[:3] + struct.pack(">H", len(hs)) + hs
+
+
 def main():
     check = "--check" in sys.argv
     simple = load("simple-1rtt")
@@ -294,6 +349,27 @@ def main():
         return msgs
 
     msgs = flight(simple, "simple", False)
+
+    # fuzz_client's hybrid client (options bits 6-7): a ServerHello in each
+    # hybrid, alone and followed by the RFC's flight (whose keys it does not
+    # match), one with a share a byte short, and the default client answered
+    # in X25519.
+    sh_random = simple["server.construct-a-serverhello-handshake-message.serverhello"][6:38]
+    s_x25519 = simple["server.create-an-ephemeral-x25519-key-pair.public-key"]
+    s_p256 = hrr["server.create-an-ephemeral-p-256-key-pair.public-key"]
+    assert len(s_x25519) == 32 and len(s_p256) == 65 and s_p256[0] == 4
+    sh_11ec = hybrid_server_hello(sh_random, 0x11ec, HYBRID_CT + s_x25519)
+    sh_11eb = hybrid_server_hello(sh_random, 0x11eb, s_p256 + HYBRID_CT)
+    simple_flight = simple["server.send-handshake-record@2.payload"]
+    cl = seeds["client"]
+    cl["hybrid-x25519mlkem768-sh"] = bytes([0x40]) + segment(0, sh_11ec)
+    cl["hybrid-x25519mlkem768-whole"] = bytes([0x40]) + segment(0, sh_11ec) + segment(2, simple_flight)
+    cl["hybrid-x25519mlkem768-short-share"] = bytes([0x40]) + segment(0, hybrid_server_hello(
+        sh_random, 0x11ec, HYBRID_CT[:-1] + s_x25519))
+    cl["hybrid-p256mlkem768-sh"] = bytes([0x80]) + segment(0, sh_11eb)
+    cl["hybrid-p256mlkem768-whole"] = bytes([0x80]) + segment(0, sh_11eb) + segment(2, simple_flight)
+    cl["hybrid-default-sh"] = bytes([0xc0]) + segment(0, sh_11ec)
+    cl["hybrid-default-answered-x25519"] = bytes([0xc0]) + segment(0, hybrid_server_hello(sh_random, 0x001d, s_x25519))
     flight(hrr, "hrr", True)
     seeds["client"]["wrong-epoch"] = bytes([0]) + segment(2, simple["server.construct-a-serverhello-handshake-message.serverhello"])
 
@@ -482,6 +558,23 @@ def main():
     srv["retry-trace-bytewise"] = bytes([0x13]) + h_ch1 + h_ch2 + h_fin
     srv["unexpected-hello-after-flight"] = bytes([0]) + c_ch + c_ch
     srv["app-data-first"] = bytes([0]) + c_app
+
+    # ClientHellos that list and share each hybrid, to the default server,
+    # which lists both hybrids first; and one that lists X25519MLKEM768 but
+    # shares only X25519, which that server answers with a HelloRetryRequest.
+    c_x25519 = simple["client.create-an-ephemeral-x25519-key-pair.public-key"]
+    c_p256 = hrr["client.create-an-ephemeral-p-256-key-pair.public-key"]
+    assert len(c_x25519) == 32 and len(c_p256) == 65 and c_p256[0] == 4
+    srv["hybrid-x25519mlkem768-hello"] = bytes([0]) + with_groups_and_shares(
+        c_ch, [0x11ec, 0x001d], [(0x11ec, HYBRID_EK + c_x25519)])
+    srv["hybrid-p256mlkem768-hello"] = bytes([0]) + with_groups_and_shares(
+        c_ch, [0x11eb, 0x0017], [(0x11eb, c_p256 + HYBRID_EK)])
+    srv["hybrid-default-shape-hello"] = bytes([0]) + with_groups_and_shares(
+        c_ch, [0x11ec, 0x11eb, 0x001d, 0x0017, 0x0018], [(0x11ec, HYBRID_EK + c_x25519), (0x001d, c_x25519)])
+    srv["hybrid-listed-x25519-shared-hello"] = bytes([0]) + with_groups_and_shares(
+        c_ch, [0x11ec, 0x001d], [(0x001d, c_x25519)])
+    # A byte at a time (bit 1), so the flight is sent before the Finished fails.
+    srv["hybrid-x25519mlkem768-hello-and-finished"] = bytes([0x02]) + srv["hybrid-x25519mlkem768-hello"][1:] + c_fin
 
     # The server, fed the RFC's ClientHello with one field edited in place (the
     # lengths do not change): the paths a refusal takes.

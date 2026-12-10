@@ -233,7 +233,14 @@ inline GTLS_Result accept(void *, const GTLS_Conn *, const GTLS_CertificateMsg *
  * of [epoch][length high][length low][bytes]. Options: bit 0 picks the
  * HelloRetryRequest trace's ClientHello, bits 1-3 the feed size, bit 4 a
  * small message limit, bit 5 a TLS 1.2 client (see client12_one, where the
- * other bits are read as it says).
+ * other bits are read as it says), and bits 6-7, with bit 5 clear, a client
+ * that shares a hybrid: 1 X25519MLKEM768 and X25519, 2 SecP256r1MLKEM768 and
+ * P-256, 3 the default list. That client is started as a client starts, not
+ * from the RFC's hello, so a ServerHello's hybrid share reaches the client's
+ * checks of it. Its random and its ECDH keys come from the random seam,
+ * every draw 0x2a bytes, and it sends no session id; its ML-KEM key pair
+ * comes from the kernel inside `security`, which a fuzzer lives with (a
+ * ciphertext decapsulates under any key pair).
  */
 inline int client_one(const uint8_t * data, size_t size) {
   if (size < 1) {
@@ -249,6 +256,7 @@ inline int client_one(const uint8_t * data, size_t size) {
   }
   static const size_t chunks[8] = {0, 1, 2, 3, 5, 16, 100, 0};
   const size_t chunk = chunks[(opt >> 1) & 7u];
+  const unsigned hybrid = (opt >> 6) & 3u;
 
   GCERT_TrustStore * store = nullptr;
   if (gcert_trust_new(nullptr, nullptr, &store) != GCERT_OK) {
@@ -257,6 +265,12 @@ inline int client_one(const uint8_t * data, size_t size) {
   GTLS_ContextConfig cfg;
   gtls_context_config_default(&cfg);
   cfg.trust = store;
+  static const GTLS_Group x25519_hybrid[2] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519};
+  static const GTLS_Group p256_hybrid[2] = {GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1};
+  if (hybrid == 1 || hybrid == 2) {
+    cfg.groups = hybrid == 1 ? x25519_hybrid : p256_hybrid;
+    cfg.group_count = 2;
+  }
   GTLS_Limits lim;
   gtls_limits_default(&lim);
   if ((opt & 0x10u) != 0) {
@@ -273,13 +287,18 @@ inline int client_one(const uint8_t * data, size_t size) {
     die("context or connection");
   }
   Random rnd;
-  rnd.scalar = tr.p256;
+  rnd.scalar = hybrid != 0 ? Bytes() : tr.p256;
   gtls_conn_set_hooks(conn, Random::fn, &rnd, accept, nullptr);
   note(conn);
-  if (gtls_conn_start_raw(conn, tr.ch1.data(), tr.ch1.size(), tr.x25519.data()) != GTLS_OK) {
+  const GTLS_Result started = hybrid != 0 ? gtls_conn_start(conn)
+                                          : gtls_conn_start_raw(conn, tr.ch1.data(), tr.ch1.size(), tr.x25519.data());
+  if (started != GTLS_OK) {
     die("start");
   }
   note(conn);
+  if (hybrid != 0 && conn->mlkem_dk == nullptr) {
+    die("a hybrid client holds no decapsulation key");
+  }
 
   size_t at = 1;
   while (at + 3 <= size && !gtls_conn_is_failed(conn)) {

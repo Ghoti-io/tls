@@ -1777,7 +1777,15 @@ test seam for randomness, so a handshake in a hybrid group cannot be
 replayed byte for byte. The tests that pin a ClientHello byte for byte, the
 fuzzers that replay recordings, and the hellos sized to a buffer's capacity
 set the ECDH groups; the default ClientHello is pinned but for its 1184-byte
-key. The layouts are pinned against peers written from the draft rather than
+key. The client fuzz harness has a hybrid client of its own (options bits
+6-7: either hybrid, or the default list), whose ML-KEM key pair is the
+kernel's, since nothing it replays depends on it; its seeds are ServerHellos
+in each hybrid, alone, followed by a flight, and a byte short, and the server
+harness's are ClientHellos that list and share each hybrid, and one that lists
+X25519MLKEM768 and shares only X25519. `FuzzSeeds.EachHybridSeedReachesTheHybridCode`
+checks the state each reaches, past the ServerHello or to the server's flight;
+it was seen to fail on every client seed while their ServerHellos echoed a
+session id the client had not sent. The layouts are pinned against peers written from the draft rather than
 from this library: a simulated server that encapsulates and concatenates by
 the draft for the client, and ClientHellos built byte by byte, with the
 handshake secret recomputed from the draft's concatenation, for the server.

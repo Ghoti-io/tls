@@ -428,6 +428,48 @@ TEST(FuzzSeeds, EachHarnessAloneReachesItsOwnRolesStates) {
       << "a resumption with early data waits for EndOfEarlyData";
 }
 
+/* The hybrid seeds reach the hybrid code: the client's ServerHello seeds
+ * get past the ServerHello (the share was decapsulated and its ECDH part
+ * computed), the short share does not, and the server's hellos get a flight
+ * out, or a HelloRetryRequest for the hybrid listed but not shared. */
+TEST(FuzzSeeds, EachHybridSeedReachesTheHybridCode) {
+  struct Want {
+    const char * kind;
+    const char * seed;
+    unsigned reached;
+    unsigned not_reached;
+  };
+  const unsigned ee = 1u << GTLS_STATE_WAIT_EE;
+  const unsigned failed = 1u << GTLS_STATE_FAILED;
+  const Want wants[] = {
+      {"client", "hybrid-x25519mlkem768-sh", ee, failed},
+      {"client", "hybrid-p256mlkem768-sh", ee, failed},
+      {"client", "hybrid-default-sh", ee, failed},
+      {"client", "hybrid-default-answered-x25519", ee, failed},
+      {"client", "hybrid-x25519mlkem768-whole", ee | failed, 0},
+      {"client", "hybrid-p256mlkem768-whole", ee | failed, 0},
+      {"client", "hybrid-x25519mlkem768-short-share", failed, ee},
+      {"server", "hybrid-x25519mlkem768-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
+      {"server", "hybrid-p256mlkem768-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
+      {"server", "hybrid-default-shape-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
+      {"server", "hybrid-listed-x25519-shared-hello", 1u << GTLS_STATE_S_WAIT_CH2, failed},
+      {"server", "hybrid-x25519mlkem768-hello-and-finished", (1u << GTLS_STATE_S_WAIT_FIN) | failed, 0},
+  };
+  for (const Want & w : wants) {
+    const gtlsfuzz::Bytes b = read(gtlstest::data_dir() + "/../fuzz/corpus/" + w.kind + "/seed-" + w.seed);
+    ASSERT_GT(b.size(), 1u) << w.seed;
+    gtlsfuzz::visited() = 0;
+    if (std::string(w.kind) == "client") {
+      EXPECT_EQ(gtlsfuzz::client_one(b.data(), b.size()), 0) << w.seed;
+    } else {
+      EXPECT_EQ(gtlsfuzz::server_one(b.data(), b.size()), 0) << w.seed;
+    }
+    EXPECT_EQ(gtlsfuzz::visited() & w.reached, w.reached)
+        << w.seed << ": missing " << missing_states(gtlsfuzz::visited(), w.reached);
+    EXPECT_EQ(gtlsfuzz::visited() & w.not_reached, 0u) << w.seed;
+  }
+}
+
 TEST(FuzzSeeds, ByteFlipsAndTruncationsAtAStrideOfEveryStreamSeed) {
   size_t runs = 0;
   for (const Harness & h : kHarnesses) {
