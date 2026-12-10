@@ -992,17 +992,20 @@ most once: the rerun decides, and what it would want fetched next is left
 unchecked.
 
 *While suspended.* `gtls_conn_revocation_wanted` lists the wants, one for
-each certificate (depth 0) or delegated OCSP responder (depth 1) whose
-status is wanted, never the anchor's: at most three for each certificate,
-its own and two responders' (the one behind the answer the check reported,
-and the one behind a pending staple, which is named whatever decided the
-certificate):
+each certificate (depth 0), or delegated OCSP responder or CRL issuer
+(depth 1) whose status is wanted, never the anchor's: at most three for
+each certificate, its own and two signers' (the one behind the answer the
+check reported, and the one behind a pending staple, which is named
+whatever decided the certificate):
 
 - `position` in `GTLS_PeerChain::path`, `depth`, the certificate, and its
-  issuer: at depth 0 the next certificate of the path; at depth 1, the
-  responder's issuer when the next path certificate issued it, which it
-  always has for what the check can name here (it is given no pool of
-  other certificates), else none.
+  issuer: at depth 0 the next certificate of the path. At depth 1, for a
+  delegated responder, the next certificate above `position`, which issued
+  it; for an indirect CRL's issuer, which is found among the path's own
+  certificates (the check is given no pool of others) and can sit above or
+  below the certificate it speaks for, the path certificate next above that
+  issuer. The library finds the signer on the path by its bytes, so a
+  self-issued signer is never named as its own issuer.
 - At depth 0 the DER OCSP request (RFC 6960 section 4.1). It carries a
   nonce of `GCERT_OCSP_NONCE_LEN` bytes (RFC 8954) under
   `GTLS_REVOCATION_FETCH_NONCE`, under `require_nonce`, and when a locally

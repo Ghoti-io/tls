@@ -1255,6 +1255,79 @@ TEST(ClientFetchScripted, AnIndirectCrlSignerOnThePathIsADepthOneWantWithItsIssu
   EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
 }
 
+/* An indirect CRL whose issuer is on the path below the certificate it
+ * speaks for: leaf <- inter1 <- inter2 <- root, inter2's distribution
+ * point naming inter1 as its cRLIssuer, and the store holding inter1's
+ * indirect CRL, which does not list inter2. inter1 signs the list that
+ * decides inter2, and inter1's own status is a depth-1 want about inter2
+ * whose issuer is inter2 itself, at the want's own position: the search
+ * looked only above that position and gave NULL. */
+TEST(ClientFetchScripted, AnIndirectCrlSignerBelowItsCertificateIsADepthOneWantWithItsIssuer) {
+  auto ca = [](const std::string & subject, const std::string & issuer, unsigned char tag,
+                unsigned char signer, unsigned serial, std::vector<Bytes> exts) {
+    CertSpec c;
+    c.subject = subject;
+    c.issuer = issuer;
+    c.key_tag = tag;
+    c.signer_tag = signer;
+    c.ca = true;
+    c.serial = serial;
+    c.extra_exts = std::move(exts);
+    return make_cert(c);
+  };
+  /* cRLDistributionPoints: one DistributionPoint with only cRLIssuer [2],
+   * a directoryName [4] for inter1. */
+  const Bytes cdp = seq({oid(Bytes{0x55, 0x1d, 0x1f}),
+      tlv(0x04, seq({seq({tlv(0xa2, tlv(0xa4, cn_name("inter1")))})}))});
+  const Bytes inter2 = ca("inter2", "root", 6, 1, 21, {cdp});
+  const Bytes inter1 = ca("inter1", "inter2", 5, 6, 22, {revb::cdp_ext({kInterCrl})});
+  CertSpec l;
+  l.subject = "leaf";
+  l.issuer = "inter1";
+  l.key_tag = 3;
+  l.signer_tag = 5;
+  l.dns = "example.test";
+  l.has_eku = true;
+  l.eku_server = true;
+  l.serial = 23;
+  const Bytes leaf = make_cert(l);
+  /* inter1's CRL, marked indirect by its issuingDistributionPoint (critical,
+   * indirectCRL [4] TRUE), listing nothing. */
+  const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
+  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), Bytes{0x01, 0x01, 0xff},
+      tlv(0x04, seq({tlv(0x84, Bytes{0xff})}))});
+  const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name("inter1"), der_time(kNow - 3600),
+      der_time(kNow + kDay), tlv(0xa0, seq({idp}))});
+  Bytes sig(64);
+  ASSERT_EQ(gsec_ed25519_sign(seed_of(5).data(), tbs.data(), tbs.size(), sig.data()), GSEC_OK);
+  Bytes bits{0x00};
+  bits.insert(bits.end(), sig.begin(), sig.end());
+  const Bytes indirect = seq({tbs, alg, tlv(0x03, bits)});
+
+  Scripted t;
+  t.o.chain = {leaf, inter1, inter2};
+  revb::Store store;
+  store.crl(indirect);
+  t.w.cfg.revocation_store = store.store;
+  t.w.cfg.revocation_mode = GTLS_REVOCATION_SOFT;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.w.conn);
+  const GTLS_RevocationWant * signer = nullptr;
+  for (const GTLS_RevocationWant & x : w) {
+    if (x.depth == 1) {
+      ASSERT_EQ(signer, nullptr) << "one depth-1 want";
+      signer = &x;
+    }
+  }
+  ASSERT_NE(signer, nullptr) << w.size() << " wants";
+  EXPECT_EQ(signer->position, 2u) << "about inter2, whose list inter1 signs";
+  EXPECT_EQ(Bytes(signer->cert, signer->cert + signer->cert_len), inter1);
+  ASSERT_NE(signer->issuer, nullptr) << "inter2, which issued inter1, is on the path";
+  EXPECT_EQ(Bytes(signer->issuer, signer->issuer + signer->issuer_len), inter2);
+  ASSERT_EQ(signer->url_count, 1u);
+  EXPECT_EQ(std::string(signer->urls[0].url, signer->urls[0].len), kInterCrl);
+}
+
 /* A first run the budget cut short is not suspended: a delegated
  * responder's staple costs two verifications and the budget is one, so the
  * leaf is left unchecked for the limit, and a fetch would be for a check

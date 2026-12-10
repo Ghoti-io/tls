@@ -664,29 +664,31 @@ static int http_url(const char * url, size_t len) {
 }
 
 /**
- * The certificate that issued @p cert at depth 1: the first path certificate
- * above @p position whose subject matches @p cert's issuer under RFC 5280
- * section 7.1's name comparison. A delegated responder's is the next one;
- * an indirect CRL's signer that is itself on the path (certificate looks for
- * one among the path's certificates) has its own issuer further up.
+ * The certificate that issued @p cert at depth 1. An indirect CRL's signer
+ * is itself on the path (the check finds a CRL issuer only among the path's
+ * certificates), above or below the certificate it speaks for, and the
+ * path, validated, has its issuer next above it. A delegated responder is
+ * not on the path, and is issued by the CA that issued the certificate at
+ * @p position: the next one, whose subject certificate compared with the
+ * responder's issuer name when it chose the responder. The caller has
+ * checked that @p position is below the anchor.
  */
 static const GCERT_X509 * depth1_issuer(const RevPath * p, size_t position,
     const unsigned char * cert, size_t cert_len) {
   GCERT_X509 parsed;
   size_t j;
 
-  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK) {
-    return NULL;
-  }
-  for (j = position + 1u; j < p->n; j++) {
-    const GCERT_X509 * next = &p->path[j];
-
-    if (gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, next->subject,
-            next->subject_len) == GCERT_OK) {
-      return next;
+  for (j = 0; j < p->n; j++) {
+    if (p->path[j].der_len == cert_len && gsec_equal(p->path[j].der, cert, cert_len) == GSEC_OK) {
+      return j + 1u < p->n ? &p->path[j + 1u] : NULL;
     }
   }
-  return NULL;
+  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK ||
+      gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, p->path[position + 1u].subject,
+          p->path[position + 1u].subject_len) != GCERT_OK) {
+    return NULL;
+  }
+  return &p->path[position + 1u];
 }
 
 /**
