@@ -2281,11 +2281,12 @@ static GTLS_Result on_finished12(GTLS_Conn * c, const unsigned char * msg,
 }
 
 /**
- * Count one HelloRequest, during the handshake or after it: each costs its
- * sender nothing, so only so many are taken.
+ * Count one HelloRequest in @p count, during the handshake (ignored ones) or
+ * after it (refused attempts, which gtls_conn_renegotiation_attempts
+ * reports): each costs its sender nothing, so only so many of each are taken.
  */
-static GTLS_Result count_hello_request(GTLS_Conn * c) {
-  if (++c->renegotiations > c->limits.max_renegotiations) {
+static GTLS_Result count_hello_request(GTLS_Conn * c, unsigned * count) {
+  if (++*count > c->limits.max_renegotiations) {
     return gtls_conn_fail(c, GTLS_ERR_LIMIT, GTLS_ALERT_UNEXPECTED_MESSAGE);
   }
   return GTLS_OK;
@@ -2307,7 +2308,7 @@ static GTLS_Result on_post_handshake12(GTLS_Conn * c, unsigned type,
   if (result != GTLS_OK) {
     return gtls_conn_fail_parse(c, result);
   }
-  result = count_hello_request(c);
+  result = count_hello_request(c, &c->renegotiations);
   if (result != GTLS_OK) {
     return result;
   }
@@ -2320,16 +2321,19 @@ static GTLS_Result on_message12(GTLS_Conn * c, const unsigned char * msg,
   unsigned type = msg[0];
 
   if (type == GTLS_HS_HELLO_REQUEST && c->state != GTLS_STATE_CONNECTED) {
-    /* During the handshake, in every state (the server's Finished still to
-     * come included), it is ignored and is not part of the transcript (RFC
-     * 5246 section 7.4.1.1). Ignoring it costs nothing to send, so it counts
-     * against the same cap as the ones after the handshake. */
+    /* During the handshake, in every 1.2 state (the server's Finished still
+     * to come included), it is ignored and is not part of the transcript
+     * (RFC 5246 section 7.4.1.1). It asks for nothing that is not already
+     * under way, so it is no renegotiation attempt; ignoring it still costs
+     * nothing to send, so the ones ignored have a cap of their own, the same
+     * number. Before the ServerHello no version is settled and it is a
+     * message no 1.3 state takes: unexpected_message. */
     GTLS_Result result = gtls_msg_parse_hello_request(msg + 4, msg_len - 4u);
 
     if (result != GTLS_OK) {
       return gtls_conn_fail_parse(c, result);
     }
-    return count_hello_request(c);
+    return count_hello_request(c, &c->hello_requests_ignored);
   }
   switch (c->state) {
     case GTLS_STATE_WAIT_CERT12:

@@ -495,7 +495,8 @@ struct GTLS_Conn {
   int ticket12_acked;               /* the ServerHello acknowledged session_ticket: a client waits for NewSessionTicket, a server sends one */
   unsigned char kx12_pub[GTLS_KX_MAX]; /* the client's ECDHE public key, for its ClientKeyExchange */
   size_t kx12_pub_len;
-  unsigned renegotiations;          /* renegotiation attempts refused: a client's HelloRequests, during the handshake and after it; a server's ClientHellos after it */
+  unsigned renegotiations;          /* renegotiation attempts refused, after the handshake: a client's HelloRequests, a server's ClientHellos */
+  unsigned hello_requests_ignored;  /* HelloRequests a client ignored during its 1.2 handshake, under the same cap */
   unsigned noreneg_owed;            /* warnings no_renegotiation owed, waiting for room in the output */
 
   /* Early data. */

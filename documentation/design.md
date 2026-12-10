@@ -1957,9 +1957,12 @@ write or from `gtls_conn_close`, never a write that takes nothing for ever. A
 HelloRequest is answered with a warning `no_renegotiation` (owed until the
 next flush when the output has no room for it, never an internal error; and
 never under the key's last number, which is `close_notify`'s), up to
-`max_renegotiations` (default 4); past that the connection fails. The count,
-the handshake's ignored ones with the rest, is `gtls_conn_renegotiation_attempts`,
-as at a server. Under 1.2
+`max_renegotiations` (default 4); past that the connection fails. The count
+of those, `gtls_conn_renegotiation_attempts` as at a server, is of attempts
+after the handshake only: one ignored during the handshake (once the
+ServerHello has settled on 1.2; before it a HelloRequest is
+`unexpected_message`) asks for nothing not already under way, and those have
+a cap of their own, the same number. Under 1.2
 alert levels mean something, and a server may warn and go on: a warning-level
 alert of a type RFC 5246 section 7.2.2 and RFC 6066 leave to the warning
 level (`user_canceled`, `unrecognized_name`, and the certificate complaints
@@ -2105,7 +2108,9 @@ recommend refusing to renegotiate at all) and discarded unread, so
 that a malformed one costs its sender no more than a well-formed one, up to
 `max_renegotiations`, past which it is `GTLS_ERR_LIMIT` with
 `unexpected_message`. The count is readable, `gtls_conn_renegotiation_attempts`,
-from the feed that took the attempt on and after a failure, so a caller can end
+from the feed that delivered the attempt's last byte (once, however many
+feeds it came in) on, and after a failure (where it stops at the cap plus
+one), so a caller can end
 the connection at the first one where its own protocol forbids renegotiation:
 HTTP/2 over TLS 1.2 "MUST treat a TLS renegotiation as a connection error"
 (RFC 9113 section 9.2.1), and a refused attempt is the only renegotiation a
@@ -2477,10 +2482,10 @@ the server. The warning table and the state handlers have no such site.
 | A session without it is not resumed, stored or sealed | `server-resume12-ems`, `session12-ems`, `ticket12-ems-read`, `ticket12-seal-ems` | `Fallbacks12/ASessionWithoutExtendedMasterSecret`; `SessionBlob12.EachTls12RuleIsCheckedOnItsOwnUnderAValidDigest`; `Ticket12.AnAuthentic12StateTheSealerWouldNotHaveWrittenIsRefusedAtEveryLength`, `Ticket12.SealingRefusesA12StateItCannotEncode` |
 | The downgrade sentinel, read by the client (1.1's always, 1.2's by a dual client only) | `tls12-downgrade-sentinel`, `tls12-sentinel-tls11`, `tls12-sentinel-tls12`, `tls12-sentinel-gate` | `Failures12/Tls11SentinelToADualClient`, `/Tls11SentinelToATls12OnlyClient`, `/Tls12SentinelToADualClient`; `Failures12.TheTls12SentinelIsNoDowngradeForATls12OnlyClient` |
 | The downgrade sentinel, written by a dual server and not by a 1.2-only one | `server12-sentinel`, `server12-sentinel-only-dual` | `Matrix12Server.SentinelADualServerWritesItAndADualClientRefusesIt`, `Matrix12Server.NoSentinelFromA12OnlyServer` |
-| A HelloRequest: ignored in every handshake state and counted, answered with `no_renegotiation` after it (deferred at a full output, never on the key's last number), capped | `tls12-hello-request-ignored`, `tls12-hello-request-ignored-in-fin`, `tls12-hello-request-counted`, `tls12-no-renegotiation-warning`, `tls12-noreneg-deferred`, `tls12-noreneg-flushed`, `tls12-noreneg-not-last`, `tls12-renegotiation-cap` | `Records12.AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted`, `Records12.AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap`, `Records12.ANoRenegotiationTheOutputHasNoRoomForWaitsForTheNextFlush`, `Records12.NoNoRenegotiationTakesTheKeysLastRecordNumber` |
+| A HelloRequest: ignored in every handshake state under a cap of its own, answered with `no_renegotiation` after it (deferred at a full output, never on the key's last number), capped | `tls12-hello-request-ignored`, `tls12-hello-request-ignored-in-fin`, `tls12-hello-request-counted`, `tls12-no-renegotiation-warning`, `tls12-noreneg-deferred`, `tls12-noreneg-flushed`, `tls12-noreneg-not-last`, `tls12-renegotiation-cap` | `Records12.AHelloRequestInEveryHandshakeStateIsIgnored`, `Records12.HelloRequestsIgnoredDuringTheHandshakeHaveACapOfTheirOwn`, `Records12.AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap`, `Records12.ANoRenegotiationTheOutputHasNoRoomForWaitsForTheNextFlush`, `Records12.NoNoRenegotiationTakesTheKeysLastRecordNumber` |
 | A peer's warning `no_renegotiation` is fatal in both roles | `tls12-warning-no-renegotiation`, `server12-warning-no-renegotiation` (same edit as `tls12-warning-no-renegotiation`) | `Records12.AlertsUnderKeysFollowTheLevelRules`; `Server12ClientFlight.AWarningTheServerCanIgnoreIsIgnored` |
 | A server refuses a renegotiating ClientHello with a warning, up to a cap | `server12-renegotiation-refused`, `server12-renegotiation-cap`, `tls12-noreneg-after-flight` | `Server12After.AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap`, `Server12After.ARenegotiationInTheFeedThatFinishesWaitsForTheServersFlight` |
-| The count of refused attempts is kept and readable in both roles, from the first, during the handshake (a client's) and after a failure | `server12-renegotiation-counted`, `renegotiation-attempts-read`, `tls12-renegotiation-counted`, `renegotiation-attempts-read-client` (same edit as `renegotiation-attempts-read`) | `Server12After.TheCountOfAttemptsIsReadableFromTheFirst`, `Records12.TheCountOfHelloRequestsIsReadableDuringTheHandshakeAndAfterIt` |
+| The count of refused attempts is kept and readable in both roles, from the first and after a failure, and is of attempts after the handshake only (a client's ignored HelloRequests are not attempts) | `server12-renegotiation-counted`, `renegotiation-attempts-read`, `tls12-renegotiation-counted`, `tls12-ignored-not-attempts`, `renegotiation-attempts-read-client` (same edit as `renegotiation-attempts-read`) | `Server12After.TheCountOfAttemptsIsReadableFromTheFirst`, `Records12.OnlyHelloRequestsAfterTheHandshakeAreCountedAsAttempts` |
 | The key-usage limit: full handshake and resumed, in both roles, and the close it sends | `tls12-write-key-limit`, `resume12-write-key-limit`, `server12-write-key-limit`, `tls12-write-limit-close`, `tls12-seal-seq-limit`, `tls12-open-seq-limit` | `Records12.AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit`; `Resume12.ResumedTheClientsWriteKeyHasTheKeyUsageLimit`; `Server12After.TheKeyUsageLimitClosesTheServersSide`; `Record12.TheCounterAtItsLimit*` |
 | `renegotiation_info`: offered empty, required and empty from a server; the client's extension or SCSV required, its value empty, the answer sent | `tls12-hello-renegotiation-info`, `tls12-renegotiation-info-required`, `tls12-renegotiation-info-empty`, `server12-renegotiation-signal`, `server12-renegotiation-scsv`, `server12-renegotiation-empty`, `server12-hello-renegotiation-info` | `Handshake12.TheClientHelloOffersExtendedMasterSecretAndAnEmptyRenegotiationInfo`; `Failures12/NoRenegotiationInfo`, `/RenegotiationInfoNotEmpty`; `Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient`, `Matrix12Server.TheRenegotiationScsvAloneConnectsAndIsAnsweredWithTheExtension`; `Server12Hello.WhatA12HelloMustCarry` |
 | What the ServerKeyExchange signature covers (both randoms, the parameters), read and written | `tls12-ske-signature`, `tls12-ske-signed-randoms`, `tls12-ske-signed-client-random`, `tls12-ske-signed-server-random`, `tls12-ske-signed-params`, `server12-ske-signed-randoms`, `server12-ske-signed-client-random`, `server12-ske-signed-server-random`, `server12-ske-signed-params` | `Failures12/Sign*`; `Handshake12.EverySuiteGroupAndFittingSchemeOverEveryKeyKind`; `Server12Flight.ThisLibrarysClientAcceptsTheFlight` |

@@ -555,10 +555,11 @@ TEST(Records12, AHelloRequestDuringTheHandshakeIsIgnored) {
   EXPECT_TRUE(t.server->client_finished_ok);
 }
 
-TEST(Records12, AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted) {
+TEST(Records12, AHelloRequestInEveryHandshakeStateIsIgnored) {
   /* One ahead of the Certificate, one ahead of the server's ChangeCipherSpec,
    * one under the new keys ahead of its Finished (RFC 5246 section 7.4.1.1:
-   * ignored "while negotiating"), and so the cap of 4 has one left. */
+   * ignored "while negotiating"). Those are under a cap of their own, so
+   * after the handshake the cap of 4 on attempts is whole. */
   const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
   Run12 t("ed");
   t.c.limits.max_renegotiations = 4;
@@ -579,7 +580,9 @@ TEST(Records12, AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted)
   ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, t.server->finished_msg)), GTLS_OK)
       << "and left out of the transcript the Finished covers";
   ASSERT_TRUE(gtls_conn_is_connected(t.c.conn));
-  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK) << "the fourth";
+  for (int i = 0; i < 4; i++) {
+    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK) << i;
+  }
   EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_ERR_LIMIT) << "the fifth";
   EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
 }
@@ -927,10 +930,11 @@ TEST(Tls13Unchanged, ADualClientStillPrefersTls13) {
   EXPECT_EQ(gtls_conn_suite(p.c.conn), static_cast<uint16_t>(GTLS_SUITE_AES_128_GCM_SHA256));
 }
 
-TEST(Records12, TheCountOfHelloRequestsIsReadableDuringTheHandshakeAndAfterIt) {
-  /* The count the cap keeps, readable as each one is taken: the one in the
-   * server's first flight, one ahead of its ChangeCipherSpec, one ahead of
-   * its Finished, then after the handshake up to the cap and one past it. */
+TEST(Records12, OnlyHelloRequestsAfterTheHandshakeAreCountedAsAttempts) {
+  /* The ones ignored during the handshake (in the server's first flight,
+   * ahead of its ChangeCipherSpec, ahead of its Finished) ask for nothing
+   * not already under way and are not attempts; after it, each is answered
+   * and counted, readable as it is taken, up to the cap and one past it. */
   const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
   Run12 t("ed");
   t.c.limits.max_renegotiations = 4;
@@ -941,20 +945,55 @@ TEST(Records12, TheCountOfHelloRequestsIsReadableDuringTheHandshakeAndAfterIt) {
   EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 0u);
   t.server->accept_hello(t.c.take());
   ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 1u) << "the one in the first flight";
   ASSERT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_OK);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 2u);
   t.server->hold_finished = true;
   ASSERT_EQ(t.c.feed(t.server->accept_flight(t.c.take())), GTLS_OK);
   ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 3u);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 0u) << "three ignored, none counted";
   ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, t.server->finished_msg)), GTLS_OK);
   ASSERT_TRUE(gtls_conn_is_connected(t.c.conn));
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 3u) << "the handshake itself is none";
-  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 4u) << "after the handshake, answered and counted";
+  for (uint32_t i = 1; i <= 4; i++) {
+    SCOPED_TRACE(i);
+    ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK);
+    EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), i) << "answered and counted";
+  }
   EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_ERR_LIMIT);
   EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 5u) << "the one past the cap, after the failure";
+}
+
+TEST(Records12, HelloRequestsIgnoredDuringTheHandshakeHaveACapOfTheirOwn) {
+  /* Ignoring one costs its sender nothing, so only so many are ignored: the
+   * same number as the cap on attempts, counted apart from them. Under a
+   * cap of 2 the third, ahead of the server's Finished, fails the
+   * connection, and no attempt was counted. */
+  const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
+  Run12 t("ed");
+  t.c.limits.max_renegotiations = 2;
+  t.o.hello_request_in_flight = true;
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  t.server.reset(new Sim12Server(t.o));
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  ASSERT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_OK);
+  t.server->hold_finished = true;
+  ASSERT_EQ(t.c.feed(t.server->accept_flight(t.c.take())), GTLS_OK);
+  EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 0u);
+}
+
+TEST(Records12, AHelloRequestBeforeTheServerHelloIsUnexpectedAndNotCounted) {
+  /* Before the ServerHello nothing has settled on TLS 1.2, and no state that
+   * waits for one takes a HelloRequest. */
+  const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
+  Run12 t("ed");
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  (void)t.c.take();
+  EXPECT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_ERR_PROTOCOL);
+  EXPECT_EQ(gtls_conn_alert(t.c.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 0u);
 }
 
 int main(int argc, char ** argv) {

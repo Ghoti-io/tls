@@ -251,8 +251,8 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   `gtls_conn_set_session` before start; `gtls_conn_resumed` says what happened.
 - **What was negotiated**: `gtls_conn_suite`, `_group`, `_alpn`,
   `_server_name_acknowledged`, `_retried`, `_renegotiation_attempts` (the
-  TLS 1.2 requests to renegotiate refused so far, for a protocol that must
-  end the connection at the first); a server's `gtls_conn_server_name`
+  TLS 1.2 requests to renegotiate refused after the handshake so far, for a
+  protocol that must end the connection at the first); a server's `gtls_conn_server_name`
   (what the client sent) and `gtls_conn_identity` (which was chosen); a
   client's `gtls_conn_peer_certificate`.
 - **Results** are `GTLS_Result`: the suite's nine, and one per reason a

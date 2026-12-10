@@ -65,9 +65,9 @@
  * returns ::GTLS_ERR_LIMIT, and the caller makes a new connection. A
  * HelloRequest from the server is answered with a warning
  * `no_renegotiation` and the connection carries on, up to
- * ::GTLS_Limits::max_renegotiations, which also counts the ones ignored
- * during the handshake; a server answers a ClientHello after the handshake
- * the same way, under the same cap. Nothing renegotiates, and a server sends
+ * ::GTLS_Limits::max_renegotiations, which also caps, separately, the ones
+ * ignored during the handshake; a server answers a ClientHello after the
+ * handshake the same way, under the same cap. Nothing renegotiates, and a server sends
  * no session ticket after a TLS 1.2 handshake: its one ticket, when the
  * client asked for one, goes in the handshake (RFC 5077 section 3.3), and a
  * resumption sends none. TLS 1.2 gives
@@ -362,21 +362,32 @@ GTLS_API GTLS_Result gtls_conn_identity(const GTLS_Conn * conn, size_t * index);
 GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
 
 /**
- * @brief How many requests to renegotiate this connection has refused:
- * a client's HelloRequests, during the handshake and after it; a server's
- * ClientHellos after the handshake. Each was answered with a warning
- * `no_renegotiation` (RFC 5746 section 4.2, RFC 5246 section 7.2.2), or
- * during a client's handshake ignored, and the connection carried on.
+ * @brief How many requests to renegotiate this connection has refused
+ * after its handshake: a client's HelloRequests, a server's ClientHellos.
+ * Each was answered with a warning `no_renegotiation` (RFC 5746 section
+ * 4.2, RFC 5246 section 7.2.2), or with nothing once this end had sent
+ * `close_notify`, and the connection carried on. A HelloRequest a client
+ * ignores during its handshake asks for nothing not already under way and
+ * is not counted here (::GTLS_Limits::max_renegotiations caps those
+ * separately).
  *
  * It is the count ::GTLS_Limits::max_renegotiations caps, so a caller can act
  * on an attempt the library tolerates: HTTP/2 over TLS 1.2 must treat a
  * renegotiation as a connection error of type PROTOCOL_ERROR (RFC 9113
  * section 9.2.1), which a server does at the first, by reading this after
  * each feed that took a record. The attempt is counted, and readable here,
- * when the feed that delivered its last byte returns. The one past the cap
- * fails the connection (::GTLS_ERR_LIMIT, `unexpected_message`) and is
- * counted too, so a failed connection still reports what it took, never
- * more than the cap plus one. Not secret, so a failure does not wipe it.
+ * when the feed that delivered its last byte returns, once however many
+ * feeds its bytes came in. The one past the cap fails the connection
+ * (::GTLS_ERR_LIMIT, `unexpected_message`) and is counted too, so a failed
+ * connection still reports what it took, never more than the cap plus one;
+ * feeding a failed connection counts nothing more. Not secret, so a failure
+ * does not wipe it.
+ *
+ * Reading it after a feed sees every attempt that feed delivered, and
+ * nothing tells where among the feed's records each came: application data
+ * that followed an attempt in the same feed has already been decrypted and
+ * buffered for ::gtls_conn_read by then. A caller that must act before
+ * using anything sent after an attempt has to feed a record at a time.
  *
  * TLS 1.3 has no renegotiation and counts nothing (a HelloRequest or a
  * ClientHello after its handshake is `unexpected_message`), so this is 0 on

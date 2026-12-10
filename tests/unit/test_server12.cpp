@@ -1592,15 +1592,91 @@ TEST(Server12After, TheCountOfAttemptsIsReadableFromTheFirst) {
   EXPECT_EQ(gtls_conn_renegotiation_attempts(p.c.conn), 0u) << "the client was asked nothing";
 }
 
-TEST(Server12After, TheCountIsZeroUnderTls13AndForNull) {
+TEST(Server12After, FeedingAFailedConnectionCountsNothingMore) {
+  /* The one past the cap failed the connection and was counted: cap plus
+   * one. Whatever comes after is refused unread and leaves the count there. */
   std::unique_ptr<Cred> cred = file_cred("p256");
   Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.slimits.max_renegotiations = 1;
   ASSERT_EQ(p.build(), GTLS_OK);
   p.run();
   ASSERT_TRUE(p.connected());
-  EXPECT_EQ(gtls_conn_version(p.s.conn), 0x0304u);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 0u);
-  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.c.conn), 0u);
+  Bytes ch = Hello12().build12();
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_OK);
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_ERR_LIMIT);
+  ASSERT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 2u);
+  for (int i = 0; i < 3; i++) {
+    EXPECT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_ERR_FAILED);
+  }
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 2u) << "still the cap plus one";
+}
+
+TEST(Server12After, AClientHelloInPiecesIsCountedOnceOnItsLastByte) {
+  /* Fed a byte at a time, the record is whole, and the attempt counted,
+   * only at its last byte; then once. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  const Bytes wire = seal_as(p.c.conn, GTLS_CT_HANDSHAKE, Hello12().build12());
+  ASSERT_GT(wire.size(), 5u);
+  for (size_t at = 0; at < wire.size(); at++) {
+    size_t used = 0;
+    ASSERT_EQ(gtls_conn_stream_feed(p.s.conn, wire.data() + at, 1, p.now, &used), GTLS_OK) << at;
+    ASSERT_EQ(used, 1u) << at;
+    EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), at + 1 == wire.size() ? 1u : 0u) << at;
+  }
+  EXPECT_TRUE(gtls_conn_is_connected(p.s.conn));
+}
+
+TEST(Server12After, AnAttemptAfterTheServerHasClosedIsCountedAndNotAnswered) {
+  /* Once the server has sent close_notify it sends nothing more, the
+   * warning included; the attempt is still one, and still counted. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  ASSERT_EQ(gtls_conn_close(p.s.conn), GTLS_OK);
+  ASSERT_FALSE(stream_out(p.s.conn).empty()) << "the close_notify";
+  ASSERT_EQ(gtls_conn_stream_consume(p.s.conn, stream_out(p.s.conn).size()), GTLS_OK);
+  ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, Hello12().build12())), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 1u);
+  EXPECT_TRUE(stream_out(p.s.conn).empty()) << "no warning after close_notify";
+}
+
+TEST(Server12After, TheCountStaysZeroUnderTls13WhereAnAttemptIsUnexpected) {
+  /* TLS 1.3 has no renegotiation: a ClientHello after its handshake (to a
+   * server) and a HelloRequest (to a client), each sent under the
+   * application keys, is unexpected_message, and neither is counted. */
+  for (int to_server = 0; to_server < 2; to_server++) {
+    SCOPED_TRACE(to_server ? "a ClientHello to the server" : "a HelloRequest to the client");
+    std::unique_ptr<Cred> cred = file_cred("p256");
+    Pair p(*cred);
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected());
+    ASSERT_EQ(gtls_conn_version(p.s.conn), 0x0304u);
+    Endpoint & from = to_server ? p.c : p.s;
+    Endpoint & to = to_server ? p.s : p.c;
+    const Bytes msg = to_server ? HelloSpec().build() : Bytes{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
+    GTLS_Buf b;
+    gtls_buf_init(&b, nullptr, 1u << 20);
+    ASSERT_EQ(gtls_record_seal(&from.conn->sec.wr, GTLS_CT_HANDSHAKE, msg.data(), msg.size(), 0, &b), GTLS_OK);
+    const Bytes wire(b.data, b.data + b.len);
+    gtls_buf_free(&b);
+    EXPECT_EQ(give(p, to, wire), GTLS_ERR_PROTOCOL);
+    EXPECT_EQ(gtls_conn_alert(to.conn), GTLS_ALERT_UNEXPECTED_MESSAGE);
+    EXPECT_EQ(gtls_conn_renegotiation_attempts(to.conn), 0u);
+    EXPECT_EQ(gtls_conn_renegotiation_attempts(from.conn), 0u);
+  }
   EXPECT_EQ(gtls_conn_renegotiation_attempts(nullptr), 0u);
 }
 
