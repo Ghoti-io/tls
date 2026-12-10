@@ -98,6 +98,8 @@ const char * gtls_result_string(GTLS_Result result) {
       return "A stapled certificate status was unsatisfactory or missing";
     case GTLS_ERR_CERT_UNCHECKED:
       return "A certificate's revocation status could not be checked";
+    case GTLS_ERR_SERVER_NAME:
+      return "The client's server name was refused";
     case GTLS_RESULT_COUNT:
       break;
   }

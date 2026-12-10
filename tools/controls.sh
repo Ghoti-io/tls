@@ -136,6 +136,14 @@ sni-exact-first	src/server/server.c	    if (plen == hlen \&\& names_equal(pat, h
 sni-fallback	src/server/server.c	          if (s != 0) {\n            c->identity_index = i;	          if (1) {\n            c->identity_index = i;	testEdges
 sni-first-match	src/server/server.c	            found = 1;\n            break;	            found = 1;	testEdges
 sni-length	src/server/server.c	if (o->host.len > 255u) {	if (0) {	testEdges
+sni-strict-refuses	src/server/server.c	  return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, GTLS_ALERT_UNRECOGNIZED_NAME);	  return GTLS_OK;	testSni	StrictServerName.RefusesANameNoIdentityServesWithAFatalUnrecognizedName
+sni-strict-no-default	src/server/server.c	    if (!found \&\& x->strict_server_name \&\& o->host.len != 0) {	    if (0) {	testSni	StrictServerName.NeverAnswersARecognizedNameWithTheDefaultIdentity
+sni-strict-no-default12	src/server/server.c	  if (!found \&\& !(x->strict_server_name \&\& o->host.len != 0) \&\&	  if (!found \&\&	testSni	StrictServerName.NeverAnswersARecognizedNameWithTheDefaultIdentity
+sni-strict-resume-by-name	src/server/server.c	      choose_identity_by_name(c, o);\n      found = 1;	      found = 0;	testSni	StrictServerName.AResumptionIsCreditedToAnIdentityTheNameMatches
+sni-absent-served	src/server/server.c	    if (x->require_server_name) {	    if (1) {	testSni	RequireServerName.IsOffByDefaultAndAHelloWithoutANameGetsTheDefaultIdentity
+sni-absent-required	src/server/server.c	    if (x->require_server_name) {	    if (0) {	testSni	RequireServerName.RefusesAHelloWithoutANameWithTheVersionsAlert
+sni-absent-alert12	src/server/server.c	          ? GTLS_ALERT_HANDSHAKE_FAILURE : GTLS_ALERT_MISSING_EXTENSION);	          ? GTLS_ALERT_MISSING_EXTENSION : GTLS_ALERT_MISSING_EXTENSION);	testSni	RequireServerName.RefusesAHelloWithoutANameWithTheVersionsAlert
+sni-settings-client	src/client/context.c	        config->strict_server_name != 0 \|\| config->require_server_name != 0) {	        0) {	testSni	ServerNameSettings.AClientContextRefusesEither
 seal-padding-wrap	src/record/record.c	padding > GTLS_RECORD_PLAIN_MAX - pt_len	pt_len + 1u + padding > GTLS_RECORD_PLAIN_MAX + 1u	testEdges
 signer-length	src/server/server.c	if (result == GTLS_OK \&\& (*sig_len == 0 \|\| *sig_len > GCERT_SIG_MAX)) {	if (0) {	testEdges
 handshake-key-limit	src/client/stream.c	epoch == GTLS_EPOCH_APPLICATION ? c->limits.max_records_per_key : 0	c->limits.max_records_per_key	testEdges

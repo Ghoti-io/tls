@@ -95,6 +95,7 @@ config.role = GTLS_ROLE_SERVER;
 config.identities = &identity;       /* more than one: chosen by the client's server_name,
                                         preferring a chain whose signatures it listed */
 config.identity_count = 1;
+config.strict_server_name = 1;       /* refuse a name no identity answers to (RFC 9325 3.7) */
 config.alpn = ..., config.alpn_count = ...;   /* the first the client offered is selected */
 gtls_context_new(NULL, &config, &context);
 gtls_conn_new_server(context, &conn);
@@ -128,7 +129,9 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
 
 - **`GTLS_Context`**, from a **`GTLS_ContextConfig`** (`gtls_context_config_default`,
   `gtls_context_new`): the role, the trust store (a client's), identities (a
-  server's: a chain, the key that signs, and the names it answers to), ALPN
+  server's: a chain, the key that signs, and the names it answers to, with
+  `strict_server_name` to refuse a name none answers to and
+  `require_server_name` to refuse a hello naming nothing), ALPN
   names, suites, groups, signature schemes and `GTLS_Limits`. Immutable once
   made, shared by any number of connections, and **it outlives them**, as do
   the trust store, the allocator and the private keys it was given. The chains
@@ -254,7 +257,7 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   handshake or a stream is refused (`GTLS_ERR_FINISHED`, `_SIGNATURE`,
   `_DOWNGRADE`, `_CERT_HOST`, `_CERT_EXPIRED`, `_CERT_NOT_YET_VALID`,
   `_CERT_ISSUER`, `_CERT_PURPOSE`, `_CERT_INVALID`, `_CERT_REVOKED`,
-  `_CERT_STATUS`, `_CERT_UNCHECKED`, `_PROTOCOL`, `_NO_COMMON`,
+  `_CERT_STATUS`, `_CERT_UNCHECKED`, `_SERVER_NAME`, `_PROTOCOL`, `_NO_COMMON`,
   `_ALPN`, `_ALERT`, `_TRUNCATED`, `_CLOSED`, ...). `gtls_conn_alert` is the
   alert this end sent (in stream mode it is already in the output) or would
   send, `gtls_conn_failure` the reason, and `gtls_conn_peer_alert` the peer's.
@@ -453,6 +456,14 @@ long list of authorities, or a Certificate with a long chain) went out as
 one oversized record, and the issuer named for an indirect CRL's signer that
 is elsewhere on the path than the next certificate was none, or could be
 the wrong one.
+
+**Built (2026-12-10):** a server's two settings for the client's
+`server_name`, both off by default and both under either version:
+`strict_server_name` refuses a name no identity answers to with a fatal
+`unrecognized_name` (RFC 9325 section 3.7) and never serves a name it
+recognizes with the default identity's certificate, and
+`require_server_name` refuses a hello that names nothing, as a client that
+reached the server by its address does.
 
 **Not built, in the order they are planned:** the `http`
 adapter; QUIC

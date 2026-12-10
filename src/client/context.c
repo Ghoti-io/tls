@@ -900,7 +900,8 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     if ((config->identities == NULL) != (config->identity_count == 0) ||
         (single && config->identity_count != 0) ||
         config->identity_count > GTLS_CLIENT_IDENTITIES_MAX ||
-        config->default_identity != 0) {
+        config->default_identity != 0 ||
+        config->strict_server_name != 0 || config->require_server_name != 0) {
       return GTLS_ERR_INVALID;
     }
     for (i = 0; i < config->identity_count; i++) {
@@ -982,6 +983,8 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   }
   c->allocator = allocator;
   c->default_identity = config->default_identity;
+  c->strict_server_name = config->strict_server_name != 0;
+  c->require_server_name = config->require_server_name != 0;
   c->role = config->role;
   c->versions = config->versions;
   c->trust = config->trust;

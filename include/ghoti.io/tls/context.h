@@ -685,10 +685,48 @@ typedef struct GTLS_ContextConfig {
    * one whose chain the client listed the signatures of
    * (signature_algorithms_cert, else signature_algorithms) is preferred, then
    * the first listed that can serve the handshake; failing all, the default.
+   * ::strict_server_name and ::require_server_name narrow this.
    */
   const GTLS_Identity * identities;
   size_t identity_count;          ///< Length of @p identities.
-  size_t default_identity;        ///< Index of the identity chosen when the client's name matches none, or sends none. Default 0.
+  size_t default_identity;        ///< Index of the identity chosen when the client sends no server_name, or (without ::strict_server_name) when its name matches none or no identity it matches can serve. Default 0.
+  /**
+   * A server's: non-zero refuses a ClientHello whose server_name matches
+   * none of the identities' names, with ::GTLS_ERR_SERVER_NAME and a fatal
+   * `unrecognized_name`, under either version (RFC 9325 section 3.7, which
+   * makes this the recommended answer to a name the server does not
+   * recognize; RFC 6066 section 3 allowed either it or carrying on). A name
+   * is recognized when some identity's names serve it, exactly or by a
+   * wildcard. A recognized name is then served only by an identity it
+   * matches: when none of those can serve the handshake (no scheme or, under
+   * TLS 1.2, no suite their keys make that the client offered) it is
+   * ::GTLS_ERR_NO_COMMON with `handshake_failure`, never the default
+   * identity's certificate for another name. The check comes after the
+   * ClientHello has been read whole and before anything is chosen, a
+   * ticket included, so neither resumption nor early data gets past it. A
+   * ClientHello without server_name is not affected: that is
+   * ::require_server_name's. An identity with no names is then chosen only
+   * for such a ClientHello. Zero, the default, serves an unmatched name with
+   * ::default_identity, as before this setting existed. A client refuses
+   * any value but zero (::GTLS_ERR_INVALID).
+   */
+  int strict_server_name;
+  /**
+   * A server's: non-zero refuses a ClientHello with no server_name, with
+   * ::GTLS_ERR_SERVER_NAME and a fatal `missing_extension` under TLS 1.3
+   * (RFC 8446 section 9.2: "Servers MAY require clients to send a valid
+   * "server_name" extension", and should answer one that does not with
+   * that alert) or `handshake_failure` under TLS 1.2, which has no
+   * `missing_extension` and answers every other required extension's
+   * absence with it. Zero, the default, serves such a ClientHello with
+   * ::default_identity: a client that reached the server by an IP address
+   * sends no name (RFC 6066 section 3 forbids a literal address in it), and
+   * a client that names nothing has not named something the server does not
+   * recognize, so ::strict_server_name does not cover it. Independent of
+   * ::strict_server_name, in either combination. A client refuses any value
+   * but zero (::GTLS_ERR_INVALID).
+   */
+  int require_server_name;
   /**
    * A single identity, as a shorthand for an endpoint with one: the chain,
    * its key, and no names. On a client it is the one identity it may answer
@@ -1008,7 +1046,8 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   a revocation store or local responders), a client
  *   with a mode, hints, more than ::GTLS_CLIENT_IDENTITIES_MAX identities, an
  *   identity with names or a default index, or a selection callback and no
- *   identity, a hint that is not a DER Name, or a required policy that is
+ *   identity; a client with ::GTLS_ContextConfig::strict_server_name or
+ *   ::GTLS_ContextConfig::require_server_name set; a hint that is not a DER Name, or a required policy that is
  *   not a well-formed OID or is one too many;
  *   ::GTLS_ContextConfig::post_handshake_auth without TLS 1.3 or with
  *   ::GTLS_ContextConfig::omit_end_of_early_data; an unknown revocation

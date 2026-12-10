@@ -213,6 +213,39 @@ static GTLS_Result settle_version(GTLS_Conn * c, const GTLS_ClientHello * ch,
   return GTLS_OK;
 }
 
+static int name_rank(const GTLS_ServerIdentity * id, const unsigned char * host, size_t hlen);
+
+/**
+ * The server's two settings for the client's server_name, once the hello has
+ * been read whole and before anything is chosen (a ticket included). Without
+ * a name: refused under require_server_name, with missing_extension under
+ * TLS 1.3 (RFC 8446 section 9.2) and handshake_failure under TLS 1.2, which
+ * answers every other missing required extension that way (read_offer12).
+ * With one: refused under strict_server_name when no identity's names serve
+ * it, with a fatal unrecognized_name (RFC 9325 section 3.7).
+ */
+static GTLS_Result check_server_name(GTLS_Conn * c, const Offer * o) {
+  const GTLS_Context * x = c->context;
+  size_t i;
+
+  if (o->host.len == 0) {
+    if (x->require_server_name) {
+      return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, o->version == 0x0303u
+          ? GTLS_ALERT_HANDSHAKE_FAILURE : GTLS_ALERT_MISSING_EXTENSION);
+    }
+    return GTLS_OK;
+  }
+  if (!x->strict_server_name) {
+    return GTLS_OK;
+  }
+  for (i = 0; i < x->identity_count; i++) {
+    if (name_rank(&x->identities[i], o->host.p, o->host.len) != 0) {
+      return GTLS_OK;
+    }
+  }
+  return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, GTLS_ALERT_UNRECOGNIZED_NAME);
+}
+
 /**
  * server_name and ALPN, which both versions read alike, and
  * signature_algorithms_cert, read when it can decide something: when there
@@ -276,7 +309,7 @@ static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
     }
     o->has_sigs_cert = 1;
   }
-  return GTLS_OK;
+  return check_server_name(c, o);
 }
 
 /**
@@ -848,6 +881,7 @@ static GTLS_Result try_resume(GTLS_Conn * c, const Offer * o, int64_t now, GTLS_
 }
 
 static GTLS_Result choose_alpn(GTLS_Conn * c, const Offer * o);
+static void choose_identity_by_name(GTLS_Conn * c, const Offer * o);
 
 /**
  * Choose what the connection will use from what the client offered:
@@ -964,6 +998,17 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
           }
         }
       }
+    }
+    if (!found && x->strict_server_name && o->host.len != 0) {
+      /* A recognized name (check_server_name refused any other) is served
+       * only by an identity it names: a resumption, which signs nothing,
+       * takes the best of them; a full handshake none of them can sign is
+       * refused, never given the default's certificate for another name. */
+      if (!r->active) {
+        return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
+      }
+      choose_identity_by_name(c, o);
+      found = 1;
     }
     if (!found) {
       c->identity_index = x->default_identity;
@@ -1105,7 +1150,10 @@ static GTLS_Result choose12(GTLS_Conn * c, const Offer * o) {
    * rank above and could not serve, so what serves here is never a match and
    * sni_matched stays 0. (1.3's fallback differs: a resumption needs no
    * scheme, so a matching default that cannot sign can still be used.) */
-  if (!found && choose12_among(c, o, 0)) {
+  /* Under strict_server_name a recognized name (check_server_name refused
+   * any other) is served only by an identity it names: no default. */
+  if (!found && !(x->strict_server_name && o->host.len != 0) &&
+      choose12_among(c, o, 0)) {
     found = 1;
   }
   if (!found) {

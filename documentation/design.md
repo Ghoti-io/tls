@@ -44,7 +44,7 @@ accepts.
 | Document | What | Deviation |
 | --- | --- | --- |
 | RFC 8446 | TLS 1.3, both roles, server authentication, (EC)DHE key exchange, the record layer (section 5), KeyUpdate (4.6.3), alerts (6) | resumption with `psk_dhe_ke` from a ticket this server sealed (stateless, no server-side cache), no `psk_ke` alone, no external PSK; early data (0-RTT, section 2.3 and 4.2.10) in both roles, off unless the context sets an allowance and, for a server, the replay decision, and an offer a server does not accept is skipped; client authentication in the handshake (4.3.2, 4.4.2), in both roles, but not in a handshake a PSK authenticates (no CertificateRequest there, as 4.3.2 says), and a ticket issued to a client that authenticated carries its identity ([A client's identity](#a-clients-identity)); post-handshake client authentication (4.6.2) over the record stream, off unless both ends set it ([Post-handshake authentication](#post-handshake-authentication)); no record padding sent (accepted and capped), no cookie in a HelloRetryRequest |
-| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)); a server acknowledges it and staples from its status store ([OCSP stapling](#ocsp-stapling)) | no other extension of that RFC |
+| RFC 6066 | `server_name`; an IP literal is never sent; a server chooses its identity by it and acknowledges it, and may be set to refuse a name it does not recognize with a fatal `unrecognized_name` (section 3, as RFC 9325 section 3.7 updates it) and a hello without one. Section 8's messages are read and written: `status_request` in a ClientHello (responders capped at 16; request extensions one non-empty DER SEQUENCE) and empty in a TLS 1.2 ServerHello, and the CertificateStatus message; the `certificate_revoked` and `bad_certificate_status_response` alerts. A client offers `status_request` in every ClientHello (`ocsp`, no responders, no request extensions), takes a TLS 1.2 CertificateStatus after an acknowledgement and each TLS 1.3 entry's staple, and checks them ([Revocation](#revocation)); a server acknowledges it and staples from its status store ([OCSP stapling](#ocsp-stapling)) | no other extension of that RFC |
 | RFC 7633 | must-staple: a client refuses a leaf whose TLS feature extension lists `status_request` without a satisfactory staple for it in that handshake (section 4.3.3; `certificate`'s path check applies section 4.2.2 between a certificate and its issuer) | section 4.2.3.1's allowance (evidence from elsewhere standing in for the staple) is not taken |
 | RFC 6961 | `status_request_v2` is named, so that tests can send it | left out by decision (see [Revocation](#revocation), "`status_request_v2`"), not read in either role: RFC 8446 section 4.4.2.1 says a TLS 1.3 server must not act on it, and a TLS 1.2 server passes it over too; the server's flight is byte-identical with and without it |
 | RFC 7301 | ALPN, offered and read back; a server picks the first of its list that the client offered | no overlap with both lists present is fatal (`no_application_protocol`), as the RFC says |
@@ -56,7 +56,7 @@ accepts.
 | RFC 7627 | the session hash (section 3) and the extended master secret (4), the only TLS 1.2 master secret derived; the extension, empty, both ways (5.1); a server that does not echo it, and a client that does not offer it, is refused (5.2); only a session that had it resumes (5.3) | |
 | RFC 5746 | `renegotiation_info` (section 3.2), sent empty and required back empty (3.4); a server takes the extension or `TLS_EMPTY_RENEGOTIATION_INFO_SCSV` (3.3, 3.6) and answers with the extension, and refuses a hello with neither (4.3) | nothing renegotiates, so no non-empty value is ever valid |
 | RFC 8422 | ECDHE key exchange: `supported_groups` and `ec_point_formats` in the hellos (sections 5.1, 5.1.2, 5.2), X25519, P-256 and P-384, named curves only, uncompressed points; the ServerKeyExchange (5.4) and ClientKeyExchange (5.7); the premaster secret (5.10) and public-key validation (5.11); ECDSA and Ed25519 under the ECDHE_ECDSA suites (5.1.3), and a server's ECDSA key on a curve the client offered; a client's ECDSA or Ed25519 certificate as `ecdsa_sign` in a TLS 1.2 CertificateRequest (5.5) | a server requires `supported_groups` (every suite here is ECDHE) |
-| RFC 9325 | the profile: resumption's limits (section 3.4), no renegotiation (3.5), AEAD suites with ECDHE only (4.2, 4.2.1), the key-usage limit (4.4), the GCM explicit nonce from the sequence number (7.2.1), extended master secret required | |
+| RFC 9325 | the profile: resumption's limits (section 3.4), no renegotiation (3.5), a server name no identity answers to refused with `unrecognized_name` under `strict_server_name` (3.7), AEAD suites with ECDHE only (4.2, 4.2.1), the key-usage limit (4.4), the GCM explicit nonce from the sequence number (7.2.1), extended master secret required | |
 | RFC 9155 | no MD5 or SHA-1 signature is offered or accepted under TLS 1.2 (section 4); a client's CertificateVerify that names one is refused with `illegal_parameter` (section 5) | |
 | RFC 7507, RFC 8996 | `TLS_FALLBACK_SCSV` | not built: RFC 8996 section 1.1 obsoletes RFC 7507, since nothing below TLS 1.2 is negotiated, and the downgrade sentinel of RFC 8446 section 4.1.3 does its work; a client never sends the SCSV, and a server ignores it as an unknown suite |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM (RFC 5288 section 3, RFC 5289 section 3.2) and ChaCha20-Poly1305 (RFC 7905 section 2) TLS 1.2 suites: their key and IV lengths and record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
@@ -219,6 +219,33 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   either, `GTLS_ERR_NO_COMMON`. The `server_name` is acknowledged (an empty
   extension in EncryptedExtensions) only when the identity used was one whose
   names matched.
+- **Server-name settings**, two, both off by default and independent of each
+  other, and both the same under TLS 1.2. `strict_server_name` refuses a
+  `server_name` that none of the identities' names serves (exactly or by a
+  wildcard) with `GTLS_ERR_SERVER_NAME` and a fatal `unrecognized_name`: RFC
+  9325 section 3.7 says a server that does not recognize the name "SHOULD
+  NOT continue the handshake", against cross-protocol attacks (ALPACA), where
+  RFC 6066 section 3 had allowed either. Under it a recognized name is served
+  only by an identity it matches: when none of those can sign for the client,
+  the handshake is `GTLS_ERR_NO_COMMON`, never the default's certificate for
+  another name (a client is told by RFC 9325 section 3.7 to abort on such a
+  certificate in any case), and a resumption, which signs nothing, is
+  credited to the best of them as a resumed 1.2 handshake always is.
+  `require_server_name` refuses a ClientHello with no `server_name`, with
+  `GTLS_ERR_SERVER_NAME` and `missing_extension` under TLS 1.3 (RFC 8446
+  section 9.2: a server "MAY require" it and "SHOULD" answer its absence so)
+  and `handshake_failure` under TLS 1.2, which has no `missing_extension` and
+  answers its other required extensions' absence that way. It is a setting
+  of its own because a client that reached the server by an IP address sends
+  no name (RFC 6066 section 3 forbids a literal address in it): it has not
+  named something the server does not recognize, so strictness about names
+  does not refuse it, and without the second setting the default identity
+  serves it. Both checks run when the ClientHello has been read whole, before
+  anything is chosen and before a ticket is opened, so neither resumption nor
+  early data passes an unrecognized or missing name. The defaults keep what
+  a server did before the settings existed; a server for HTTPS should set
+  `strict_server_name` (RFC 9325 section 3.7 and NIST SP 800-52r2 section
+  3.4.1.2).
 - **Suite**: the server's order, among the client's.
 - **Group**: the server's order among the groups the client sent a share for
   (a share in hand saves a round trip, so it wins over a more preferred group
@@ -1470,6 +1497,9 @@ header as additional data, and the outer type says application data
 | (client) `early_data` where none is offered, after a retry, or after a ServerHello that took no PSK | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | (client) `early_data` accepted with another suite or ALPN protocol than the ticket's | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server) required extension missing | `GTLS_ERR_PROTOCOL` | `missing_extension` |
+| (server, either version, `strict_server_name`) a `server_name` that none of the identities' names serves | `GTLS_ERR_SERVER_NAME` | `unrecognized_name` |
+| (server, either version, `strict_server_name`) a recognized `server_name` none of whose identities can serve a full handshake | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
+| (server, `require_server_name`) no `server_name` | `GTLS_ERR_SERVER_NAME` | `missing_extension` under TLS 1.3; `handshake_failure` under TLS 1.2 |
 | (server) no suite, group or signature scheme in common | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
 | (server) both ALPN lists and no overlap | `GTLS_ERR_ALPN` | `no_application_protocol` |
 | (server) a second ClientHello that changes more than allowed, or asks for a group not offered | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
@@ -2022,7 +2052,8 @@ retires it in favor of the downgrade sentinel, which this server writes.
 offered. The identity, the suite and the scheme are chosen together, because
 a 1.2 suite names the kind of key that signs. The candidates are the
 identities whose names match the client's `server_name` exactly, then those
-a wildcard serves, then the default, as under 1.3; a set none of which can
+a wildcard serves, then the default, as under 1.3 (and as there, never the
+default for a name sent under `strict_server_name`); a set none of which can
 serve gives way to the next. Within a set the server's suites are walked in
 its order, and the first that some candidate (in configured order) can serve
 is taken: the key must be of the suite's kind, an ECDSA key's curve must be
@@ -2322,6 +2353,10 @@ authentication of a record, the size cap, truncation, the dummy-record limit,
 the answer to a KeyUpdate, the automatic update, the alert on a bad record, the
 ALPN overlap, the SNI match, the client's Finished, a second retry, the PSK and early-data rules,
 the version check, and the key-fits-scheme choice; and, from review, the
+server-name settings (an unrecognized name refused, a recognized one never
+given the default under either version, a resumption credited to the name's
+identity, a hello without a name served by default and refused when required,
+with each version's alert, and a client context that sets either), the
 plaintext-alert rules, the fragments rule, KeyUpdate's record and its answers
 (and the run an empty record does not end), the caps on empty records and on
 ignored warnings,

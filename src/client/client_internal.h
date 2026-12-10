@@ -102,6 +102,8 @@ struct GTLS_Context {
   GTLS_ServerIdentity * identities;
   size_t identity_count;
   size_t default_identity;
+  int strict_server_name;           /* refuse a server_name no identity's names serve (unrecognized_name) */
+  int require_server_name;          /* refuse a ClientHello without server_name */
   GTLS_Suite suites[3];
   size_t suite_count;
   GTLS_Group groups[3];

@@ -88,6 +88,7 @@ typedef enum {
   GTLS_ERR_CERT_REVOKED,       ///< A certificate on the server's validated path is revoked, by a staple or by the caller's evidence (`certificate_revoked`); see ::gtls_conn_revocation.
   GTLS_ERR_CERT_STATUS,        ///< A stapled OCSP response is unsatisfactory, or a must-staple leaf came without a satisfactory one (`bad_certificate_status_response`), in every revocation mode.
   GTLS_ERR_CERT_UNCHECKED,     ///< Under ::GTLS_REVOCATION_HARD, a certificate in scope had no usable revocation evidence (`certificate_unknown`).
+  GTLS_ERR_SERVER_NAME,        ///< A server refused the client's server_name: one that matches none of its identities under ::GTLS_ContextConfig::strict_server_name (`unrecognized_name`), or none sent under ::GTLS_ContextConfig::require_server_name (`missing_extension`; `handshake_failure` under TLS 1.2).
   GTLS_RESULT_COUNT
 } GTLS_Result;
 
@@ -126,6 +127,12 @@ GTLS_API const char * gtls_result_string(GTLS_Result result);
 #define GTLS_ALERT_INTERNAL_ERROR 80u
 #define GTLS_ALERT_MISSING_EXTENSION 109u
 #define GTLS_ALERT_UNSUPPORTED_EXTENSION 110u
+/**
+ * `unrecognized_name` (RFC 6066 section 3): a server sends it, fatal, for a
+ * server_name it does not recognize under
+ * ::GTLS_ContextConfig::strict_server_name (RFC 9325 section 3.7).
+ */
+#define GTLS_ALERT_UNRECOGNIZED_NAME 112u
 /**
  * `bad_certificate_status_response` (RFC 6066 section 8, RFC 8446 section
  * 6.2): a stapled OCSP response that was asked for and is not satisfactory.
