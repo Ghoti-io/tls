@@ -1298,12 +1298,54 @@ def parse_ours(text, which=0):
     return out
 
 
+def reported_groups(theirs_text):
+    """The names OpenSSL gave the negotiated group, each line read whole, never by substring.
+
+    s_client says "Negotiated TLS1.3 group: X25519MLKEM768" for a KEM group and
+    "Peer Temp Key: X25519, 253 bits" (or "Server Temp Key: ECDH, prime256v1, 256 bits")
+    for an ECDH one; s_server says "Peer Temp Key: X25519MLKEM768", or, in the plain mode
+    early data needs, only "Shared groups:", which holds exactly the one group it was given.
+    A substring test would take "X25519" in "X25519MLKEM768" for the classical group.
+    """
+    out = []
+    for m in re.finditer(r"^Negotiated TLS1\.3 group: (\S+)$", theirs_text, re.M):
+        if m.group(1) != "<NULL>":
+            out.append(m.group(1))
+    for m in re.finditer(r"^(?:Peer|Server) Temp Key: (.+)$", theirs_text, re.M):
+        fields = m.group(1).split(", ")
+        out.append(fields[1] if fields[0] == "ECDH" and len(fields) > 1 else fields[0])
+    for m in re.finditer(r"^Shared groups: ([^:\s]+)$", theirs_text, re.M):
+        out.append(m.group(1))
+    return out
+
+
 def group_matches(theirs_text, group):
-    names = GROUPS[group][2]
-    # An s_server in the plain mode early data needs does not name the negotiated group; its pinned list
-    # has the one group in it, so "Shared groups: x25519" and nothing else says it.
-    return any(n in theirs_text for n in names) or \
-        (group == "x25519" and re.search(r"^Shared groups: x25519$", theirs_text, re.M) is not None)
+    names = {n.lower() for n in GROUPS[group][2]}
+    got = reported_groups(theirs_text)
+    return bool(got) and all(g.lower() in names for g in got)
+
+
+def group_matcher_problems():
+    """The matcher must tell a hybrid from its ECDH part, both ways: a control run by --anchors."""
+    problems = []
+    cases = [
+        ("Negotiated TLS1.3 group: X25519MLKEM768\n", "x25519mlkem768", True),
+        ("Negotiated TLS1.3 group: X25519MLKEM768\n", "x25519", False),
+        ("Negotiated TLS1.3 group: SecP256r1MLKEM768\n", "p256", False),
+        ("Negotiated TLS1.3 group: <NULL>\nPeer Temp Key: X25519, 253 bits\n", "x25519", True),
+        ("Peer Temp Key: X25519, 253 bits\n", "x25519mlkem768", False),
+        ("Supported groups: X25519MLKEM768\nPeer Temp Key: X25519MLKEM768\n", "x25519mlkem768", True),
+        ("Supported groups: X25519MLKEM768\nPeer Temp Key: X25519MLKEM768\n", "x25519", False),
+        ("Server Temp Key: ECDH, prime256v1, 256 bits\n", "p256", True),
+        ("Supported groups: X25519MLKEM768:x25519\nShared groups: x25519\n", "x25519", True),
+        ("Supported groups: X25519MLKEM768:x25519\nShared groups: x25519\n", "x25519mlkem768", False),
+        ("Shared groups: X25519MLKEM768\n", "x25519mlkem768", True),
+        ("Supported groups: X25519MLKEM768:x25519\n", "x25519", False),
+    ]
+    for text, group, want in cases:
+        if group_matches(text, group) != want:
+            problems.append("the group matcher says %s for %s in %r" % (not want, group, text))
+    return problems
 
 
 DOWNGRADE12 = bytes.fromhex("444f574e47524401")   # RFC 8446 section 4.1.3
@@ -2721,7 +2763,7 @@ def main():
                 print("interop: plant %s: its text occurs %d times in %s (stale plant)" % (name, n, rel),
                       file=sys.stderr)
                 bad = 1
-        problems = plant_coverage_problems(population()) + typist_problems()
+        problems = plant_coverage_problems(population()) + typist_problems() + group_matcher_problems()
         for p in problems:
             print("interop: %s" % p, file=sys.stderr)
         if not bad and not problems:
