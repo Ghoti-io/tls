@@ -1771,6 +1771,18 @@ from this library: a simulated server that encapsulates and concatenates by
 the draft for the client, and ClientHellos built byte by byte, with the
 handshake secret recomputed from the draft's concatenation, for the server.
 
+**BoGo.** BoringSSL's runner has X25519MLKEM768 tests and no
+SecP256r1MLKEM768 ones. Sixteen pass: each role completing in it, a share
+truncated or padded, a low-order X25519 part and X25519's high bit, an
+encapsulation key not reduced mod q, a TLS 1.2 client refusing it, a default
+client and a default server negotiating it, a client configured with it alone, and
+one sharing it alongside a classical group. Two fail, by the share policy above: the runner lists
+X25519MLKEM768 after a classical group and expects a share for it in the
+first ClientHello, where this client shares only its first group (and the
+first ECDH group after a hybrid). Two are refused as configurations: a TLS
+1.2-only context with a hybrid in its list. The ML-KEM-1024 and two-hybrid
+tests name groups that are not built.
+
 **Wiped.** The decapsulation key lives with the ECDH private keys in the
 connection's secrets, and is wiped with them: once the ServerHello is read,
 when a HelloRetryRequest replaces the share, on failure and on free. Neither
@@ -3142,8 +3154,8 @@ podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
 the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
-runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 938
-pass, 754 fail and 6424 are unimplemented. A test is
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 954
+pass, 754 fail and 6408 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
@@ -3162,7 +3174,7 @@ alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,
-938 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+954 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
 glob that matches a pinned pass is an error.

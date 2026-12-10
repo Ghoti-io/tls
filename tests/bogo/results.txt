@@ -3140,7 +3140,7 @@ UNIMPLEMENTED	ClientOCSPCallback-Pass-TLS13-TLS-Sync-ImplicitHandshake
 UNIMPLEMENTED	ClientOCSPCallback-Pass-TLS13-TLS-Sync-PackHandshake
 UNIMPLEMENTED	ClientOCSPCallback-Pass-TLS13-TLS-Sync-SplitHandshakeRecords
 UNIMPLEMENTED	ClientShouldNotAllowInTLS12-MLKEM1024
-UNIMPLEMENTED	ClientShouldNotAllowInTLS12-X25519MLKEM768
+PASS	ClientShouldNotAllowInTLS12-X25519MLKEM768
 FAIL	ClientSkipCertificateVerify-TLS13	wrong error: gtls: result=GTLS_ERR_PROTOCOL sent=unexpected_message received=none; exit status 1
 UNIMPLEMENTED	Compliance-cnsa1-202603-QUIC-Client-AES_128_GCM_SHA256
 UNIMPLEMENTED	Compliance-cnsa1-202603-QUIC-Client-AES_256_GCM_SHA384
@@ -3901,7 +3901,7 @@ FAIL	CurveTest-Client-X25519-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none
 FAIL	CurveTest-Client-X25519-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Client-X25519-TLS12
 PASS	CurveTest-Client-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Client-X25519MLKEM768-TLS13
+PASS	CurveTest-Client-X25519MLKEM768-TLS13
 FAIL	CurveTest-Invalid-Compressed-Client-P-256-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	CurveTest-Invalid-Compressed-Client-P-256-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Invalid-Compressed-Client-P-256-TLS12
@@ -3930,14 +3930,14 @@ FAIL	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS1	wrong error: gtls:
 FAIL	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS12
 PASS	CurveTest-Invalid-LowOrderX25519Point-Client-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-LowOrderX25519Point-Client-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-LowOrderX25519Point-Client-X25519MLKEM768-TLS13
 FAIL	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS12
 PASS	CurveTest-Invalid-LowOrderX25519Point-Server-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-LowOrderX25519Point-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-LowOrderX25519Point-Server-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CurveTest-Invalid-MLKEMEncapKeyNotReduced-Server-MLKEM1024-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-MLKEMEncapKeyNotReduced-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-MLKEMEncapKeyNotReduced-Server-X25519MLKEM768-TLS13
 FAIL	CurveTest-Invalid-NotOnCurve-Client-P-256-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	CurveTest-Invalid-NotOnCurve-Client-P-256-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Invalid-NotOnCurve-Client-P-256-TLS12
@@ -3979,7 +3979,7 @@ FAIL	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS1	wrong error: gtls: result=
 FAIL	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS12
 PASS	CurveTest-Invalid-PadKeyShare-Client-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-PadKeyShare-Client-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-PadKeyShare-Client-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CurveTest-Invalid-PadKeyShare-Server-MLKEM1024-TLS13
 FAIL	CurveTest-Invalid-PadKeyShare-Server-P-256-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	CurveTest-Invalid-PadKeyShare-Server-P-256-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
@@ -3997,7 +3997,7 @@ FAIL	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS1	wrong error: gtls: result=
 FAIL	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS12
 PASS	CurveTest-Invalid-PadKeyShare-Server-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-PadKeyShare-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-PadKeyShare-Server-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CurveTest-Invalid-TruncateKeyShare-Client-MLKEM1024-TLS13
 FAIL	CurveTest-Invalid-TruncateKeyShare-Client-P-256-TLS1	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	CurveTest-Invalid-TruncateKeyShare-Client-P-256-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
@@ -4015,7 +4015,7 @@ FAIL	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS1	wrong error: gtls: re
 FAIL	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS12
 PASS	CurveTest-Invalid-TruncateKeyShare-Client-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-TruncateKeyShare-Client-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-TruncateKeyShare-Client-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CurveTest-Invalid-TruncateKeyShare-Server-MLKEM1024-TLS13
 FAIL	CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS1	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	CurveTest-Invalid-TruncateKeyShare-Server-P-256-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
@@ -4033,7 +4033,7 @@ FAIL	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS1	wrong error: gtls: re
 FAIL	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS11	wrong error: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS12
 PASS	CurveTest-Invalid-TruncateKeyShare-Server-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Invalid-TruncateKeyShare-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-Invalid-TruncateKeyShare-Server-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CurveTest-Server-EqualPreference-TLS13
 UNIMPLEMENTED	CurveTest-Server-MLKEM1024-TLS13
 FAIL	CurveTest-Server-P-256-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
@@ -4052,17 +4052,17 @@ FAIL	CurveTest-Server-X25519-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sen
 FAIL	CurveTest-Server-X25519-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	CurveTest-Server-X25519-TLS12
 PASS	CurveTest-Server-X25519-TLS13
-UNIMPLEMENTED	CurveTest-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-Server-X25519MLKEM768-TLS13
 FAIL	CurveTest-SetX25519HighBit-Client-X25519-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	CurveTest-SetX25519HighBit-Client-X25519-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 PASS	CurveTest-SetX25519HighBit-Client-X25519-TLS12
 PASS	CurveTest-SetX25519HighBit-Client-X25519-TLS13
-UNIMPLEMENTED	CurveTest-SetX25519HighBit-Client-X25519MLKEM768-TLS13
+PASS	CurveTest-SetX25519HighBit-Client-X25519MLKEM768-TLS13
 FAIL	CurveTest-SetX25519HighBit-Server-X25519-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	CurveTest-SetX25519HighBit-Server-X25519-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 PASS	CurveTest-SetX25519HighBit-Server-X25519-TLS12
 PASS	CurveTest-SetX25519HighBit-Server-X25519-TLS13
-UNIMPLEMENTED	CurveTest-SetX25519HighBit-Server-X25519MLKEM768-TLS13
+PASS	CurveTest-SetX25519HighBit-Server-X25519MLKEM768-TLS13
 UNIMPLEMENTED	CustomKeyShares-All-TLS13
 UNIMPLEMENTED	CustomKeyShares-DefaultSupportedGroups-TLS13
 UNIMPLEMENTED	CustomKeyShares-Empty-HRR-TLS13
@@ -4983,7 +4983,7 @@ UNIMPLEMENTED	InvalidChannelIDSignature-TLS13-TLS-Sync-SplitHandshakeRecords
 PASS	InvalidCompressionMethod
 PASS	InvalidPSKIdentity-TLS13
 UNIMPLEMENTED	JustConfiguringMLKEMWorks-MLKEM1024
-UNIMPLEMENTED	JustConfiguringMLKEMWorks-X25519MLKEM768
+PASS	JustConfiguringMLKEMWorks-X25519MLKEM768
 UNIMPLEMENTED	KeyChangeWithBufferedMessages-DTLS
 UNIMPLEMENTED	KeyShareWithServerHint-FallBackToExplicitEmptyKeyShare-TLS13
 UNIMPLEMENTED	KeyShareWithServerHint-FallBackToExplicitKeyShare-TLS13
@@ -5032,9 +5032,9 @@ FAIL	LooseInitialRecordVersion-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED 
 PASS	LooseInitialRecordVersion-TLS12
 PASS	LooseInitialRecordVersion-TLS13
 UNIMPLEMENTED	MLKEMKeyShareIncludedSecond-MLKEM1024
-UNIMPLEMENTED	MLKEMKeyShareIncludedSecond-X25519MLKEM768
+FAIL	MLKEMKeyShareIncludedSecond-X25519MLKEM768	failure: gtls: result=GTLS_ERR_TRUNCATED sent=none received=none; exit status 1
 UNIMPLEMENTED	MLKEMKeyShareIncludedThird-MLKEM1024
-UNIMPLEMENTED	MLKEMKeyShareIncludedThird-X25519MLKEM768
+FAIL	MLKEMKeyShareIncludedThird-X25519MLKEM768	failure: gtls: result=GTLS_ERR_TRUNCATED sent=none received=none; exit status 1
 UNIMPLEMENTED	MTU-DTLS12-3DES-CBC
 UNIMPLEMENTED	MTU-DTLS12-AEAD
 UNIMPLEMENTED	MTU-DTLS12-AES-CBC
@@ -5264,7 +5264,7 @@ PASS	NoSupportedCurves-TLS13
 PASS	NoSupportedVersions
 UNIMPLEMENTED	NoSupportedVersions-DTLS
 UNIMPLEMENTED	NotJustMLKEMKeyShare-MLKEM1024
-UNIMPLEMENTED	NotJustMLKEMKeyShare-X25519MLKEM768
+PASS	NotJustMLKEMKeyShare-X25519MLKEM768
 PASS	Null-Client-CA-List
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Async
 UNIMPLEMENTED	OCSPStapling-Client-TLS1-DTLS-Async-ImplicitHandshake
@@ -5625,8 +5625,8 @@ PASS	PointFormat-Server-Missing
 PASS	PointFormat-Server-MissingUncompressed
 PASS	PointFormat-Server-Tolerance
 PASS	PointFormat-ServerHello-TLS12
-FAIL	PostQuantumEnabledByDefaultForAServer	failure: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_failure received=none; exit status 1
-FAIL	PostQuantumEnabledByDefaultInClients	failure: gtls: result=GTLS_ERR_ALERT sent=none received=handshake_failure; exit status 1
+PASS	PostQuantumEnabledByDefaultForAServer
+PASS	PostQuantumEnabledByDefaultInClients
 UNIMPLEMENTED	QUIC-ECH-Client
 UNIMPLEMENTED	QUIC-ECH-Client-Accept-NoOverrideName
 UNIMPLEMENTED	QUIC-ECH-Client-Accept-RejectRetryConfigs

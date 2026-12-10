@@ -484,7 +484,8 @@ against peers written from the draft, with a plant for each check and for
 each wipe ([design](documentation/design.md#hybrid-key-exchange)), and
 against OpenSSL 3.5.7 in both roles: each hybrid alone, by a
 HelloRetryRequest, resumed and with early data, and the default policy
-against OpenSSL's.
+against OpenSSL's; and BoringSSL's runner passes sixteen of its
+X25519MLKEM768 tests.
 SecP384r1MLKEM1024 is not built: it needs ML-KEM-1024.
 
 **Not built, in the order they are planned:** the `http`
