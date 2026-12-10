@@ -604,6 +604,13 @@ struct GTLS_Conn {
  */
 int gtls_context_checks_clients(const GTLS_Context * x);
 
+/**
+ * Whether a name is an IP literal, as gcert_ip_parse reads one, alone or in
+ * brackets. A server takes such a host_name as no name (an address is not a
+ * HostName, RFC 6066 section 3), and an identity may not answer to one.
+ */
+int gtls_name_is_ip_literal(const unsigned char * name, size_t len);
+
 /* ------------------------------------------------ shared by the two roles */
 
 /** Fail the connection: record the reason and alert, send the alert, wipe. */

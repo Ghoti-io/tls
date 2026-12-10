@@ -300,6 +300,7 @@
 #define gtls_msg_parse_server_key_exchange GHOTIIO_TLS(gtls_msg_parse_server_key_exchange)
 #define gtls_msg_retry_client_hello GHOTIIO_TLS(gtls_msg_retry_client_hello)
 #define gtls_msg_retry_client_hello_psk GHOTIIO_TLS(gtls_msg_retry_client_hello_psk)
+#define gtls_name_is_ip_literal GHOTIIO_TLS(gtls_name_is_ip_literal)
 #define gtls_raw_transcript_append GHOTIIO_TLS(gtls_raw_transcript_append)
 #define gtls_raw_transcript_end GHOTIIO_TLS(gtls_raw_transcript_end)
 #define gtls_raw_transcript_init GHOTIIO_TLS(gtls_raw_transcript_init)

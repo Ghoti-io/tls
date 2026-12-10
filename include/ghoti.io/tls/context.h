@@ -209,7 +209,7 @@ typedef struct GTLS_Identity {
   const size_t * chain_lens;      ///< Length of each entry of @p chain.
   size_t chain_count;             ///< Length of @p chain: 1 to 32.
   const GCERT_Key * key;          ///< The private key for the leaf. Not NULL.
-  const char * const * names;     ///< The server names this identity is chosen for, NUL-terminated, 1 to 255 bytes each. A leading "*." stands for one label. NULL with a count of 0: chosen only as the default.
+  const char * const * names;     ///< The server names this identity is chosen for, NUL-terminated, 1 to 255 bytes each, ASCII. A leading "*." stands for one label. A name that ends in a dot, or is an IP literal (in brackets or not), is ::GTLS_ERR_INVALID: a received name is compared with its trailing dot dropped, and an address is never a name (::GTLS_ContextConfig::strict_server_name). NULL with a count of 0: chosen only as the default.
   size_t name_count;              ///< Length of @p names.
 } GTLS_Identity;
 
@@ -702,13 +702,25 @@ typedef struct GTLS_ContextConfig {
    * TLS 1.2, no suite their keys make that the client offered) it is
    * ::GTLS_ERR_NO_COMMON with `handshake_failure`, never the default
    * identity's certificate for another name. The check comes after the
-   * ClientHello has been read whole and before anything is chosen, a
-   * ticket included, so neither resumption nor early data gets past it. A
-   * ClientHello without server_name is not affected: that is
-   * ::require_server_name's. An identity with no names is then chosen only
-   * for such a ClientHello. Zero, the default, serves an unmatched name with
-   * ::default_identity, as before this setting existed. A client refuses
-   * any value but zero (::GTLS_ERR_INVALID).
+   * ClientHello has been read whole (and a second ClientHello, after a
+   * HelloRetryRequest, compared with the first: one that changed or dropped
+   * the name is `illegal_parameter` under every setting, RFC 8446 section
+   * 4.1.2) and before anything is chosen, a ticket included, so neither
+   * resumption nor early data gets past it; a refused name stays readable
+   * through ::gtls_conn_server_name.
+   *
+   * What the server takes as the name, here and everywhere (the choice of
+   * identity, a ticket's name, ::gtls_conn_server_name): the host_name with
+   * one trailing dot dropped (RFC 6066 section 3 sends it without one, and
+   * the dot of an absolute name names the same host). A host_name that is
+   * an IP literal, IPv4 or IPv6, in brackets or not, is no name (section 3
+   * does not permit one), and a server_name extension with no host_name in
+   * it, or one that is only a dot, names nothing; either is taken as a
+   * ClientHello without a name. Such a ClientHello is not affected by this
+   * setting: that is ::require_server_name's. An identity with no names is
+   * then chosen only for such a ClientHello. Zero, the default, serves an
+   * unmatched name with ::default_identity, as before this setting existed.
+   * A client refuses any value but zero (::GTLS_ERR_INVALID).
    */
   int strict_server_name;
   /**
@@ -718,13 +730,21 @@ typedef struct GTLS_ContextConfig {
    * "server_name" extension", and should answer one that does not with
    * that alert) or `handshake_failure` under TLS 1.2, which has no
    * `missing_extension` and answers every other required extension's
-   * absence with it. Zero, the default, serves such a ClientHello with
-   * ::default_identity: a client that reached the server by an IP address
-   * sends no name (RFC 6066 section 3 forbids a literal address in it), and
-   * a client that names nothing has not named something the server does not
-   * recognize, so ::strict_server_name does not cover it. Independent of
-   * ::strict_server_name, in either combination. A client refuses any value
-   * but zero (::GTLS_ERR_INVALID).
+   * absence with it. An IP literal as the host_name is refused the same way,
+   * as a ClientHello without a name (see ::strict_server_name). A server_name
+   * extension that is there and names no host (no host_name in it, or only
+   * a dot) is refused with `illegal_parameter` in either version: present,
+   * and of no use. Zero, the default, serves a ClientHello without a name
+   * with ::default_identity: a client that reached the server by an IP
+   * address sends no name (RFC 6066 section 3 forbids a literal address in
+   * it), and a client that names nothing has not named something the server
+   * does not recognize, so ::strict_server_name does not cover it.
+   * Independent of ::strict_server_name, except that the two together with
+   * no identity that has a name (the single chain below has none) would
+   * refuse every ClientHello, and ::gtls_context_new refuses that
+   * configuration (::GTLS_ERR_INVALID) rather than build a server that
+   * cannot complete a handshake. A client refuses any value but zero
+   * (::GTLS_ERR_INVALID).
    */
   int require_server_name;
   /**
@@ -1047,7 +1067,9 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   with a mode, hints, more than ::GTLS_CLIENT_IDENTITIES_MAX identities, an
  *   identity with names or a default index, or a selection callback and no
  *   identity; a client with ::GTLS_ContextConfig::strict_server_name or
- *   ::GTLS_ContextConfig::require_server_name set; a hint that is not a DER Name, or a required policy that is
+ *   ::GTLS_ContextConfig::require_server_name set, a server with both and
+ *   no identity that has a name, or an identity name that ends in a dot or
+ *   is an IP literal; a hint that is not a DER Name, or a required policy that is
  *   not a well-formed OID or is one too many;
  *   ::GTLS_ContextConfig::post_handshake_auth without TLS 1.3 or with
  *   ::GTLS_ContextConfig::omit_end_of_early_data; an unknown revocation

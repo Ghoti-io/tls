@@ -335,11 +335,17 @@ GTLS_API GTLS_Result gtls_conn_server_name_acknowledged(const GTLS_Conn * conn,
 /**
  * @brief The host_name the client sent in server_name (server role).
  *
+ * It is the name as the server takes it (::GTLS_ContextConfig::strict_server_name):
+ * one trailing dot dropped, and none at all for an IP literal or an extension
+ * that names no host.
+ *
  * @param name Receives a pointer into the connection, valid until it is
  *   freed; NULL with @p len 0 when the client sent none, or no ClientHello
  *   has been read.
  * @return ::GTLS_OK, ::GTLS_ERR_INVALID (a client connection, or a NULL
- *   argument), or ::GTLS_ERR_FAILED.
+ *   argument), or ::GTLS_ERR_FAILED on a failed connection, except one
+ *   that failed with ::GTLS_ERR_SERVER_NAME: the name refused stays
+ *   readable, to log.
  */
 GTLS_API GTLS_Result gtls_conn_server_name(const GTLS_Conn * conn,
     const unsigned char ** name, size_t * len);

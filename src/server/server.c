@@ -157,7 +157,8 @@ typedef struct Offer {
   GTLS_Name alpn[GTLS_CH_NAMES_MAX];
   size_t alpn_count;
   int has_alpn;
-  GTLS_Name host;
+  GTLS_Name host;   /* the host_name, as take_host leaves it; empty: none */
+  int sni_unusable; /* server_name was sent, and named no host take_host keeps */
   int early_data;   /* early_data was offered */
   int pha;          /* post_handshake_auth was offered (section 4.2.6) */
   int psk;          /* pre_shared_key was offered */
@@ -217,18 +218,26 @@ static int name_rank(const GTLS_ServerIdentity * id, const unsigned char * host,
 
 /**
  * The server's two settings for the client's server_name, once the hello has
- * been read whole and before anything is chosen (a ticket included). Without
- * a name: refused under require_server_name, with missing_extension under
- * TLS 1.3 (RFC 8446 section 9.2) and handshake_failure under TLS 1.2, which
- * answers every other missing required extension that way (read_offer12).
- * With one: refused under strict_server_name when no identity's names serve
- * it, with a fatal unrecognized_name (RFC 9325 section 3.7).
+ * been read whole, a second hello compared with the first (check_retry), and
+ * the name kept for gtls_conn_server_name, and before anything is chosen (a
+ * ticket included). Without a name: refused under require_server_name, with
+ * missing_extension under TLS 1.3 (RFC 8446 section 9.2) and
+ * handshake_failure under TLS 1.2, which answers every other missing
+ * required extension that way (read_offer12); a server_name extension that
+ * names no host is there and of no use, so illegal_parameter in either
+ * version. With a name: refused under strict_server_name when no identity's
+ * names serve it, with a fatal unrecognized_name (RFC 9325 section 3.7).
+ * Under strict_server_name alone, a hello without a usable name is not
+ * refused (it may be served by the default identity).
  */
 static GTLS_Result check_server_name(GTLS_Conn * c, const Offer * o) {
   const GTLS_Context * x = c->context;
   size_t i;
 
   if (o->host.len == 0) {
+    if (x->require_server_name && o->sni_unusable) {
+      return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, GTLS_ALERT_ILLEGAL_PARAMETER);
+    }
     if (x->require_server_name) {
       return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, o->version == 0x0303u
           ? GTLS_ALERT_HANDSHAKE_FAILURE : GTLS_ALERT_MISSING_EXTENSION);
@@ -244,6 +253,29 @@ static GTLS_Result check_server_name(GTLS_Conn * c, const Offer * o) {
     }
   }
   return gtls_conn_fail(c, GTLS_ERR_SERVER_NAME, GTLS_ALERT_UNRECOGNIZED_NAME);
+}
+
+/**
+ * The host_name as the server uses it, everywhere (the settings, the choice
+ * of identity, a ticket's name, gtls_conn_server_name). One trailing dot is
+ * dropped: RFC 6066 section 3 sends the name without one, and a client that
+ * keeps the dot of an absolute name means the same host. An IP literal,
+ * IPv4 or IPv6, in brackets or not, is no name at all (section 3: "Literal
+ * IPv4 and IPv6 addresses are not permitted in HostName"), so it is taken as
+ * if the client had sent none: never acknowledged, served by the default
+ * under strict_server_name, refused under require_server_name. What is left
+ * of an extension that named no host (only a dot, or no host_name entry) is
+ * marked unusable.
+ */
+static void take_host(Offer * o) {
+  if (o->host.len != 0 && o->host.p[o->host.len - 1u] == '.') {
+    o->host.len--;
+  }
+  if (o->host.len != 0 && gtls_name_is_ip_literal(o->host.p, o->host.len)) {
+    o->host.len = 0;
+    return;
+  }
+  o->sni_unusable = o->host.len == 0;
 }
 
 /**
@@ -272,6 +304,7 @@ static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
     if (o->host.len > 255u) {
       return gtls_conn_illegal(c);
     }
+    take_host(o);
   }
   e = gtls_msg_find_ext(ch->exts, ch->ext_count, GTLS_EXT_ALPN);
   if (e != NULL) {
@@ -309,7 +342,7 @@ static GTLS_Result read_names(GTLS_Conn * c, Offer * o) {
     }
     o->has_sigs_cert = 1;
   }
-  return check_server_name(c, o);
+  return GTLS_OK;
 }
 
 /**
@@ -1001,12 +1034,10 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
     }
     if (!found && x->strict_server_name && o->host.len != 0) {
       /* A recognized name (check_server_name refused any other) is served
-       * only by an identity it names: a resumption, which signs nothing,
-       * takes the best of them; a full handshake none of them can sign is
-       * refused, never given the default's certificate for another name. */
-      if (!r->active) {
-        return gtls_conn_fail(c, GTLS_ERR_NO_COMMON, GTLS_ALERT_HANDSHAKE_FAILURE);
-      }
+       * only by an identity it names, the best of them, and with no scheme:
+       * a resumption signs nothing and goes ahead; a full handshake none of
+       * them can sign is refused just below for want of one, never given
+       * the default's certificate for another name. */
       choose_identity_by_name(c, o);
       found = 1;
     }
@@ -1924,6 +1955,9 @@ static GTLS_Result on_client_hello12(GTLS_Conn * c, const Offer * o,
   c->early_skip = 0;
   c->session_id_len = 0;
   result = copy_sni(c, &o->host);
+  if (result == GTLS_OK) {
+    result = check_server_name(c, o);
+  }
   if (result != GTLS_OK) {
     return result;
   }
@@ -2134,7 +2168,13 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
       c->early_skip = 1;
     }
   }
+  /* After the comparison, so a second hello that changed or dropped the name
+   * is illegal_parameter under every setting; after the copy, so a refused
+   * name can still be read. */
   result = copy_sni(c, &o.host);
+  if (result == GTLS_OK) {
+    result = check_server_name(c, &o);
+  }
   if (result != GTLS_OK) {
     return result;
   }
@@ -2855,7 +2895,8 @@ GTLS_Result gtls_conn_server_name(const GTLS_Conn * c, const unsigned char ** na
   if (c == NULL || name == NULL || len == NULL) {
     return GTLS_ERR_INVALID;
   }
-  if (c->state == GTLS_STATE_FAILED) {
+  /* A name refused by the server-name settings stays readable, to log. */
+  if (c->state == GTLS_STATE_FAILED && c->failure != GTLS_ERR_SERVER_NAME) {
     return GTLS_ERR_FAILED;
   }
   if (c->role != GTLS_ROLE_SERVER) {

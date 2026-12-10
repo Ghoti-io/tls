@@ -465,8 +465,10 @@ the wrong one.
 `unrecognized_name` (RFC 9325 section 3.7) and never serves a name it
 recognizes with the default identity's certificate, and
 `require_server_name` refuses a hello that names nothing, as a client that
-reached the server by its address does. And `gtls_conn_renegotiation_attempts`,
-the count of refused TLS 1.2 renegotiation attempts the cap already kept, so
+reached the server by its address does. The name is taken without one
+trailing dot, and an IP literal sent as a name counts as none; a refused
+name stays readable to log. And `gtls_conn_renegotiation_attempts`, the
+count of TLS 1.2 renegotiation attempts refused after the handshake, so
 that HTTP/2 can end the connection at the first (RFC 9113 section 9.2.1).
 
 **Not built, in the order they are planned:** the `http`

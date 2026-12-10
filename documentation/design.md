@@ -219,33 +219,61 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   either, `GTLS_ERR_NO_COMMON`. The `server_name` is acknowledged (an empty
   extension in EncryptedExtensions) only when the identity used was one whose
   names matched.
-- **Server-name settings**, two, both off by default and independent of each
-  other, and both the same under TLS 1.2. `strict_server_name` refuses a
-  `server_name` that none of the identities' names serves (exactly or by a
-  wildcard) with `GTLS_ERR_SERVER_NAME` and a fatal `unrecognized_name`: RFC
-  9325 section 3.7 says a server that does not recognize the name "SHOULD
-  NOT continue the handshake", against cross-protocol attacks (ALPACA), where
-  RFC 6066 section 3 had allowed either. Under it a recognized name is served
-  only by an identity it matches: when none of those can sign for the client,
-  the handshake is `GTLS_ERR_NO_COMMON`, never the default's certificate for
-  another name (a client is told by RFC 9325 section 3.7 to abort on such a
-  certificate in any case), and a resumption, which signs nothing, is
-  credited to the best of them as a resumed 1.2 handshake always is.
-  `require_server_name` refuses a ClientHello with no `server_name`, with
-  `GTLS_ERR_SERVER_NAME` and `missing_extension` under TLS 1.3 (RFC 8446
-  section 9.2: a server "MAY require" it and "SHOULD" answer its absence so)
-  and `handshake_failure` under TLS 1.2, which has no `missing_extension` and
-  answers its other required extensions' absence that way. It is a setting
-  of its own because a client that reached the server by an IP address sends
-  no name (RFC 6066 section 3 forbids a literal address in it): it has not
-  named something the server does not recognize, so strictness about names
-  does not refuse it, and without the second setting the default identity
-  serves it. Both checks run when the ClientHello has been read whole, before
-  anything is chosen and before a ticket is opened, so neither resumption nor
-  early data passes an unrecognized or missing name. The defaults keep what
-  a server did before the settings existed; a server for HTTPS should set
-  `strict_server_name` (RFC 9325 section 3.7 and NIST SP 800-52r2 section
-  3.4.1.2).
+- **Server-name settings**, two, both off by default, and both the same
+  under TLS 1.2. `strict_server_name` refuses a `server_name` that none of
+  the identities' names serves (exactly or by a wildcard) with
+  `GTLS_ERR_SERVER_NAME` and a fatal `unrecognized_name`: RFC 9325 section
+  3.7 says a server that does not recognize the name "SHOULD NOT continue the
+  handshake", against cross-protocol attacks (ALPACA), where RFC 6066
+  section 3 had allowed either. Under it a recognized name is served only by
+  an identity it matches: when none of those can sign for the client, the
+  handshake is `GTLS_ERR_NO_COMMON`, never the default's certificate for
+  another name, and a resumption, which signs nothing, is credited to the
+  best of them as a resumed 1.2 handshake always is. (RFC 9325 section 3.7
+  tells a client to abort on a certificate for another name only when the
+  server acknowledged the name, which a server serving the default for it
+  does not; so the client would carry on, and the server has to be the one
+  that refuses.) `require_server_name` refuses a ClientHello with no
+  `server_name`, with `GTLS_ERR_SERVER_NAME` and `missing_extension` under
+  TLS 1.3 (RFC 8446 section 9.2: a server "MAY require" it and "SHOULD"
+  answer its absence so) and `handshake_failure` under TLS 1.2, which has no
+  `missing_extension` and answers its other required extensions' absence
+  that way. It is a setting of its own because a client that reached the
+  server by an IP address sends no name (RFC 6066 section 3 forbids a
+  literal address in it): it has not named something the server does not
+  recognize, so strictness about names does not refuse it, and without the
+  second setting the default identity serves it.
+
+  What the server takes as the name, for both settings and everything else
+  (the identity, a ticket's name, `gtls_conn_server_name`): the `host_name`
+  with one trailing dot dropped (section 3 sends it without one; a client
+  that keeps the dot of an absolute name means the same host). An IP
+  literal sent anyway (IPv4 or IPv6, in brackets or not, as the client
+  side's own `gcert_ip_parse` reads one) is no name: not acknowledged,
+  served by the default under `strict_server_name`, refused as absent under
+  `require_server_name`. An extension with no `host_name` entry, or one that
+  is only a dot, names nothing: under `require_server_name` it is there and
+  of no use, so `illegal_parameter` in either version; under
+  `strict_server_name` alone it is a ClientHello without a name. An
+  identity may not answer to a name that could never match (one ending in a
+  dot, or an IP literal): `gtls_context_new` refuses it with
+  `GTLS_ERR_INVALID`. It also refuses both settings together when no
+  identity has a name, a server that would refuse every ClientHello: the
+  mistake is in the configuration, and is reported where it is made rather
+  than at every handshake.
+
+  Both checks run when the ClientHello has been read whole, after a second
+  ClientHello has been compared with the first (one that changed or dropped
+  the name after a HelloRetryRequest is `illegal_parameter` under every
+  setting, RFC 8446 section 4.1.2), and before anything is chosen and before
+  a ticket is opened, so neither resumption nor early data passes an
+  unrecognized or missing name. The name is kept before the check, so a
+  refused one is still readable through `gtls_conn_server_name`, to log;
+  after any other failure that accessor is `GTLS_ERR_FAILED`. The defaults
+  keep what a server did before the settings existed; a server for HTTPS
+  should set `strict_server_name` (RFC 9325 section 3.7). NIST SP 800-52r2
+  section 3.4.1.2 asks only that a server be able to process and respond to
+  the extension, which a server here does under every setting.
 - **Suite**: the server's order, among the client's.
 - **Group**: the server's order among the groups the client sent a share for
   (a share in hand saves a round trip, so it wins over a more preferred group
@@ -1499,7 +1527,9 @@ header as additional data, and the outer type says application data
 | (server) required extension missing | `GTLS_ERR_PROTOCOL` | `missing_extension` |
 | (server, either version, `strict_server_name`) a `server_name` that none of the identities' names serves | `GTLS_ERR_SERVER_NAME` | `unrecognized_name` |
 | (server, either version, `strict_server_name`) a recognized `server_name` none of whose identities can serve a full handshake | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
-| (server, `require_server_name`) no `server_name` | `GTLS_ERR_SERVER_NAME` | `missing_extension` under TLS 1.3; `handshake_failure` under TLS 1.2 |
+| (server, `require_server_name`) no `server_name`, or a `host_name` that is an IP literal | `GTLS_ERR_SERVER_NAME` | `missing_extension` under TLS 1.3; `handshake_failure` under TLS 1.2 |
+| (server, either version, `require_server_name`) a `server_name` that names no host (no `host_name` entry, or only a dot) | `GTLS_ERR_SERVER_NAME` | `illegal_parameter` |
+| (server) a second ClientHello whose `server_name` is not the first's, under every setting | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server) no suite, group or signature scheme in common | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
 | (server) both ALPN lists and no overlap | `GTLS_ERR_ALPN` | `no_application_protocol` |
 | (server) a second ClientHello that changes more than allowed, or asks for a group not offered | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
@@ -2368,7 +2398,11 @@ the version check, and the key-fits-scheme choice; and, from review, the
 server-name settings (an unrecognized name refused, a recognized one never
 given the default under either version, a resumption credited to the name's
 identity, a hello without a name served by default and refused when required,
-with each version's alert, and a client context that sets either), the
+with each version's alert, a client context that sets either, the name's
+trailing dot, an IP literal, an extension that names no host, identity names
+and both settings with no named identity refused, a refused name readable,
+a retry compared before the name, and a ticket never opened for a refused
+name), the
 plaintext-alert rules, the fragments rule, KeyUpdate's record and its answers
 (and the run an empty record does not end), the caps on empty records and on
 ignored warnings,
@@ -2464,9 +2498,9 @@ Every name in the middle column is a row of `tools/controls.sh`, which
 `make check-controls` plants one at a time and requires its test to fail with
 the plant in place. That gate is not part of `make test`, which checks only
 that each plant still applies; every row of the table was caught in a full
-run of it on 2026-12-05, built with GCC 16.2.0, but the attempt count's
-(2026-12-10), whose four plants were each run on their own, and caught, when
-they were added.
+run of it on 2026-12-05, built with GCC 16.2.0, but the attempt count's and
+the server-name settings' (2026-12-10), whose plants were each run on their
+own, and caught, when they were added.
 
 A plant marked *same edit as* another makes the same change to code that both
 roles or both flows run (the shared secret's point check, the table of

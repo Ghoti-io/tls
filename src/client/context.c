@@ -254,6 +254,17 @@ static void map_chain(GTLS_ServerIdentity * id) {
   id->schemes_known = 1;
 }
 
+int gtls_name_is_ip_literal(const unsigned char * name, size_t len) {
+  unsigned char addr[16];
+  size_t addr_len = 0;
+
+  if (len >= 2u && name[0] == '[' && name[len - 1u] == ']') {
+    name++;
+    len -= 2u;
+  }
+  return gcert_ip_parse((const char *)name, len, addr, &addr_len) == GCERT_OK;
+}
+
 /** Copy one identity into the context, checking what can be checked now. */
 static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * in,
     GTLS_ServerIdentity * out) {
@@ -293,6 +304,13 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     }
     n = strlen(in->names[i]);
     if (n == 0 || n > 255u) {
+      return GTLS_ERR_INVALID;
+    }
+    /* A received name loses one trailing dot before it is compared, and an
+     * address is never a name to a server (RFC 6066 section 3): neither
+     * could be matched. */
+    if (in->names[i][n - 1u] == '.' ||
+        gtls_name_is_ip_literal((const unsigned char *)in->names[i], n)) {
       return GTLS_ERR_INVALID;
     }
     for (k = 0; k < n; k++) {
@@ -926,6 +944,22 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
     if (config->default_identity >= (single ? 1u : config->identity_count)) {
       return GTLS_ERR_INVALID;
+    }
+    if (config->strict_server_name != 0 && config->require_server_name != 0) {
+      /* Together they refuse every hello unless some identity has a name:
+       * a hello without one is refused by the one, and a name no identity
+       * serves by the other. A context that could never complete a handshake
+       * is refused here, where the mistake is made. */
+      int named = 0;
+
+      for (i = 0; i < config->identity_count; i++) {
+        if (config->identities[i].name_count != 0) {
+          named = 1;
+        }
+      }
+      if (!named) {
+        return GTLS_ERR_INVALID;
+      }
     }
   }
   if ((config->alpn == NULL && config->alpn_count != 0) ||

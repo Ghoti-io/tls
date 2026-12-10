@@ -561,7 +561,7 @@ static int tls12_warning_ignorable(unsigned type) {
     case 45u: /* certificate_expired */
     case 46u: /* certificate_unknown */
     case GTLS_ALERT_USER_CANCELED:
-    case 112u: /* unrecognized_name */
+    case GTLS_ALERT_UNRECOGNIZED_NAME:
       return 1;
     default:
       return 0;
