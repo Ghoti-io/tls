@@ -1775,6 +1775,11 @@ key. The layouts are pinned against peers written from the draft rather than
 from this library: a simulated server that encapsulates and concatenates by
 the draft for the client, and ClientHellos built byte by byte, with the
 handshake secret recomputed from the draft's concatenation, for the server.
+That recomputation is RFC 8446 section 7.1 written out over HKDF in the
+test, not this library's key schedule, so a schedule that read only part of
+the 64 bytes would be caught rather than agreed with; and a simulated server
+whose secret differs from the client's only in its last byte must fail at the
+`Finished` (plant `schedule-first-32-only`).
 
 **BoGo.** BoringSSL's runner has X25519MLKEM768 tests and no
 SecP256r1MLKEM768 ones. Sixteen pass: each role completing in it, a share

@@ -17,6 +17,9 @@
 
 #include <algorithm>
 
+#include <ghoti.io/security/hkdf.h>
+#include <ghoti.io/security/sha256.h>
+
 using namespace gtlstest;
 
 namespace {
@@ -29,6 +32,27 @@ bool contains(const unsigned char * p, size_t n, const Bytes & needle) {
     return false;
   }
   return std::search(p, p + n, needle.begin(), needle.end()) != p + n;
+}
+
+/**
+ * RFC 8446 section 7.1's handshake secret for SHA-256 with no PSK, over
+ * @p shared, computed here from HKDF alone rather than by the library's key
+ * schedule: Extract(Derive-Secret(Extract(0, 0), "derived", ""), shared).
+ */
+Bytes handshake_secret_of(const Bytes & shared) {
+  const unsigned char zero[32] = {0};
+  unsigned char early[32], empty[32], derived[32], hs[32];
+  EXPECT_EQ(gsec_hkdf_extract(GSEC_HKDF_SHA256, zero, 32, zero, 32, early), GSEC_OK);
+  EXPECT_EQ(gsec_sha256(nullptr, 0, empty), GSEC_OK);
+  /* HkdfLabel: length 32, "tls13 derived", the empty transcript's hash. */
+  Bytes info = {0x00, 0x20, 13};
+  const char * label = "tls13 derived";
+  info.insert(info.end(), label, label + 13);
+  info.push_back(32);
+  info.insert(info.end(), empty, empty + 32);
+  EXPECT_EQ(gsec_hkdf_expand(GSEC_HKDF_SHA256, early, 32, info.data(), info.size(), derived, 32), GSEC_OK);
+  EXPECT_EQ(gsec_hkdf_extract(GSEC_HKDF_SHA256, derived, 32, shared.data(), shared.size(), hs), GSEC_OK);
+  return Bytes(hs, hs + 32);
 }
 
 bool conn_holds(const GTLS_Conn * c, const Bytes & needle) {
@@ -343,6 +367,18 @@ TEST(HybridClient, AServerThatConcatenatesInTheOtherOrderIsNotAgreedWith) {
   }
 }
 
+TEST(HybridClient, AServerThatDisagreesOnlyInTheSecondHalfIsNotAgreedWith) {
+  /* The control for a key schedule that reads less than the whole 64 bytes:
+   * the parts agree up to the last byte of the second one. */
+  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+    World w;
+    std::vector<GTLS_Group> list = {g};
+    EXPECT_EQ(run_against(g, list, [](SimOptions & o) { o.hybrid_tail_flip = true; }, &w),
+        GTLS_ERR_FINISHED) << g;
+    EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_DECRYPT_ERROR) << g;
+  }
+}
+
 TEST(HybridClient, EachWrongServerShareLengthIsIllegalParameter) {
   struct Case {
     GTLS_Group g;
@@ -640,28 +676,19 @@ TEST(HybridServer, EachGroupsShareAndSecretAreTheDraftsLayout) {
     /* Neither part of the secret, nor the whole, outlives the flight that used it. */
     EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin(), shared.begin() + 32))) << g;
     EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin() + 32, shared.end()))) << g;
-    /* The handshake secret is HKDF-Extract over the concatenation in the
-     * draft's order (RFC 8446 section 7.1); the server's must be it. */
-    GTLS_Schedule k;
-    std::memset(&k, 0, sizeof k);
-    Bytes th(32, 0);
-    ASSERT_EQ(gtls_schedule_early(&k, GTLS_HASH_SHA256), GTLS_OK);
-    ASSERT_EQ(gtls_schedule_handshake(&k, shared.data(), shared.size(), th.data()), GTLS_OK);
-    Bytes want(k.handshake, k.handshake + 32);
-    gtls_schedule_wipe(&k);
+    /* The handshake secret is HKDF-Extract over all 64 bytes in the draft's
+     * order (RFC 8446 section 7.1), computed here without the library's key
+     * schedule; the server's must be it. */
     Bytes got(GTLS_HASH_MAX);
     size_t n = 0;
     ASSERT_EQ(gtls_conn_debug_secret(s.conn, GTLS_SECRET_HANDSHAKE, got.data(), got.size(), &n), GTLS_OK);
     got.resize(n);
-    EXPECT_EQ(got, want) << g;
-    /* and not over the other order */
+    EXPECT_EQ(got, handshake_secret_of(shared)) << g;
+    /* and not over the other order, nor over the first part alone */
     Bytes swapped(shared.begin() + 32, shared.end());
     swapped.insert(swapped.end(), shared.begin(), shared.begin() + 32);
-    std::memset(&k, 0, sizeof k);
-    ASSERT_EQ(gtls_schedule_early(&k, GTLS_HASH_SHA256), GTLS_OK);
-    ASSERT_EQ(gtls_schedule_handshake(&k, swapped.data(), swapped.size(), th.data()), GTLS_OK);
-    EXPECT_NE(got, Bytes(k.handshake, k.handshake + 32));
-    gtls_schedule_wipe(&k);
+    EXPECT_NE(got, handshake_secret_of(swapped)) << g;
+    EXPECT_NE(got, handshake_secret_of(Bytes(shared.begin(), shared.begin() + 32))) << g;
   }
 }
 

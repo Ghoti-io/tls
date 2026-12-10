@@ -1323,6 +1323,7 @@ wipe-server-hybrid-partial	src/server/server.c	  (void)gsec_wipe(c->scratch.flig
 wipe-client-mlkem-dk	src/client/client.c	  (void)gsec_wipe(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk);\n		testHybrid	HybridClientWipe.*
 tls12-ske-hybrid-curve	src/client/client.c	  if ((ske.group != GTLS_GROUP_X25519 \&\& ske.group != GTLS_GROUP_SECP256R1 \&\&\n          ske.group != GTLS_GROUP_SECP384R1) ||\n      !offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	  if (!offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	testNegative12	*HybridCurve*
 hrr-group-already-shared	src/client/client.c	        share_sent(c, sh->group)) {	        (unsigned)c->share_groups[0] == sh->group) {	testHybrid	HybridClientRetry.ARetryForAGroupAlreadySharedIsIllegal
+schedule-first-32-only	src/schedule/schedule.c	        s->hlen, ecdhe, ecdhe_len, s->handshake));	        s->hlen, ecdhe, ecdhe_len > 32u ? 32u : ecdhe_len, s->handshake));	testHybrid	HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout:HybridClient.AServerThatDisagreesOnlyInTheSecondHalfIsNotAgreedWith
 PLANTS
 }
 

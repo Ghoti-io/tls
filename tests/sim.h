@@ -355,6 +355,10 @@ struct SimOptions {
    * definition: a server that disagrees, which the client must not
    * complete with. */
   bool hybrid_swap = false;
+  /* A hybrid group's secret with one byte of its second 32 changed: a server
+   * that disagrees only past the first part, which a key schedule reading
+   * the whole 64 bytes must notice. */
+  bool hybrid_tail_flip = false;
 };
 
 class SimServer {
@@ -446,6 +450,7 @@ class SimServer {
     *shared = kem_first ? kem_ss : ecdh_ss;
     shared->insert(shared->end(), kem_first ? ecdh_ss.begin() : kem_ss.begin(),
         kem_first ? ecdh_ss.end() : kem_ss.end());
+    if (o.hybrid_tail_flip) (*shared)[63] ^= 0x01;
     return true;
   }
 
