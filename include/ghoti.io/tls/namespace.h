@@ -189,6 +189,7 @@
 #define gtls_conn_raw_start GHOTIIO_TLS(gtls_conn_raw_start)
 #define gtls_conn_read GHOTIIO_TLS(gtls_conn_read)
 #define gtls_conn_read_early GHOTIIO_TLS(gtls_conn_read_early)
+#define gtls_conn_renegotiation_attempts GHOTIIO_TLS(gtls_conn_renegotiation_attempts)
 #define gtls_conn_request_client_auth GHOTIIO_TLS(gtls_conn_request_client_auth)
 #define gtls_conn_resumed GHOTIIO_TLS(gtls_conn_resumed)
 #define gtls_conn_retried GHOTIIO_TLS(gtls_conn_retried)

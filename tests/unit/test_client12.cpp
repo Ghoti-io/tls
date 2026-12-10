@@ -927,6 +927,36 @@ TEST(Tls13Unchanged, ADualClientStillPrefersTls13) {
   EXPECT_EQ(gtls_conn_suite(p.c.conn), static_cast<uint16_t>(GTLS_SUITE_AES_128_GCM_SHA256));
 }
 
+TEST(Records12, TheCountOfHelloRequestsIsReadableDuringTheHandshakeAndAfterIt) {
+  /* The count the cap keeps, readable as each one is taken: the one in the
+   * server's first flight, one ahead of its ChangeCipherSpec, one ahead of
+   * its Finished, then after the handshake up to the cap and one past it. */
+  const Bytes hr{GTLS_HS_HELLO_REQUEST, 0, 0, 0};
+  Run12 t("ed");
+  t.c.limits.max_renegotiations = 4;
+  t.o.hello_request_in_flight = true;
+  ASSERT_EQ(t.c.build(), GTLS_OK);
+  t.server.reset(new Sim12Server(t.o));
+  ASSERT_EQ(gtls_conn_start(t.c.conn), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 0u);
+  t.server->accept_hello(t.c.take());
+  ASSERT_EQ(t.c.feed(t.server->flight1), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 1u) << "the one in the first flight";
+  ASSERT_EQ(t.c.feed(plain_record(GTLS_CT_HANDSHAKE, 0x0303, hr)), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 2u);
+  t.server->hold_finished = true;
+  ASSERT_EQ(t.c.feed(t.server->accept_flight(t.c.take())), GTLS_OK);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 3u);
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, t.server->finished_msg)), GTLS_OK);
+  ASSERT_TRUE(gtls_conn_is_connected(t.c.conn));
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 3u) << "the handshake itself is none";
+  ASSERT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 4u) << "after the handshake, answered and counted";
+  EXPECT_EQ(t.c.feed(t.server->seal(GTLS_CT_HANDSHAKE, hr)), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(t.c.conn), 5u) << "the one past the cap, after the failure";
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

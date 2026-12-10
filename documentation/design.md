@@ -1957,7 +1957,9 @@ write or from `gtls_conn_close`, never a write that takes nothing for ever. A
 HelloRequest is answered with a warning `no_renegotiation` (owed until the
 next flush when the output has no room for it, never an internal error; and
 never under the key's last number, which is `close_notify`'s), up to
-`max_renegotiations` (default 4); past that the connection fails. Under 1.2
+`max_renegotiations` (default 4); past that the connection fails. The count,
+the handshake's ignored ones with the rest, is `gtls_conn_renegotiation_attempts`,
+as at a server. Under 1.2
 alert levels mean something, and a server may warn and go on: a warning-level
 alert of a type RFC 5246 section 7.2.2 and RFC 6066 leave to the warning
 level (`user_canceled`, `unrecognized_name`, and the certificate complaints
@@ -2102,7 +2104,12 @@ answering a ClientHello after the handshake; RFC 5746 sections 4.3 and 5
 recommend refusing to renegotiate at all) and discarded unread, so
 that a malformed one costs its sender no more than a well-formed one, up to
 `max_renegotiations`, past which it is `GTLS_ERR_LIMIT` with
-`unexpected_message`. The warning is owed, never sent, until the server's own
+`unexpected_message`. The count is readable, `gtls_conn_renegotiation_attempts`,
+from the feed that took the attempt on and after a failure, so a caller can end
+the connection at the first one where its own protocol forbids renegotiation:
+HTTP/2 over TLS 1.2 "MUST treat a TLS renegotiation as a connection error"
+(RFC 9113 section 9.2.1), and a refused attempt is the only renegotiation a
+peer can make here. The warning is owed, never sent, until the server's own
 ChangeCipherSpec and Finished have gone: a client's Finished and a
 renegotiating ClientHello can arrive in one feed, and the warning then follows
 the server's flight, sealed under its keys (the client's warning has the same
@@ -2452,7 +2459,9 @@ Every name in the middle column is a row of `tools/controls.sh`, which
 `make check-controls` plants one at a time and requires its test to fail with
 the plant in place. That gate is not part of `make test`, which checks only
 that each plant still applies; every row of the table was caught in a full
-run of it on 2026-12-05, built with GCC 16.2.0.
+run of it on 2026-12-05, built with GCC 16.2.0, but the attempt count's
+(2026-12-10), whose four plants were each run on their own, and caught, when
+they were added.
 
 A plant marked *same edit as* another makes the same change to code that both
 roles or both flows run (the shared secret's point check, the table of
@@ -2471,6 +2480,7 @@ the server. The warning table and the state handlers have no such site.
 | A HelloRequest: ignored in every handshake state and counted, answered with `no_renegotiation` after it (deferred at a full output, never on the key's last number), capped | `tls12-hello-request-ignored`, `tls12-hello-request-ignored-in-fin`, `tls12-hello-request-counted`, `tls12-no-renegotiation-warning`, `tls12-noreneg-deferred`, `tls12-noreneg-flushed`, `tls12-noreneg-not-last`, `tls12-renegotiation-cap` | `Records12.AHelloRequestInEveryHandshakeStateIsIgnoredAndEveryOneIsCounted`, `Records12.AHelloRequestAfterTheHandshakeIsAnsweredWithAWarningUpToTheCap`, `Records12.ANoRenegotiationTheOutputHasNoRoomForWaitsForTheNextFlush`, `Records12.NoNoRenegotiationTakesTheKeysLastRecordNumber` |
 | A peer's warning `no_renegotiation` is fatal in both roles | `tls12-warning-no-renegotiation`, `server12-warning-no-renegotiation` (same edit as `tls12-warning-no-renegotiation`) | `Records12.AlertsUnderKeysFollowTheLevelRules`; `Server12ClientFlight.AWarningTheServerCanIgnoreIsIgnored` |
 | A server refuses a renegotiating ClientHello with a warning, up to a cap | `server12-renegotiation-refused`, `server12-renegotiation-cap`, `tls12-noreneg-after-flight` | `Server12After.AClientHelloIsRefusedWithAWarningAndCountedUpToTheCap`, `Server12After.ARenegotiationInTheFeedThatFinishesWaitsForTheServersFlight` |
+| The count of refused attempts is kept and readable in both roles, from the first, during the handshake (a client's) and after a failure | `server12-renegotiation-counted`, `renegotiation-attempts-read`, `tls12-renegotiation-counted`, `renegotiation-attempts-read-client` (same edit as `renegotiation-attempts-read`) | `Server12After.TheCountOfAttemptsIsReadableFromTheFirst`, `Records12.TheCountOfHelloRequestsIsReadableDuringTheHandshakeAndAfterIt` |
 | The key-usage limit: full handshake and resumed, in both roles, and the close it sends | `tls12-write-key-limit`, `resume12-write-key-limit`, `server12-write-key-limit`, `tls12-write-limit-close`, `tls12-seal-seq-limit`, `tls12-open-seq-limit` | `Records12.AtTheKeyUsageLimitTheClientSendsCloseNotifyAndTheWriteIsALimit`; `Resume12.ResumedTheClientsWriteKeyHasTheKeyUsageLimit`; `Server12After.TheKeyUsageLimitClosesTheServersSide`; `Record12.TheCounterAtItsLimit*` |
 | `renegotiation_info`: offered empty, required and empty from a server; the client's extension or SCSV required, its value empty, the answer sent | `tls12-hello-renegotiation-info`, `tls12-renegotiation-info-required`, `tls12-renegotiation-info-empty`, `server12-renegotiation-signal`, `server12-renegotiation-scsv`, `server12-renegotiation-empty`, `server12-hello-renegotiation-info` | `Handshake12.TheClientHelloOffersExtendedMasterSecretAndAnEmptyRenegotiationInfo`; `Failures12/NoRenegotiationInfo`, `/RenegotiationInfoNotEmpty`; `Matrix12Server.TheClientHellosRequirementsAgainstTheScriptedClient`, `Matrix12Server.TheRenegotiationScsvAloneConnectsAndIsAnsweredWithTheExtension`; `Server12Hello.WhatA12HelloMustCarry` |
 | What the ServerKeyExchange signature covers (both randoms, the parameters), read and written | `tls12-ske-signature`, `tls12-ske-signed-randoms`, `tls12-ske-signed-client-random`, `tls12-ske-signed-server-random`, `tls12-ske-signed-params`, `server12-ske-signed-randoms`, `server12-ske-signed-client-random`, `server12-ske-signed-server-random`, `server12-ske-signed-params` | `Failures12/Sign*`; `Handshake12.EverySuiteGroupAndFittingSchemeOverEveryKeyKind`; `Server12Flight.ThisLibrarysClientAcceptsTheFlight` |

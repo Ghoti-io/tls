@@ -1563,6 +1563,47 @@ TEST(Server12StatusRequestV2, TheFirstFlightIsByteIdenticalWithItAndWithout) {
       << "ServerHello, Certificate, ServerKeyExchange and ServerHelloDone; no CertificateStatus";
 }
 
+TEST(Server12After, TheCountOfAttemptsIsReadableFromTheFirst) {
+  /* RFC 9113 section 9.2.1: HTTP/2 over TLS 1.2 must treat a renegotiation
+   * as a connection error, so a caller has to see the first attempt, which
+   * the library itself tolerates up to its cap. The count is the cap's: one
+   * per refused ClientHello, and the one past the cap counted too, on a
+   * connection that has failed. */
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  p.ccfg.versions = GTLS_VERSION_TLS12;
+  p.scfg.versions = GTLS_VERSION_TLS12;
+  p.slimits.max_renegotiations = 2;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 0u) << "before the handshake";
+  p.run();
+  ASSERT_TRUE(p.connected());
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 0u);
+  Bytes ch = Hello12().build12();
+  for (uint32_t i = 1; i <= 2; i++) {
+    SCOPED_TRACE(i);
+    ASSERT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_OK);
+    EXPECT_TRUE(gtls_conn_is_connected(p.s.conn)) << "the library carries on";
+    EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), i) << "and the caller can see it";
+    EXPECT_EQ(gtls_conn_stream_consume(p.s.conn, stream_out(p.s.conn).size()), GTLS_OK);
+  }
+  EXPECT_EQ(give(p, p.s, seal_as(p.c.conn, GTLS_CT_HANDSHAKE, ch)), GTLS_ERR_LIMIT);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 3u) << "the one that failed it, read after the failure";
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.c.conn), 0u) << "the client was asked nothing";
+}
+
+TEST(Server12After, TheCountIsZeroUnderTls13AndForNull) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  Pair p(*cred);
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  EXPECT_EQ(gtls_conn_version(p.s.conn), 0x0304u);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.s.conn), 0u);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(p.c.conn), 0u);
+  EXPECT_EQ(gtls_conn_renegotiation_attempts(nullptr), 0u);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

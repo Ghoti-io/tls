@@ -362,6 +362,29 @@ GTLS_API GTLS_Result gtls_conn_identity(const GTLS_Conn * conn, size_t * index);
 GTLS_API int gtls_conn_retried(const GTLS_Conn * conn);
 
 /**
+ * @brief How many requests to renegotiate this connection has refused:
+ * a client's HelloRequests, during the handshake and after it; a server's
+ * ClientHellos after the handshake. Each was answered with a warning
+ * `no_renegotiation` (RFC 5746 section 4.2, RFC 5246 section 7.2.2), or
+ * during a client's handshake ignored, and the connection carried on.
+ *
+ * It is the count ::GTLS_Limits::max_renegotiations caps, so a caller can act
+ * on an attempt the library tolerates: HTTP/2 over TLS 1.2 must treat a
+ * renegotiation as a connection error of type PROTOCOL_ERROR (RFC 9113
+ * section 9.2.1), which a server does at the first, by reading this after
+ * each feed that took a record. The attempt is counted, and readable here,
+ * when the feed that delivered its last byte returns. The one past the cap
+ * fails the connection (::GTLS_ERR_LIMIT, `unexpected_message`) and is
+ * counted too, so a failed connection still reports what it took, never
+ * more than the cap plus one. Not secret, so a failure does not wipe it.
+ *
+ * TLS 1.3 has no renegotiation and counts nothing (a HelloRequest or a
+ * ClientHello after its handshake is `unexpected_message`), so this is 0 on
+ * a TLS 1.3 connection, and for NULL.
+ */
+GTLS_API uint32_t gtls_conn_renegotiation_attempts(const GTLS_Conn * conn);
+
+/**
  * @brief 1 when the connection's keys are bound to the handshake that made
  * them: a TLS 1.3 connection (RFC 8446 section 7.1 derives every secret from
  * the transcript), or a TLS 1.2 one whose master secret is the extended

@@ -250,7 +250,9 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   writes and `gtls_session_parse` reads, and offers one with
   `gtls_conn_set_session` before start; `gtls_conn_resumed` says what happened.
 - **What was negotiated**: `gtls_conn_suite`, `_group`, `_alpn`,
-  `_server_name_acknowledged`, `_retried`; a server's `gtls_conn_server_name`
+  `_server_name_acknowledged`, `_retried`, `_renegotiation_attempts` (the
+  TLS 1.2 requests to renegotiate refused so far, for a protocol that must
+  end the connection at the first); a server's `gtls_conn_server_name`
   (what the client sent) and `gtls_conn_identity` (which was chosen); a
   client's `gtls_conn_peer_certificate`.
 - **Results** are `GTLS_Result`: the suite's nine, and one per reason a
@@ -463,7 +465,9 @@ the wrong one.
 `unrecognized_name` (RFC 9325 section 3.7) and never serves a name it
 recognizes with the default identity's certificate, and
 `require_server_name` refuses a hello that names nothing, as a client that
-reached the server by its address does.
+reached the server by its address does. And `gtls_conn_renegotiation_attempts`,
+the count of refused TLS 1.2 renegotiation attempts the cap already kept, so
+that HTTP/2 can end the connection at the first (RFC 9113 section 9.2.1).
 
 **Not built, in the order they are planned:** the `http`
 adapter; QUIC

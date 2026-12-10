@@ -2856,6 +2856,10 @@ int gtls_conn_retried(const GTLS_Conn * c) {
   return c != NULL && c->retried;
 }
 
+uint32_t gtls_conn_renegotiation_attempts(const GTLS_Conn * c) {
+  return c == NULL ? 0u : (uint32_t)c->renegotiations;
+}
+
 int gtls_conn_extended_master_secret(const GTLS_Conn * c) {
   return gtls_conn_is_connected(c) &&
       (c->version == 0x0304u || (c->version == 0x0303u && c->ems12));
