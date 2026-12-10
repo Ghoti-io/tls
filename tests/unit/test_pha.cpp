@@ -883,6 +883,65 @@ TEST(Pha, AStapleARequestThatDidNotAskForIsRefused) {
   }
 }
 
+/* A post-handshake message longer than one record goes in as many records
+ * as it needs (RFC 8446 section 5.1), as the handshake's messages do: a
+ * request carrying five CA names of nearly 4,000 bytes each (more than
+ * 2^14 bytes in all, which the context allows) is sent and answered, and so
+ * is an answer whose Certificate passes 2^14 bytes, its leaf within the
+ * peer's 16,384-byte bound for one certificate. Each was refused with
+ * internal_error when the queue was flushed. */
+TEST(Pha, AMessageLongerThanARecordIsSentInSeveralRecords) {
+  for (int long_answer = 0; long_answer < 2; long_answer++) {
+    SCOPED_TRACE(long_answer);
+    Pha t;
+    std::vector<Bytes> hints;
+    std::vector<const void *> names;
+    std::vector<size_t> lens;
+    size_t answer = 0;
+    if (long_answer) {
+      /* The leaf's subject is lengthened until the Certificate message (its
+       * header, an empty context, the list's length, and each entry's length
+       * and empty extensions) passes a record, the leaf staying within 16 KiB. */
+      for (size_t pad = 15000; pad < 16384 && answer <= GTLS_RECORD_PLAIN_MAX; pad += 64) {
+        t.id = t.ca.leaf([pad](CertSpec & l) { l.subject += std::string(pad, 's'); });
+        answer = 4u + 1u + 3u;
+        for (const Bytes & d : t.id->chain) {
+          answer += 3u + d.size() + 2u;
+        }
+        if (t.id->chain[0].size() > 16384u) {
+          answer = 0;
+          break;
+        }
+      }
+      ASSERT_GT(answer, static_cast<size_t>(GTLS_RECORD_PLAIN_MAX));
+      t.m.identities({t.id.get()});
+    } else {
+      for (int i = 0; i < 5; i++) {
+        hints.push_back(cn_name(std::string(3980, static_cast<char>('a' + i))));
+      }
+      hints.push_back(cn_name(t.ca.name + " inter"));
+      for (const Bytes & h : hints) {
+        names.push_back(h.data());
+        lens.push_back(h.size());
+      }
+      t.m.p.scfg.ca_hints = GTLS_CA_HINTS_LIST;
+      t.m.p.scfg.ca_hint_names = names.data();
+      t.m.p.scfg.ca_hint_name_lens = lens.data();
+      t.m.p.scfg.ca_hint_count = names.size();
+    }
+    t.connect();
+    ASSERT_EQ(gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUIRE), GTLS_OK);
+    const size_t queued = t.S()->out[GTLS_EPOCH_APPLICATION].len;
+    if (!long_answer) {
+      ASSERT_GT(queued, static_cast<size_t>(GTLS_RECORD_PLAIN_MAX)) << "the request is longer than a record";
+    }
+    t.run();
+    ASSERT_TRUE(t.m.p.connected()) << t.why();
+    EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_AUTHENTICATED);
+    EXPECT_EQ(peer_leaf(t.S()), t.id->chain[0]);
+  }
+}
+
 TEST(Pha, AChainTheServerDoesNotTrust) {
   Pha t;
   ClientCa other("other", 0x70);

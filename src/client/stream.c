@@ -454,8 +454,12 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
     }
   }
   /* What is queued at the application epoch is, a message at a time,
-   * KeyUpdate (sealed under the key it is replacing, and the key then moves)
-   * and NewSessionTicket (sealed under the key in use). */
+   * KeyUpdate (sealed under the key it is replacing, and the key then moves),
+   * NewSessionTicket (sealed under the key in use), and post-handshake
+   * authentication's CertificateRequest and answer. A message longer than a
+   * record goes in as many records as it needs, one after another (section
+   * 5.1), as the handshake's do: a request with many CA names, or an answer
+   * with a long chain and its staples, passes 2^14 bytes. */
   q = &c->out[GTLS_EPOCH_APPLICATION];
   if (q->len > 0 && c->wr_epoch < GTLS_EPOCH_APPLICATION) {
     result = install_keys(c, GTLS_EPOCH_APPLICATION, 1);
@@ -467,12 +471,19 @@ GTLS_Result gtls_stream_flush(GTLS_Conn * c) {
     size_t mlen = 4u + (((size_t)q->data[1] << 16) | ((size_t)q->data[2] << 8) | q->data[3]);
     unsigned type = q->data[0];
 
-    if (mlen > q->len || mlen > GTLS_RECORD_PLAIN_MAX) {
+    size_t off;
+
+    if (mlen > q->len) {
       return gtls_conn_fail(c, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
     }
-    result = put_sealed(c, GTLS_CT_HANDSHAKE, q->data, mlen);
-    if (result != GTLS_OK) {
-      return result;
+    for (off = 0; off < mlen;) {
+      size_t n = mlen - off < GTLS_RECORD_PLAIN_MAX ? mlen - off : GTLS_RECORD_PLAIN_MAX;
+
+      result = put_sealed(c, GTLS_CT_HANDSHAKE, q->data + off, n);
+      if (result != GTLS_OK) {
+        return result;
+      }
+      off += n;
     }
     gtls_buf_consume(q, mlen);
     if (type == GTLS_HS_KEY_UPDATE) {
