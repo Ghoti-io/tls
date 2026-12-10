@@ -41,3 +41,13 @@
 # staples and, under TLS 1.2, the evidence store and fetching. This client
 # never offers it and this server passes it over, so no handshake differs
 # for it. documentation/design.md (Revocation) records the decision.
+#
+# Not a case either: SecP384r1MLKEM1024 (0x11ED). OpenSSL 3.5.7 has it
+# (`openssl list -tls-groups -tls1_3`), and this library does not build it:
+# it needs ML-KEM-1024, which security does not implement. The two hybrids
+# both stacks have, X25519MLKEM768 and SecP256r1MLKEM768, are cases (group-,
+# retry-, resume-group- and early-group-) in both roles; they are TLS 1.3's
+# alone, so the TLS 1.2 populations leave them out. OpenSSL's pure ML-KEM
+# groups (MLKEM512, MLKEM768, MLKEM1024) are not built here either; a peer
+# that offers only those finds no group in common, as with any group this
+# library lacks. documentation/design.md (Hybrid key exchange) has the reasons.

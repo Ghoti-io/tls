@@ -1607,6 +1607,13 @@ struct Client12End {
     gtls_context_config_default(&cfg);
     cfg.trust = store;
     cfg.versions = GTLS_VERSION_TLS12 | (dual ? GTLS_VERSION_TLS13 : 0u);
+    /* The three ECDH groups, without the default list's ML-KEM hybrids: a
+     * client that offers TLS 1.3 would send a hybrid share, whose key pair is
+     * drawn from the kernel generator, outside the random seam, and a
+     * recording of it could not be replayed. */
+    static const GTLS_Group ecdh[3] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+    cfg.groups = ecdh;
+    cfg.group_count = 3;
     static const char * const alpn[] = {"h2", "http/1.1"};
     cfg.alpn = alpn;
     cfg.alpn_count = 2;
@@ -3035,6 +3042,12 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     }
   }
   GTLS_Group cgroups[2] = {groups[((opt >> 2) & 3u) % 3u], GTLS_GROUP_X25519};
+  /* "The default order" is the three ECDH groups in their default order, not
+   * the context's default list: that list starts with the ML-KEM hybrids,
+   * whose key pair and encapsulation draw from the kernel generator, outside
+   * the random seam, so a run in one could not be replayed. */
+  ccfg.groups = groups;
+  ccfg.group_count = 3;
   if (((opt >> 2) & 3u) != 3u) {
     ccfg.groups = cgroups;
     ccfg.group_count = 1;

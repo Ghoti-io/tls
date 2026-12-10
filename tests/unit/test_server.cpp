@@ -770,8 +770,8 @@ TEST(ServerChoice, ShareForAGroupTheServerDoesNotHaveIsIgnored) {
   One t;
   ASSERT_EQ(t.srv.build(), GTLS_OK);
   HelloSpec h;
-  h.groups = {0x11ec /* a hybrid the server lacks */, GTLS_GROUP_X25519};
-  h.shares = {{0x11ec, Bytes(1216, 9)}, {GTLS_GROUP_X25519, client_share(GTLS_GROUP_X25519)}};
+  h.groups = {0x11ed /* SecP384r1MLKEM1024, a hybrid the server lacks */, GTLS_GROUP_X25519};
+  h.shares = {{0x11ed, Bytes(1665, 9)}, {GTLS_GROUP_X25519, client_share(GTLS_GROUP_X25519)}};
   ASSERT_EQ(t.srv.hello(h.build()), GTLS_OK);
   EXPECT_EQ(gtls_conn_group(t.srv.conn), GTLS_GROUP_X25519);
 }

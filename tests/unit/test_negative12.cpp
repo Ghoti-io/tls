@@ -163,6 +163,17 @@ const Case kCases[] = {
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"UnknownCurve", "ed", [](Run12 & t) { t.o.ske_group = 30; /* x448 */ },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    /* A client that offers TLS 1.3 lists the ML-KEM hybrids, which are TLS
+     * 1.3's alone (draft-ietf-tls-ecdhe-mlkem-05): one named in a 1.2
+     * ServerKeyExchange is refused, offered or not. */
+    {"HybridCurveOffered", "ed", [](Run12 & t) {
+          dual(t);
+          t.o.ske_group = GTLS_GROUP_X25519MLKEM768;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
+    {"HybridCurveOfferedP256", "ed", [](Run12 & t) {
+          dual(t);
+          t.o.ske_group = GTLS_GROUP_SECP256R1MLKEM768;
+        }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     {"X25519PointTooShort", "ed", [](Run12 & t) {
           t.o.mut_point = [](Bytes & p) { p.pop_back(); };
         }, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},

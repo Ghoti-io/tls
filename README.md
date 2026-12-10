@@ -132,7 +132,10 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
   server's: a chain, the key that signs, and the names it answers to, with
   `strict_server_name` to refuse a name none answers to and
   `require_server_name` to refuse a hello naming nothing), ALPN
-  names, suites, groups, signature schemes and `GTLS_Limits`. Immutable once
+  names, suites, groups (by default X25519MLKEM768, SecP256r1MLKEM768,
+  X25519, P-256, P-384; the two ML-KEM hybrids under TLS 1.3 alone, and a
+  default client sends shares for the first and for X25519), signature
+  schemes and `GTLS_Limits`. Immutable once
   made, shared by any number of connections, and **it outlives them**, as do
   the trust store, the allocator and the private keys it was given. The chains
   are copied. The library starts no thread and keeps no global state:
@@ -278,7 +281,8 @@ fail. `make test` runs no container. `make fuzz` runs the nine fuzzers
 What it checks is in [`documentation/design.md`](documentation/design.md), with
 the version and deviations it implements: RFC 8446 (TLS 1.3), RFC 6066 (SNI
 and `status_request`), RFC 7633 (must-staple),
-RFC 7301 (ALPN), RFC 7685 (padding), RFC 8448 for the known answers, and for
+RFC 7301 (ALPN), RFC 7685 (padding), draft-ietf-tls-ecdhe-mlkem-05 and
+draft-ietf-tls-hybrid-design-16 (the ML-KEM-768 hybrids), RFC 8448 for the known answers, and for
 TLS 1.2 in both roles RFC 5246, RFC 7627 (extended master secret), RFC 5746
 (`renegotiation_info`), RFC 8422 (ECDHE and ECDSA), RFC 9325 and RFC 9155.
 
@@ -470,6 +474,18 @@ trailing dot, and an IP literal sent as a name counts as none; a refused
 name stays readable to log. And `gtls_conn_renegotiation_attempts`, the
 count of TLS 1.2 renegotiation attempts refused after the handshake, so
 that HTTP/2 can end the connection at the first (RFC 9113 section 9.2.1).
+
+**Built (2026-12-10, later):** the hybrid key exchange of
+draft-ietf-tls-ecdhe-mlkem-05 under TLS 1.3, in both roles: X25519MLKEM768
+and SecP256r1MLKEM768, first in the default group list, with every length and
+validity check and its alert, a HelloRetryRequest into either, and
+resumption and early data in either; never negotiated under TLS 1.2. Checked
+against peers written from the draft, with a plant for each check and for
+each wipe ([design](documentation/design.md#hybrid-key-exchange)), and
+against OpenSSL 3.5.7 in both roles: each hybrid alone, by a
+HelloRetryRequest, resumed and with early data, and the default policy
+against OpenSSL's.
+SecP384r1MLKEM1024 is not built: it needs ML-KEM-1024.
 
 **Not built, in the order they are planned:** the `http`
 adapter; QUIC

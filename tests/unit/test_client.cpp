@@ -754,10 +754,11 @@ TEST(Conn, TheClientHelloAsTheLibraryBuildsIt) {
   ASSERT_NE(sn, nullptr);
   EXPECT_EQ(sn->len, 2u + 3u + 12u);
   EXPECT_NE(gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_ALPN), nullptr);
-  /* One key share, X25519, 32 bytes. */
+  /* Two key shares in a list of 1256 bytes: X25519MLKEM768 first, 1216
+   * bytes (then X25519, 32). */
   const GTLS_Ext * ks = gtls_msg_find_ext(h.exts, h.ext_count, GTLS_EXT_KEY_SHARE);
   ASSERT_NE(ks, nullptr);
-  EXPECT_EQ(Bytes(ks->data, ks->data + 6), (Bytes{0, 36, 0x00, 0x1d, 0, 32}));
+  EXPECT_EQ(Bytes(ks->data, ks->data + 6), (Bytes{0x04, 0xe8, 0x11, 0xec, 0x04, 0xc0}));
   /* The random differs between two connections. */
   World w2;
   w2.build();
@@ -775,7 +776,9 @@ TEST(Conn, TheClientHelloAsTheLibraryBuildsIt) {
  * (002d00020101), which every 1.3 hello carries so that a server may send
  * it tickets, and status_request after server_name (000500050100000000:
  * ocsp, no responders, no extensions), which every hello carries so that a
- * server may staple. */
+ * server may staple. Since the ML-KEM hybrids lead the default list, the
+ * three ECDH groups are set explicitly to keep this pin; the default hello is
+ * pinned below, less its ML-KEM key. */
 static const char kTls13HelloPin[] =
     "010000a803036161616161616161616161616161616161616161616161616161"
     "6161616161610000061301130313020100007900000011000f00000c6578616d"
@@ -786,6 +789,9 @@ static const char kTls13HelloPin[] =
 
 TEST(Conn, TheTls13OnlyClientHelloIsPinnedByteForByte) {
   World w;
+  const GTLS_Group ecdh[3] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+  w.cfg.groups = ecdh;
+  w.cfg.group_count = 3;
   w.build();
   ScriptedRandom rnd;
   rnd.chunks = {Bytes(32, 0x61), Bytes(32, 0x62)};
@@ -793,6 +799,39 @@ TEST(Conn, TheTls13OnlyClientHelloIsPinnedByteForByte) {
   ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
   EXPECT_EQ(rnd.draws, 2);
   EXPECT_EQ(to_hex(w.out(GTLS_EPOCH_INITIAL)), std::string(kTls13HelloPin));
+}
+
+/* The default ClientHello, with the same random and X25519 scalar: both
+ * hybrids, then the ECDH groups, in supported_groups (000a000c000a 11ec 11eb
+ * 001d 0017 0018), and two key shares, X25519MLKEM768 (11ec, 04c0 = 1216
+ * bytes: the ML-KEM-768 encapsulation key, then the X25519 public key) and
+ * X25519 with the same public key. The 1184-byte encapsulation key is drawn
+ * from the kernel generator and is not pinned. No padding: the hello is past
+ * 511 bytes. */
+static const char kDefaultHelloHead[] =
+    "0100057003036161616161616161616161616161616161616161616161616161"
+    "6161616161610000061301130313020100054100000011000f00000c6578616d"
+    "706c652e74657374000500050100000000000a000c000a11ec11eb001d001700"
+    "18000d00140012080408050806040305030807040105010601002b0003020304"
+    "003304ea04e811ec04c0";
+static const char kDefaultHelloTail[] =
+    "4a4f8ccde198d66e99b4c014418a3223ce256c98900ae4a6811fd10f7eb84c2c"
+    "001d00204a4f8ccde198d66e99b4c014418a3223ce256c98900ae4a6811fd10f"
+    "7eb84c2c002d00020101";
+
+TEST(Conn, TheDefaultClientHelloIsPinnedButForItsMlKemKey) {
+  World w;
+  w.build();
+  ScriptedRandom rnd;
+  rnd.chunks = {Bytes(32, 0x61), Bytes(32, 0x62)};
+  gtls_conn_set_hooks(w.conn, ScriptedRandom::fn, &rnd, nullptr, nullptr);
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  EXPECT_EQ(rnd.draws, 2) << "the random and one X25519 scalar, for both shares";
+  const std::string hex = to_hex(w.out(GTLS_EPOCH_INITIAL));
+  const std::string head(kDefaultHelloHead), tail(kDefaultHelloTail);
+  ASSERT_EQ(hex.size(), head.size() + 2 * GSEC_MLKEM768_EK_LEN + tail.size());
+  EXPECT_EQ(hex.substr(0, head.size()), head);
+  EXPECT_EQ(hex.substr(hex.size() - tail.size()), tail);
 }
 
 TEST(Conn, AnIpLiteralIsNeverSentAsServerName) {

@@ -188,12 +188,21 @@ typedef enum GTLS_Role {
 #define GTLS_VERSION_TLS12 0x02u
 /** @} */
 
-/** @brief A key-exchange group, by its IANA NamedGroup code point. */
+/**
+ * @brief A key-exchange group, by its IANA NamedGroup code point.
+ *
+ * The two hybrid groups of draft-ietf-tls-ecdhe-mlkem-05 combine ML-KEM-768
+ * (FIPS 203) with an ECDH group, so that the key exchange stays secret as
+ * long as either part does. They are TLS 1.3 groups: TLS 1.2 never
+ * negotiates them.
+ */
 typedef enum GTLS_Group {
   GTLS_GROUP_NONE = 0,         ///< Not selected.
   GTLS_GROUP_SECP256R1 = 0x0017, ///< P-256.
   GTLS_GROUP_SECP384R1 = 0x0018, ///< P-384.
-  GTLS_GROUP_X25519 = 0x001d   ///< X25519.
+  GTLS_GROUP_X25519 = 0x001d,  ///< X25519.
+  GTLS_GROUP_SECP256R1MLKEM768 = 0x11eb, ///< P-256 with ML-KEM-768 (TLS 1.3 only).
+  GTLS_GROUP_X25519MLKEM768 = 0x11ec     ///< ML-KEM-768 with X25519 (TLS 1.3 only).
 } GTLS_Group;
 
 /**
@@ -608,8 +617,29 @@ typedef struct GTLS_ContextConfig {
   size_t alpn_count;              ///< Length of @p alpn. Default 0: none offered, or none selected.
   const GTLS_Suite * suites;      ///< The TLS 1.3 suites, in preference order (a server's order wins). Default: AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM. A context without TLS 1.3 refuses a list (::GTLS_ERR_INVALID) rather than ignoring it; TLS 1.2's are ::tls12_suites.
   size_t suite_count;             ///< Length of @p suites.
-  const GTLS_Group * groups;      ///< Groups, in preference order. Default: X25519, P-256, P-384. Under TLS 1.2 the same list is `supported_groups` (a client) or the curves a server picks its ServerKeyExchange's from, and an ECDSA key's curve must be among the client's.
-  size_t group_count;             ///< Length of @p groups.
+  /**
+   * Groups, in preference order, each at most once. Default: X25519MLKEM768,
+   * SecP256r1MLKEM768, X25519, P-256, P-384; a context without TLS 1.3 has
+   * the last three, and refuses a list with a hybrid group in it
+   * (::GTLS_ERR_INVALID).
+   *
+   * A client sends key shares for the first group of the list and, when
+   * that one is a hybrid, for the first group after it that is not, so
+   * that a server without the hybrid needs no HelloRetryRequest; it lists
+   * every group in `supported_groups`. A server takes the first of its own
+   * groups that the client sent a share for, except that when the first of
+   * its groups the client lists at all is a hybrid, it takes a share only
+   * for a hybrid, and asks for that first group with a HelloRetryRequest
+   * when the client sent none.
+   *
+   * Under TLS 1.2 the same list is `supported_groups` (a client; one that
+   * also offers TLS 1.3 lists its hybrids there too, and takes a
+   * ServerKeyExchange only on an ECDH group) or the curves a server picks
+   * its ServerKeyExchange's from, passing over the hybrids; an ECDSA key's
+   * curve must be among the client's.
+   */
+  const GTLS_Group * groups;
+  size_t group_count;             ///< Length of @p groups, at most 5.
   /**
    * Signature schemes to offer (a client) or to sign with, in preference
    * order (a server). Default: the RSA-PSS, ECDSA and Ed25519 ones, then RSA

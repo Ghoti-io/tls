@@ -107,8 +107,18 @@
 /** The most certificates one Certificate message is parsed with. */
 #define GTLS_CERT_MAX 32u
 
-/** A longest key_share entry: a P-384 point in uncompressed form. */
+/**
+ * A longest ECDH public key or (EC)DHE shared secret: a P-384 point in
+ * uncompressed form. A hybrid group's shared secret, 64 bytes, fits too.
+ */
 #define GTLS_KX_MAX 97u
+
+/**
+ * A longest key_share entry this library builds or reads as its own group's:
+ * a SecP256r1MLKEM768 client share, an uncompressed P-256 point and an
+ * ML-KEM-768 encapsulation key (draft-ietf-tls-ecdhe-mlkem-05 section 4.1).
+ */
+#define GTLS_SHARE_MAX (65u + 1184u)
 
 /* ------------------------------------------------------------------ buffer */
 
@@ -206,10 +216,10 @@ typedef struct GTLS_ClientHello {
   size_t ext_count;
 } GTLS_ClientHello;
 
-/** One key share to offer. @p pub is the key_exchange field as sent. */
+/** One key share to offer or send. @p pub is the key_exchange field as sent. */
 typedef struct GTLS_KeyShare {
   uint16_t group;
-  unsigned char pub[GTLS_KX_MAX];
+  unsigned char pub[GTLS_SHARE_MAX];
   size_t pub_len;
 } GTLS_KeyShare;
 
@@ -237,7 +247,7 @@ typedef struct GTLS_PskParams {
  * @p versions:
  *
  * - TLS 1.3 only: the TLS 1.3 suites, supported_versions {0x0304} and the
- *   key share;
+ *   key share (@p share, then @p share2 when it is not NULL);
  * - TLS 1.3 and 1.2: the same, with the TLS 1.2 suites after the 1.3 ones,
  *   supported_versions {0x0304, 0x0303}, and ec_point_formats
  *   {uncompressed}, an empty extended_master_secret and an empty
@@ -283,6 +293,7 @@ typedef struct GTLS_HelloParams {
   const GCERT_SigScheme * sig_algs_cert; /* signature_algorithms_cert; NULL with 0: not sent */
   size_t sig_alg_cert_count;
   GTLS_KeyShare share;              /* TLS 1.3 only */
+  const GTLS_KeyShare * share2;     /* TLS 1.3: a second share, after @p share; NULL for none */
   const GTLS_PskParams * psk;       /* a session to resume, or NULL */
   int early_data;                   /* offer early_data (section 4.2.10); needs a psk */
   int session_ticket;               /* TLS 1.2: write session_ticket */

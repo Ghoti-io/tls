@@ -12,7 +12,9 @@ the controls for each of its checks and the
 [client authentication](#client-authentication) in both versions and both
 roles, with [post-handshake authentication](#post-handshake-authentication),
 resumption as [a client's identity](#a-clients-identity), and the
-[thread contract](#threads) under ThreadSanitizer. What is not built is listed under [Not here](#not-here).
+[thread contract](#threads) under ThreadSanitizer; and, on 2026-12-10, the
+[hybrid key exchange](#hybrid-key-exchange) of X25519 or P-256 with ML-KEM-768,
+first in the default group list. What is not built is listed under [Not here](#not-here).
 
 ## What it is
 
@@ -59,11 +61,13 @@ accepts.
 | RFC 9325 | the profile: resumption's limits (section 3.4), no renegotiation (3.5), a server name no identity answers to refused with `unrecognized_name` under `strict_server_name` (3.7), AEAD suites with ECDHE only (4.2, 4.2.1), the key-usage limit (4.4), the GCM explicit nonce from the sequence number (7.2.1), extended master secret required | |
 | RFC 9155 | no MD5 or SHA-1 signature is offered or accepted under TLS 1.2 (section 4); a client's CertificateVerify that names one is refused with `illegal_parameter` (section 5) | |
 | RFC 7507, RFC 8996 | `TLS_FALLBACK_SCSV` | not built: RFC 8996 section 1.1 obsoletes RFC 7507, since nothing below TLS 1.2 is negotiated, and the downgrade sentinel of RFC 8446 section 4.1.3 does its work; a client never sends the SCSV, and a server ignores it as an unknown suite |
+| draft-ietf-tls-ecdhe-mlkem-05 | X25519MLKEM768 (0x11EC) and SecP256r1MLKEM768 (0x11EB), TLS 1.3 only, both roles: the shares (sections 4.1, 4.2: the ML-KEM-768 encapsulation key and the X25519 key, 1216 bytes; the P-256 point and the key, 1249; back, the ciphertext and the X25519 key, 1120; the point and the ciphertext, 1153), the shared secret (4.3: ML-KEM's then X25519's; P-256's then ML-KEM's; 64 bytes), and every check with its alert: the encapsulation-key check of FIPS 203 section 7.2 (`illegal_parameter`), the ciphertext's length (`illegal_parameter`), any other decapsulation failure (`internal_error`), the ECDH part as its group alone, the all-zero X25519 secret included (`illegal_parameter`). See [Hybrid key exchange](#hybrid-key-exchange) | SecP384r1MLKEM1024 is not built (ML-KEM-1024 is not in `security`) |
+| draft-ietf-tls-hybrid-design-16 | the concatenation construction (section 3): fixed-length parts, concatenated, as the (EC)DHE input to the key schedule; a client's ECDH key used for both a hybrid share and its own group's share in one ClientHello, as section 3.2 allows; a fresh ML-KEM key pair for every ClientHello, never reused | no pure post-quantum group |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM (RFC 5288 section 3, RFC 5289 section 3.2) and ChaCha20-Poly1305 (RFC 7905 section 2) TLS 1.2 suites: their key and IV lengths and record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
 
 Algorithms are what `security` has: AES-128-GCM, AES-256-GCM,
 ChaCha20-Poly1305 (the core needs only each suite's hash and key length);
-X25519, P-256, P-384; for CertificateVerify RSA-PSS (rsae), ECDSA P-256 and
+X25519, P-256, P-384, and ML-KEM-768 inside the two hybrids; for CertificateVerify RSA-PSS (rsae), ECDSA P-256 and
 P-384, and Ed25519; SHA-256, SHA-384 and HKDF. No FFDHE, no CCM, no
 compression, no renegotiation, no SHA-1, and no RSA PKCS#1 in
 CertificateVerify (TLS 1.3 forbids it; PKCS#1 stays in the offered
@@ -72,11 +76,19 @@ ServerKeyExchange may also be signed with RSA PKCS#1 (SHA-256, -384, -512)
 and with ECDSA under SHA-512, which under 1.2 name a hash and not a curve.
 
 **A NIST SP 800-52 Rev. 2 configuration.** The defaults include
-ChaCha20-Poly1305 and X25519, which that guideline does not list. A
-deployment that must follow it sets `suites` to `GTLS_SUITE_AES_128_GCM_SHA256`
-and `GTLS_SUITE_AES_256_GCM_SHA384`, `tls12_suites` to the four
-`GTLS_TLS12_ECDHE_*_WITH_AES_*_GCM_*` suites, and `groups` to
-`GTLS_GROUP_SECP256R1` and `GTLS_GROUP_SECP384R1`. The rest of what it asks
+ChaCha20-Poly1305, X25519 and the two ML-KEM hybrids, which that guideline
+(2019) does not list. A deployment that must follow it sets `suites` to
+`GTLS_SUITE_AES_128_GCM_SHA256` and `GTLS_SUITE_AES_256_GCM_SHA384`,
+`tls12_suites` to the four `GTLS_TLS12_ECDHE_*_WITH_AES_*_GCM_*` suites, and
+`groups` to `GTLS_GROUP_SECP256R1` and `GTLS_GROUP_SECP384R1`, or, where a
+hybrid is wanted and the approved scheme must carry the key establishment,
+`GTLS_GROUP_SECP256R1MLKEM768` ahead of those two: its secret puts the P-256
+part first, the arrangement SP 800-56C Rev. 2 approves for combining an
+approved shared secret with another (draft-ietf-tls-ecdhe-mlkem-05 section
+5), and ML-KEM is itself approved (FIPS 203). X25519MLKEM768 puts ML-KEM's
+secret first, which is approved too, but X25519 is not an SP 800-56A scheme.
+RFC 9325 predates the hybrids and says nothing of them; under its profile a
+hybrid is one more TLS 1.3 group, and it is never negotiated under TLS 1.2. The rest of what it asks
 of TLS 1.2 is already fixed here: extended master secret and
 `renegotiation_info` in both roles, `server_name`, `signature_algorithms`,
 `supported_groups` and `ec_point_formats`, the null compression method only,
@@ -278,7 +290,12 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
 - **Group**: the server's order among the groups the client sent a share for
   (a share in hand saves a round trip, so it wins over a more preferred group
   without one); else the server's first group the client lists, which is a
-  HelloRetryRequest. No cookie is sent: the server is stateful. The second
+  HelloRetryRequest. One exception, for the ML-KEM hybrids: when the first of
+  the server's groups that the client lists is a hybrid, only a hybrid share
+  is taken, and without one the server asks for that first group. A share in
+  hand does not buy a key exchange without ML-KEM from a client that offered
+  one with it, which is what a server that ranks a hybrid first is asking for
+  (see [Hybrid key exchange](#hybrid-key-exchange)). No cookie is sent: the server is stateful. The second
   ClientHello must be the first, its extensions in the same order, with only
   the key_share, the padding, an early_data dropped and the pre_shared_key
   changed (RFC 8446 section 4.1.2), and carry one share, for the group asked
@@ -1498,6 +1515,9 @@ header as additional data, and the outer type says application data
 | Downgrade sentinel in ServerHello.random (checked first) | `GTLS_ERR_DOWNGRADE` | `illegal_parameter` |
 | No `supported_versions`, i.e. an older server | `GTLS_ERR_UNSUPPORTED` | `protocol_version` |
 | Wrong legacy version, compression, session id echo, suite not offered, key share not in the group sent, bad point, wrong point format | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| A HelloRetryRequest for a group the first ClientHello sent a share for | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| A hybrid server share of the wrong length, or a ciphertext of the wrong length (see [Hybrid key exchange](#hybrid-key-exchange)) | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| A hybrid share whose decapsulation fails for another reason | `GTLS_ERR_INTERNAL` | `internal_error` |
 | Extension not offered, in any message | `GTLS_ERR_PROTOCOL` | `unsupported_extension` |
 | Message out of order or at the wrong epoch | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | Truncated, trailing bytes, bad length | `GTLS_ERR_CORRUPT` | `decode_error` |
@@ -1533,6 +1553,7 @@ header as additional data, and the outer type says application data
 | (server) no suite, group or signature scheme in common | `GTLS_ERR_NO_COMMON` | `handshake_failure` |
 | (server) both ALPN lists and no overlap | `GTLS_ERR_ALPN` | `no_application_protocol` |
 | (server) a second ClientHello that changes more than allowed, or asks for a group not offered | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| (server) a hybrid client share of the wrong length, an encapsulation key that fails FIPS 203's modulus check, or an ECDH part its group refuses | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server) a second ClientHello that still needs a retry | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (server) the client's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (server, TLS 1.2) no `extended_master_secret`, neither renegotiation signal, no `supported_groups`, or no `signature_algorithms` | `GTLS_ERR_UNSUPPORTED` | `handshake_failure` |
@@ -1661,11 +1682,105 @@ there is no file-wide waiver, and a waiver for `strcmp` does not cover
 
 Ephemeral private keys are drawn by rejection sampling (zero and values at or
 above the curve order are refused, compared without a branch on the value).
-The first ClientHello carries one share, for the first group in the context's
-list (X25519 by default); a server that wants another answers with a
-HelloRetryRequest, whose second ClientHello is the first with the key_share
-replaced, the cookie echoed before psk_key_exchange_modes (or last), and the
-padding recomputed.
+The first ClientHello carries a share for the first group in the context's
+list and, when that group is a hybrid, a second for the first ECDH group after
+it (X25519MLKEM768 and X25519 by default; see
+[Hybrid key exchange](#hybrid-key-exchange)); a server that wants another
+answers with a HelloRetryRequest, whose second ClientHello is the first with
+the key_share replaced by one share, for the group asked for, the cookie
+echoed before psk_key_exchange_modes (or last), and the padding recomputed. A
+HelloRetryRequest for a group the first ClientHello already sent a share for
+is `illegal_parameter` (RFC 8446 section 4.1.4), and so is a ServerHello in a
+group it did not.
+
+## Hybrid key exchange
+
+Two hybrid groups of draft-ietf-tls-ecdhe-mlkem-05 are built, under TLS 1.3
+alone, on `security`'s ML-KEM-768, X25519 and P-256, by the concatenation of
+draft-ietf-tls-hybrid-design-16 section 3. Each part has a fixed length, so
+nothing in a share or a secret marks where one part ends:
+
+| Group | Client share | Server share | Shared secret |
+| --- | --- | --- | --- |
+| X25519MLKEM768 (0x11EC) | encapsulation key (1184) then X25519 key (32): 1216 | ciphertext (1088) then X25519 key (32): 1120 | ML-KEM's (32) then X25519's (32) |
+| SecP256r1MLKEM768 (0x11EB) | uncompressed P-256 point (65) then encapsulation key (1184): 1249 | point (65) then ciphertext (1088): 1153 | P-256's x-coordinate (32) then ML-KEM's (32) |
+
+The 64 bytes go into the key schedule where an (EC)DHE secret goes (RFC 8446
+section 7.1). The order of the parts is written in one place, two functions
+that give the offset of each part in a share and in a secret, so the client's
+share, the server's share and both secrets cannot disagree about it.
+
+**The checks, and what each answers** (draft section 4.2):
+
+| What is wrong | Who sees it | Result | Alert |
+| --- | --- | --- | --- |
+| A share of the wrong total length, either way | both | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| An encapsulation key a coefficient of which is not below q (FIPS 203 section 7.2) | server | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| A ciphertext of the wrong length | client | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| Any other failure to decapsulate (the decapsulation key's own hash check, FIPS 203 section 7.3) | client | `GTLS_ERR_INTERNAL` | `internal_error` |
+| The ECDH part: an X25519 key whose secret is all zero, a P-256 point not uncompressed or not on the curve | both | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
+| A ciphertext that does not decrypt | client | (none at the share) | `decrypt_error` at the server's `Finished` |
+
+The last row is not a check: ML-KEM's implicit rejection gives a key the
+server does not hold, so the handshake keys differ and the first record or
+the `Finished` fails, as for any key mismatch. The length of a share is the
+only thing a client checks of the ciphertext itself, and the server's own
+encapsulation cannot fail on a well-formed key except for the generator.
+
+**The defaults, and why.**
+
+- **The default list** is X25519MLKEM768, SecP256r1MLKEM768, X25519, P-256,
+  P-384. The hybrids come first because a key exchange recorded today can be
+  decrypted by whoever later has a quantum computer able to solve the ECDH
+  problem; ML-KEM's part closes that, and the ECDH part keeps today's
+  assurance should ML-KEM fall. X25519MLKEM768 leads because it is the one the
+  draft registers as Recommended, and SecP256r1MLKEM768 follows for a peer
+  that has only that one (the arrangement for an approved scheme carrying the
+  secret; see the SP 800-52 paragraph under [Standards](#standards-implemented)).
+- **A client's shares**: one for the first group of its list and, when that
+  group is a hybrid, a second for the first ECDH group after it. The default
+  client therefore sends X25519MLKEM768 and X25519 (1216 and 32 bytes), so a
+  server without the hybrid answers without a HelloRetryRequest, at the cost
+  of the extra 32 bytes. The two entries carry the same X25519 key, which
+  hybrid-design section 3.2 allows within one ClientHello; one scalar is
+  drawn for both. An explicit list is taken as given: its order is the
+  supported_groups list, and the same rule picks the shares (a list that
+  starts with an ECDH group shares that group alone).
+- **A server's choice** is the general rule of [The server](#the-server),
+  with the exception there: when the first of the server's groups that the
+  client lists is a hybrid, only a hybrid share is taken, and with none the
+  server sends a HelloRetryRequest for that first group. A server whose list
+  puts an ECDH group first keeps the general rule, so the client's X25519
+  share is taken at once. The tests run both orders.
+- **TLS 1.2 never negotiates them.** A context without TLS 1.3 has the three
+  ECDH groups by default and refuses a list that names a hybrid
+  (`GTLS_ERR_INVALID`); a TLS 1.2 server passes over the hybrids in a
+  client's list when it picks its curve, and a TLS 1.2 client takes a
+  ServerKeyExchange only on X25519, P-256 or P-384.
+
+**Keys and randomness.** A client makes a fresh ML-KEM-768 key pair for each
+ClientHello, the second after a HelloRetryRequest included, and never reuses
+one (hybrid-design section 2). The key pair and the server's encapsulation
+draw from the kernel generator inside `security`, not through this library's
+test seam for randomness, so a handshake in a hybrid group cannot be
+replayed byte for byte. The tests that pin a ClientHello byte for byte, the
+fuzzers that replay recordings, and the hellos sized to a buffer's capacity
+set the ECDH groups; the default ClientHello is pinned but for its 1184-byte
+key. The layouts are pinned against peers written from the draft rather than
+from this library: a simulated server that encapsulates and concatenates by
+the draft for the client, and ClientHellos built byte by byte, with the
+handshake secret recomputed from the draft's concatenation, for the server.
+
+**Wiped.** The decapsulation key lives with the ECDH private keys in the
+connection's secrets, and is wiped with them: once the ServerHello is read,
+when a HelloRetryRequest replaces the share, on failure and on free. Neither
+part of the secret has a buffer of its own: the client decapsulates into,
+and computes its ECDH part into, the scratch area that holds an (EC)DHE
+secret, and the server encapsulates into its flight's, each part at its
+offset, so the one wipe of that area after the schedule has taken the secret
+covers both parts and their concatenation. The tests look for the
+decapsulation key and both parts in the connection after the ServerHello, on
+failure, and in every block freed.
 
 ## What is wiped, and what can be seen
 
@@ -2499,8 +2614,9 @@ Every name in the middle column is a row of `tools/controls.sh`, which
 the plant in place. That gate is not part of `make test`, which checks only
 that each plant still applies; every row of the table was caught in a full
 run of it on 2026-12-05, built with GCC 16.2.0, but the attempt count's and
-the server-name settings' (2026-12-10), whose plants were each run on their
-own, and caught, when they were added.
+the server-name settings' (2026-12-10), and the hybrid groups' below
+(2026-12-10), whose plants were each run on their own, and caught, when they
+were added.
 
 A plant marked *same edit as* another makes the same change to code that both
 roles or both flows run (the shared secret's point check, the table of
@@ -2541,6 +2657,21 @@ table for that reason: the length checks on the ClientKeyExchange's point
 repeat checks the shared-secret step makes with the same result, so removing
 either copy alone changes nothing. The shared-secret plants above are the
 control for both.
+
+The hybrid groups' checks, the same way (`testHybrid`; see
+[Hybrid key exchange](#hybrid-key-exchange)):
+
+| Check | Plants | Test that catches it |
+|---|---|---|
+| X25519MLKEM768's order, ML-KEM first in each share and in the secret | `hybrid-order-swapped` (both ends at once, so this library still agrees with itself) | `HybridDefaults.AClientListsBothHybridsFirstAndSharesX25519MLKEM768ThenX25519`, `HybridClient.EachGroupCompletesAgainstAServerWrittenFromTheDraft`, `HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout` |
+| The order of the secret's parts, each end alone | `hybrid-client-secret-order`, `hybrid-server-secret-order` | `HybridClient.EachGroupCompletesAgainstAServerWrittenFromTheDraft`; `HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout` |
+| The server's encapsulation-key check (FIPS 203 section 7.2) becomes `illegal_parameter` | `mlkem-ek-check-skipped` | `HybridServer.AnEncapsulationKeyThatFailsTheModulusCheckIsIllegalParameter` |
+| The client's ciphertext length check, and its alert | `mlkem-ct-length-skipped`, `mlkem-ct-length-alert` | `HybridClient.EachWrongServerShareLengthIsIllegalParameter` |
+| A hybrid is never a TLS 1.2 curve | `hybrid-under-tls12` | `HybridTls12.AServerNeverPicksAHybridForAServerKeyExchange`, `HybridTls12.AServerWithOnlyHybridsInCommonHasNoTls12Group` |
+| A server that ranks a hybrid first takes only a hybrid share | `hybrid-preferred` | `HybridServerChoice.AServerThatRanksTheHybridFirstRetriesForIt`, `HybridLoopback.AClientThatSharesOnlyX25519IsRetriedIntoTheHybridByADefaultServer` |
+| Both parts of the secret wiped, in each role (the wipe cut to 32 bytes leaves the second part) | `wipe-client-hybrid-partial`, `wipe-server-hybrid-partial` | `HybridClientWipe.*`; `HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout` |
+| The decapsulation key wiped | `wipe-client-mlkem-dk` | `HybridClientWipe.*` |
+| A ServerHello in a group the client sent no share for (`share_sent`, now over two shares) | `share-group` | `testNegative` |
 
 `make check-controls` runs all of it (slow: it builds a copy per plant; needs
 `PREFIX`). `make test` runs `check-controls-anchors`, which needs no build and
@@ -2621,6 +2752,18 @@ label, its ServerKeyExchange signed over the randoms in the wrong order, a
 ClientHello without extended master secret taken, a ClientHello after the
 handshake left unanswered, the sentinel left out by a server that could have
 done 1.3, and written by one that cannot.
+
+**The hybrid groups are in the population, in both roles**, against
+OpenSSL 3.5.7, which builds both: X25519MLKEM768 and SecP256r1MLKEM768 each
+as the one group in common, each reached by a HelloRetryRequest from a
+client that lists X25519 first and shares it, and each under resumption and
+early data. Two cases check the
+defaults against OpenSSL's: a default client meeting an `s_server` that
+ranks X25519 ahead of X25519MLKEM768 in groups of their own (`-groups
+X25519/X25519MLKEM768`) completes on X25519 from its second share without a
+retry, and a default server meeting an `s_client` that shares X25519 alone
+but lists X25519MLKEM768 retries into the hybrid. Every default case
+(`default-*`) must settle on X25519MLKEM768, both stacks' first group.
 
 **Resumption is in the population, in both roles.** This library's server
 issues tickets under a key the example program draws, and a first `s_client`
@@ -2752,9 +2895,9 @@ completions, so no plant of its code can break them, and each carries that
 reason (`unplanted`). A client stapling its own status is checked between two
 `examples/echo` processes in `make test` (`tools/check-echo.py`), and `make
 echo-plants` shows that check failing when the client staples nothing. With
-them the population is 361 cases (178 with this library as the client, 183 as
-the server), of which 286 interoperate and 75 are refused for their declared
-reasons, and those are the floors.
+them and the hybrid groups' cases the population is 379 cases (187 with this
+library as the client, 192 as the server), of which 304 interoperate and 75
+are refused for their declared reasons, and those are the floors.
 
 A refusal is judged on **this side's own result**, not on a string: the case
 says which alert the library sent (or was sent), and a different alert, or the
@@ -3541,7 +3684,10 @@ ECDHE; external PSKs; a server-side ticket cache and revocation of tickets
 (the callback is the seam; the store is the caller's, and a ticket not used
 for early data may be presented again until it expires, as RFC 8446 section 8
 says of a server with no cache); early data under QUIC beyond exposing the
-secret; DTLS; I/O of any kind (revocation evidence is fetched by the
+secret; SecP384r1MLKEM1024, the third hybrid of draft-ietf-tls-ecdhe-mlkem-05,
+which needs ML-KEM-1024, a parameter set `security` does not build; a pure
+ML-KEM group, which keeps no ECDH part to fall back on should ML-KEM fall and
+which the hybrids' draft does not define; DTLS; I/O of any kind (revocation evidence is fetched by the
 caller while the handshake waits, under Revocation); the `http`
 adapter.
 `GTLS_ContextConfig` already has room for an external PSK and a client

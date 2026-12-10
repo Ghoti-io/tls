@@ -531,6 +531,11 @@ TEST(AllocAuthGrowth, TheClientsQueueCannotGrowForItsCertificateVerify) {
   Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
   m.identities({id.get()});
   m.p.allocator = &alloc.a;
+  /* An ECDH group: a hybrid ServerHello (1120 bytes of share) would grow the
+   * client's input to the very size this refuses, ahead of the queue. */
+  static const GTLS_Group x25519 = GTLS_GROUP_X25519;
+  m.p.ccfg.groups = &x25519;
+  m.p.ccfg.group_count = 1;
   ASSERT_EQ(m.p.build(), GTLS_OK);
   GTLS_Conn * c = m.p.c.conn;
   ASSERT_EQ(give_all(m.p.s.conn, take_all(c), m.p.now), GTLS_OK);

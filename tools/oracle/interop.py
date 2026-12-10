@@ -139,8 +139,8 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
-POPULATION_FLOOR = 361   # cases a full run must have run
-PASS_FLOOR = 286         # and how many of them must have interoperated
+POPULATION_FLOOR = 379   # cases a full run must have run
+PASS_FLOOR = 304         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -217,7 +217,11 @@ GROUPS = {
     "x25519": ("X25519", "001d", ("X25519",)),
     "p256": ("P-256", "0017", ("prime256v1", "secp256r1", "P-256")),
     "p384": ("P-384", "0018", ("secp384r1", "P-384")),
+    # draft-ietf-tls-ecdhe-mlkem-05's hybrids, TLS 1.3 alone: the 1.2 populations leave them out.
+    "x25519mlkem768": ("X25519MLKEM768", "11ec", ("X25519MLKEM768",)),
+    "p256mlkem768": ("SecP256r1MLKEM768", "11eb", ("SecP256r1MLKEM768",)),
 }
+HYBRIDS = ("x25519mlkem768", "p256mlkem768")
 SCHEMES = {  # ours -> (OpenSSL name, key kind)
     "pss256": ("rsa_pss_rsae_sha256", "rsa"),
     "pss384": ("rsa_pss_rsae_sha384", "rsa"),
@@ -271,13 +275,17 @@ class Case:
                  early=None, replay=False, hits=None, versions=None, suite12=None, theirs_input=(),
                  expect_sni=None, expect_sentinel=None, no_session=False, client_id=None, client_auth=None,
                  client_ca=None, pha=False, expect_auth=None, rev_leaf=None, rev_issuer="inter", staple=None,
-                 staple_time=False, status=True, rev_client=None, rev_has=(), rev_resume=False):
+                 staple_time=False, status=True, rev_client=None, rev_has=(), rev_resume=False,
+                 expect_group=None):
         self.role = role              # "client": our client, their s_server; "server": the reverse
         self.name = "%s/%s" % (role, name)
         self.kind = kind
         self.suite = suite
         self.group = group
         self.groups = groups          # what our side offers or accepts
+        # The group this library must report when the case sets no group (so both sides keep their
+        # defaults): what the two stacks' default policies settle on.
+        self.expect_group = expect_group
         self.scheme = scheme
         self.alpn_ours = list(alpn_ours)
         self.alpn_theirs = list(alpn_theirs)
@@ -389,17 +397,28 @@ def population():
     cases = []
     for role in ("client", "server"):
         for kind in KINDS:
-            cases.append(Case(role, "default-%s" % kind, kind=kind))
+            # Both stacks put X25519MLKEM768 first by default, and both send a share for it.
+            cases.append(Case(role, "default-%s" % kind, kind=kind, expect_group="x25519mlkem768"))
         for s in SUITES:
             cases.append(Case(role, "suite-%s" % s, suite=s))
         for g in GROUPS:
             cases.append(Case(role, "group-%s" % g, group=g))
         for s, (_, kind) in SCHEMES.items():
             cases.append(Case(role, "scheme-%s" % s, kind=kind, scheme=s))
-        for g in ("p256", "p384"):
+        for g in ("p256", "p384") + HYBRIDS:
             cases.append(Case(role, "retry-%s" % g, group=g, groups=["x25519", g], retried=1))
         cases.append(Case(role, "retry-aes256", group="p256", groups=["x25519", "p256"],
                           suite="aes256", retried=1))
+        # The default group policy against a peer that lists X25519MLKEM768 behind X25519.
+        if role == "client":
+            # s_server prefers X25519, the default client's second share: no retry. The two are
+            # separate tuples ("/"): within one tuple OpenSSL 3.5 takes the client's order.
+            cases.append(Case(role, "default-to-x25519-first", theirs_extra=["-groups", "X25519/X25519MLKEM768"],
+                              expect_group="x25519"))
+        else:
+            # s_client shares X25519 alone; the default server ranks the hybrid first and retries for it.
+            cases.append(Case(role, "default-retries-for-hybrid", theirs_extra=["-groups", "X25519:X25519MLKEM768"],
+                              retried=1, expect_group="x25519mlkem768"))
         cases.append(Case(role, "alpn-h2", alpn_ours=["h2", "http/1.1"], alpn_theirs=["h2", "http/1.1"],
                           expect_alpn="h2"))
         cases.append(Case(role, "alpn-second", alpn_ours=["http/1.1"], alpn_theirs=["h2", "http/1.1"],
@@ -562,7 +581,8 @@ def population12():
     for s, (_, _, kind) in SUITES12.items():
         c12("suite-%s" % s, kind=kind, suite12=s)
     for g in GROUPS:
-        c12("group-%s" % g, group=g)
+        if g not in HYBRIDS:
+            c12("group-%s" % g, group=g)
     for s, (ossl, kind) in SCHEMES12.items():
         c12("scheme-%s" % s, kind=kind, scheme=s, theirs_sigalgs=ossl)
     # Under 1.2 the ECDSA code is the hash alone, so a P-384 key signs with ecdsa_secp256r1_sha256.
@@ -851,7 +871,8 @@ def population12_server():
     for s, (_, _, kind) in SUITES12.items():
         s12("suite-%s" % s, kind=kind, suite12=s)
     for g in GROUPS:
-        s12("group-%s" % g, group=g)
+        if g not in HYBRIDS:
+            s12("group-%s" % g, group=g)
     for s, (ossl, kind) in SCHEMES12.items():
         s12("scheme-%s" % s, kind=kind, scheme=s, theirs_sigalgs=ossl)
     # Under 1.2 the ECDSA code is the hash alone, so a P-384 key signs with ecdsa_secp256r1_sha256.
@@ -1335,6 +1356,8 @@ def check_negotiated(case, ours, theirs_text, errors):
         if not (case.tls12 and case.versions and case.role == "client") and \
                 not group_matches(theirs_text, case.group):
             errors.append("OpenSSL did not report group %s" % case.group)
+    if case.expect_group and ours["group"] != GROUPS[case.expect_group][1]:
+        errors.append("group %s, wanted %s from the two defaults" % (ours["group"], GROUPS[case.expect_group][1]))
     if ours["retried"] != case.retried:
         errors.append("retried=%d, wanted %d" % (ours["retried"], case.retried))
     if ours["alpn"] != case.expect_alpn:
@@ -2246,11 +2269,13 @@ PLANTS = {
                                  "result = gtls_binder_transcript(&c->sec.transcript, msg, o->psk_trunc - 1u, c->scratch.th);",
                                  ["server/resume-suite-aes128", "server/resume-suite-aes256", "server/resume-suite-chacha",
                                   "server/resume-group-x25519", "server/resume-group-p256", "server/resume-group-p384",
+                                  "server/resume-group-x25519mlkem768", "server/resume-group-p256mlkem768",
                                   "server/resume-retry-p256", "server/resume-retry-p384-aes256", "server/resume-alpn"]),
     "resume-client-binder": ("src/client/client.c",
                              "result = patch_binder(c, &empty, &c->hello);", "result = GTLS_OK;",
                              ["client/resume-suite-aes128", "client/resume-suite-aes256", "client/resume-suite-chacha",
                               "client/resume-group-x25519", "client/resume-group-p256", "client/resume-group-p384",
+                              "client/resume-group-x25519mlkem768", "client/resume-group-p256mlkem768",
                               "client/resume-alpn"]),
     "resume-client-binder-retry": ("src/client/client.c",
                                    "result = patch_binder(c, &c->sec.transcript, &h2);", "result = GTLS_OK;",
@@ -2284,6 +2309,7 @@ PLANTS = {
                                    "  return verdict == 1 && 0;\n}",
                                    ["server/early-suite-aes128", "server/early-suite-aes256", "server/early-suite-chacha",
                                     "server/early-group-x25519", "server/early-group-p256", "server/early-group-p384",
+                                    "server/early-group-x25519mlkem768", "server/early-group-p256mlkem768",
                                     "server/early-alpn", "server/early-compat", "server/early-replay"]),
     "early-server-ignores-callback": ("src/server/server.c", "  return verdict == 1;\n}",
                                       "  return verdict == 1 || 1;\n}",
@@ -2304,6 +2330,7 @@ PLANTS = {
                                    "      result = GTLS_OK;",
                                    ["client/early-suite-aes128", "client/early-suite-aes256", "client/early-suite-chacha",
                                     "client/early-group-x25519", "client/early-group-p256", "client/early-group-p384",
+                                    "client/early-group-x25519mlkem768", "client/early-group-p256mlkem768",
                                     "client/early-alpn", "client/early-compat", "client/early-replay"]),
     "early-client-retry-keeps-early": ("src/msg/msg.c",
                                        "    if (e->type == GTLS_EXT_EARLY_DATA) {\n"

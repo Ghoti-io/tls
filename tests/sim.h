@@ -349,6 +349,12 @@ struct SimOptions {
   std::vector<Bytes> staples;
   /* Applied to what the client is sent, after the server has hashed the original. */
   std::function<void(Bytes &)> wire_ee;
+  /* Applied to the server's key_exchange before the ServerHello is built. */
+  std::function<void(Bytes &)> mut_share;
+  /* A hybrid group's secret concatenated in the other order than its
+   * definition: a server that disagrees, which the client must not
+   * complete with. */
+  bool hybrid_swap = false;
 };
 
 class SimServer {
@@ -412,8 +418,42 @@ class SimServer {
     return out;
   }
 
+  /* The two parts of the last hybrid exchange's secret, for the wipe tests. */
+  Bytes kem_ss, ecdh_ss;
+
+  /**
+   * A hybrid group's server share and secret (draft-ietf-tls-ecdhe-mlkem-05
+   * section 4): X25519MLKEM768 is ciphertext || X25519 key and ML-KEM secret
+   * || X25519 secret; SecP256r1MLKEM768 is P-256 point || ciphertext and ECDH
+   * secret || ML-KEM secret.
+   */
+  bool exchange_hybrid(GTLS_Group group, const Bytes & client, Bytes * pub, Bytes * shared) {
+    const bool x = group == GTLS_GROUP_X25519MLKEM768;
+    const size_t elen = x ? 32 : 65;
+    if (client.size() != GSEC_MLKEM768_EK_LEN + elen) return false;
+    Bytes ek = x ? Bytes(client.begin(), client.begin() + GSEC_MLKEM768_EK_LEN)
+                 : Bytes(client.begin() + elen, client.end());
+    Bytes epub = x ? Bytes(client.begin() + GSEC_MLKEM768_EK_LEN, client.end())
+                   : Bytes(client.begin(), client.begin() + elen);
+    Bytes ct(GSEC_MLKEM768_CT_LEN);
+    kem_ss.assign(GSEC_MLKEM768_SS_LEN, 0);
+    if (gsec_mlkem768_encaps(ek.data(), ek.size(), ct.data(), kem_ss.data()) != GSEC_OK) return false;
+    Bytes mine;
+    if (!exchange(x ? GTLS_GROUP_X25519 : GTLS_GROUP_SECP256R1, epub, &mine, &ecdh_ss)) return false;
+    *pub = x ? ct : mine;
+    pub->insert(pub->end(), x ? mine.begin() : ct.begin(), x ? mine.end() : ct.end());
+    const bool kem_first = x != o.hybrid_swap;
+    *shared = kem_first ? kem_ss : ecdh_ss;
+    shared->insert(shared->end(), kem_first ? ecdh_ss.begin() : kem_ss.begin(),
+        kem_first ? ecdh_ss.end() : kem_ss.end());
+    return true;
+  }
+
   /** The server's key share in @p group, and the shared secret with @p client. */
   bool exchange(GTLS_Group group, const Bytes & client, Bytes * pub, Bytes * shared) {
+    if (group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768) {
+      return exchange_hybrid(group, client, pub, shared);
+    }
     if (group == GTLS_GROUP_X25519) {
       Bytes priv(32, 0x55);
       pub->assign(32, 0);
@@ -512,6 +552,7 @@ class SimServer {
     Bytes pub;
     Bytes shared;
     ASSERT_TRUE(exchange(group, client_kx, &pub, &shared)) << "client share unusable";
+    if (o.mut_share) o.mut_share(pub);
 
     Bytes random(32, 0x99);
     if (o.sentinel != 0) {

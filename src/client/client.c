@@ -502,78 +502,109 @@ void gtls_conn_wipe_kx(GTLS_Conn * c) {
   (void)gsec_wipe(c->sec.x25519, sizeof c->sec.x25519);
   (void)gsec_wipe(c->sec.p256, sizeof c->sec.p256);
   (void)gsec_wipe(c->sec.p384, sizeof c->sec.p384);
+  (void)gsec_wipe(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk);
 }
 
-GTLS_Result gtls_conn_gen_share(GTLS_Conn * c, GTLS_Group group,
-    GTLS_KeyShare * share) {
-  unsigned char * priv;
-  const unsigned char * order;
-  size_t plen;
-  unsigned attempt;
-  GTLS_Result result = GTLS_OK;
+int gtls_group_is_hybrid(unsigned group) {
+  return group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768;
+}
 
-  gtls_conn_wipe_kx(c);
-  memset(share, 0, sizeof *share);
-  share->group = (uint16_t)group;
+/** The ECDH group of @p group: itself, or a hybrid's ECDH part. */
+static GTLS_Group ecdh_group(GTLS_Group group) {
+  switch (group) {
+    case GTLS_GROUP_X25519MLKEM768:
+      return GTLS_GROUP_X25519;
+    case GTLS_GROUP_SECP256R1MLKEM768:
+      return GTLS_GROUP_SECP256R1;
+    default:
+      return group;
+  }
+}
+
+/** The length of an ECDH group's public key as TLS sends it, or 0 for another group. */
+static size_t ecdh_pub_len(GTLS_Group group) {
   switch (group) {
     case GTLS_GROUP_X25519:
-      priv = c->sec.x25519;
-      plen = 32;
-      order = NULL;
-      break;
+      return 32;
     case GTLS_GROUP_SECP256R1:
-      priv = c->sec.p256;
-      plen = 32;
-      order = p256_order;
-      break;
+      return 65;
     case GTLS_GROUP_SECP384R1:
-      priv = c->sec.p384;
-      plen = 48;
-      order = p384_order;
-      break;
+      return 97;
     default:
-      return GTLS_ERR_INVALID;
+      return 0;
+  }
+}
+
+/** The slot an ECDH group's private key is kept in, and its length. */
+static unsigned char * ecdh_slot(GTLS_Conn * c, GTLS_Group group, size_t * len) {
+  switch (group) {
+    case GTLS_GROUP_X25519:
+      *len = sizeof c->sec.x25519;
+      return c->sec.x25519;
+    case GTLS_GROUP_SECP256R1:
+      *len = sizeof c->sec.p256;
+      return c->sec.p256;
+    case GTLS_GROUP_SECP384R1:
+      *len = sizeof c->sec.p384;
+      return c->sec.p384;
+    default:
+      *len = 0;
+      return NULL;
+  }
+}
+
+/**
+ * Draw an ECDH group's private key into its slot. A NIST scalar is drawn by
+ * rejection sampling, zero and values at or above the order refused.
+ */
+static GTLS_Result ecdh_draw(GTLS_Conn * c, GTLS_Group group) {
+  size_t plen;
+  unsigned char * priv = ecdh_slot(c, group, &plen);
+  const unsigned char * order = group == GTLS_GROUP_SECP256R1 ? p256_order
+      : group == GTLS_GROUP_SECP384R1 ? p384_order : NULL;
+  unsigned attempt;
+  GTLS_Result result = GTLS_ERR_INTERNAL;
+
+  if (priv == NULL) {
+    return GTLS_ERR_INVALID;
   }
   for (attempt = 0; attempt < 8u; attempt++) {
     result = gtls_conn_draw(c, priv, plen);
     if (result != GTLS_OK) {
-      gtls_conn_wipe_kx(c);
       return result;
     }
     if (order == NULL || scalar_in_range(priv, order, plen)) {
-      break;
+      return GTLS_OK;
     }
     (void)gsec_wipe(priv, plen);
     result = GTLS_ERR_INTERNAL;
   }
-  if (result != GTLS_OK) {
-    return result;
-  }
-  if (group == GTLS_GROUP_X25519) {
-    result = gtls_from_gsec(gsec_x25519_public(priv, share->pub));
-    share->pub_len = 32;
-  } else if (group == GTLS_GROUP_SECP256R1) {
-    share->pub[0] = 4;
-    result = gtls_from_gsec(gsec_ecdh_p256_public(priv, share->pub + 1));
-    share->pub_len = 65;
-  } else {
-    share->pub[0] = 4;
-    result = gtls_from_gsec(gsec_ecdh_p384_public(priv, share->pub + 1));
-    share->pub_len = 97;
-  }
-  if (result != GTLS_OK) {
-    gtls_conn_wipe_kx(c);
-  }
   return result;
 }
 
+/** The public key, as TLS sends it, of the private key in an ECDH group's slot. */
+static GTLS_Result ecdh_public(GTLS_Conn * c, GTLS_Group group, unsigned char * pub) {
+  switch (group) {
+    case GTLS_GROUP_X25519:
+      return gtls_from_gsec(gsec_x25519_public(c->sec.x25519, pub));
+    case GTLS_GROUP_SECP256R1:
+      pub[0] = 4;
+      return gtls_from_gsec(gsec_ecdh_p256_public(c->sec.p256, pub + 1));
+    case GTLS_GROUP_SECP384R1:
+      pub[0] = 4;
+      return gtls_from_gsec(gsec_ecdh_p384_public(c->sec.p384, pub + 1));
+    default:
+      return GTLS_ERR_INVALID;
+  }
+}
+
 /**
- * The shared secret with the server's share. A bad point or a small-order
- * one is the peer's fault and says so.
+ * The ECDH shared secret with a peer's public key (RFC 8446 sections
+ * 4.2.8.2 and 7.4.2): a point of the wrong length or form, one the curve
+ * refuses, and an X25519 result of all zeros are each the peer's fault.
  */
-GTLS_Result gtls_conn_shared_secret(GTLS_Conn * c, GTLS_Group group,
-    const unsigned char * kx, size_t kx_len, unsigned char * out,
-    size_t * out_len) {
+static GTLS_Result ecdh_secret(GTLS_Conn * c, GTLS_Group group, const unsigned char * kx,
+    size_t kx_len, unsigned char * out, size_t * out_len) {
   GSEC_Result r;
 
   switch (group) {
@@ -602,6 +633,191 @@ GTLS_Result gtls_conn_shared_secret(GTLS_Conn * c, GTLS_Group group,
       return GTLS_ERR_PROTOCOL;
   }
   return r == GSEC_OK ? GTLS_OK : GTLS_ERR_PROTOCOL;
+}
+
+/*
+ * The hybrid groups (draft-ietf-tls-ecdhe-mlkem-05 section 4): each share and
+ * the shared secret is the concatenation of an ML-KEM-768 part and an ECDH
+ * part, X25519MLKEM768 with the ML-KEM part first and SecP256r1MLKEM768 with
+ * the ECDH part first. The offsets below are the only place the order is
+ * written down.
+ */
+
+/** The length of the ECDH part of a hybrid group's shared secret: both groups' curves give 32 bytes. */
+#define GTLS_HYBRID_ECDH_SECRET_LEN 32u
+
+/** Where the ML-KEM part of a hybrid group's share or secret, with @p ecdh_len ECDH bytes, starts. */
+static size_t kem_at(GTLS_Group group, size_t ecdh_len) {
+  return group == GTLS_GROUP_X25519MLKEM768 ? 0u : ecdh_len;
+}
+
+/** Where its ECDH part starts, beside an ML-KEM part of @p kem_len bytes. */
+static size_t ecdh_at(GTLS_Group group, size_t kem_len) {
+  return group == GTLS_GROUP_X25519MLKEM768 ? kem_len : 0u;
+}
+
+/**
+ * One share. A hybrid's ECDH key is the one its ECDH group's share holds
+ * when both are sent (@p drawn says which ECDH keys this call has drawn).
+ */
+static GTLS_Result gen_one(GTLS_Conn * c, GTLS_Group group, GTLS_KeyShare * share,
+    unsigned * drawn, int * kem_drawn) {
+  GTLS_Group ecdh = ecdh_group(group);
+  size_t plen = ecdh_pub_len(ecdh);
+  unsigned bit = ecdh == GTLS_GROUP_X25519 ? 1u : ecdh == GTLS_GROUP_SECP256R1 ? 2u : 4u;
+  size_t at = 0;
+  GTLS_Result result;
+
+  memset(share, 0, sizeof *share);
+  share->group = (uint16_t)group;
+  if (plen == 0) {
+    return GTLS_ERR_INVALID;
+  }
+  if (gtls_group_is_hybrid(group)) {
+    if (*kem_drawn) {
+      return GTLS_ERR_INVALID; /* one decapsulation key is kept, for one hybrid share */
+    }
+    result = gtls_from_gsec(gsec_mlkem768_keygen(
+        share->pub + kem_at(group, plen), c->sec.mlkem_dk));
+    if (result != GTLS_OK) {
+      return result;
+    }
+    *kem_drawn = 1;
+    at = ecdh_at(group, GSEC_MLKEM768_EK_LEN);
+    share->pub_len = GSEC_MLKEM768_EK_LEN;
+  }
+  if ((*drawn & bit) == 0) {
+    result = ecdh_draw(c, ecdh);
+    if (result != GTLS_OK) {
+      return result;
+    }
+    *drawn |= bit;
+  }
+  result = ecdh_public(c, ecdh, share->pub + at);
+  share->pub_len += plen;
+  return result;
+}
+
+GTLS_Result gtls_conn_gen_shares(GTLS_Conn * c, const GTLS_Group * groups,
+    size_t count, GTLS_KeyShare * shares) {
+  unsigned drawn = 0;
+  int kem_drawn = 0;
+  size_t i;
+  GTLS_Result result = GTLS_OK;
+
+  gtls_conn_wipe_kx(c);
+  if (count == 0 || count > GTLS_CLIENT_SHARES_MAX) {
+    return GTLS_ERR_INVALID;
+  }
+  for (i = 0; i < count && result == GTLS_OK; i++) {
+    result = gen_one(c, groups[i], &shares[i], &drawn, &kem_drawn);
+  }
+  if (result != GTLS_OK) {
+    gtls_conn_wipe_kx(c);
+  }
+  return result;
+}
+
+GTLS_Result gtls_conn_gen_share(GTLS_Conn * c, GTLS_Group group,
+    GTLS_KeyShare * share) {
+  return gtls_conn_gen_shares(c, &group, 1, share);
+}
+
+/**
+ * The client's half of a hybrid group: the server's share is a ciphertext
+ * and an ECDH public key. draft-ietf-tls-ecdhe-mlkem-05 section 4.2: a
+ * ciphertext of the wrong length is illegal_parameter, any other failure to
+ * decapsulate internal_error, and the ECDH part is checked as for its group
+ * alone. A ciphertext that does not decrypt is not a failure: ML-KEM's
+ * implicit rejection gives a key the server does not hold, and the
+ * handshake fails at its Finished.
+ */
+static GTLS_Result hybrid_client_secret(GTLS_Conn * c, GTLS_Group group,
+    const unsigned char * kx, size_t kx_len, unsigned char * out, size_t * out_len) {
+  GTLS_Group ecdh = ecdh_group(group);
+  size_t plen = ecdh_pub_len(ecdh);
+  size_t ct_len;
+  size_t n = 0;
+  GTLS_Result result;
+
+  if (kx_len < plen) {
+    return GTLS_ERR_PROTOCOL;
+  }
+  ct_len = kx_len - plen;
+  if (ct_len != GSEC_MLKEM768_CT_LEN) {
+    return GTLS_ERR_PROTOCOL; /* the ciphertext's length is the client's check */
+  }
+  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, ct_len), plen,
+      out + ecdh_at(group, GSEC_MLKEM768_SS_LEN), &n);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  if (gsec_mlkem768_decaps(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk,
+          kx + kem_at(group, plen), ct_len,
+          out + kem_at(group, n)) != GSEC_OK) {
+    return GTLS_ERR_INTERNAL;
+  }
+  *out_len = GSEC_MLKEM768_SS_LEN + n;
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_shared_secret(GTLS_Conn * c, GTLS_Group group,
+    const unsigned char * kx, size_t kx_len, unsigned char * out,
+    size_t * out_len) {
+  if (gtls_group_is_hybrid(group)) {
+    return hybrid_client_secret(c, group, kx, kx_len, out, out_len);
+  }
+  return ecdh_secret(c, group, kx, kx_len, out, out_len);
+}
+
+GTLS_Result gtls_conn_server_share(GTLS_Conn * c, GTLS_Group group,
+    const unsigned char * kx, size_t kx_len, GTLS_KeyShare * mine,
+    unsigned char * out, size_t * out_len) {
+  GTLS_Group ecdh = ecdh_group(group);
+  size_t plen = ecdh_pub_len(ecdh);
+  size_t n = 0;
+  GSEC_Result r;
+  GTLS_Result result;
+
+  if (!gtls_group_is_hybrid(group)) {
+    result = gtls_conn_gen_share(c, group, mine);
+    if (result != GTLS_OK) {
+      return result == GTLS_ERR_PROTOCOL ? GTLS_ERR_INTERNAL : result;
+    }
+    return ecdh_secret(c, group, kx, kx_len, out, out_len);
+  }
+  gtls_conn_wipe_kx(c);
+  memset(mine, 0, sizeof *mine);
+  mine->group = (uint16_t)group;
+  if (kx_len != GSEC_MLKEM768_EK_LEN + plen) {
+    return GTLS_ERR_PROTOCOL; /* a share of the wrong length */
+  }
+  /* The encapsulation key check of FIPS 203 section 7.2 is made inside the
+   * encapsulation, on the copy it then uses; a key that fails it is the
+   * client's fault (draft-ietf-tls-ecdhe-mlkem-05 section 4.2). */
+  r = gsec_mlkem768_encaps(kx + kem_at(group, plen), GSEC_MLKEM768_EK_LEN,
+      mine->pub + kem_at(group, plen), out + kem_at(group, GTLS_HYBRID_ECDH_SECRET_LEN));
+  if (r == GSEC_ERR_CORRUPT) {
+    return GTLS_ERR_PROTOCOL;
+  }
+  if (r != GSEC_OK) {
+    return r == GSEC_ERR_IO ? GTLS_ERR_IO : GTLS_ERR_INTERNAL;
+  }
+  result = ecdh_draw(c, ecdh);
+  if (result == GTLS_OK) {
+    result = ecdh_public(c, ecdh, mine->pub + ecdh_at(group, GSEC_MLKEM768_CT_LEN));
+  }
+  if (result != GTLS_OK) {
+    return result == GTLS_ERR_PROTOCOL ? GTLS_ERR_INTERNAL : result;
+  }
+  mine->pub_len = GSEC_MLKEM768_CT_LEN + plen;
+  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, GSEC_MLKEM768_EK_LEN), plen,
+      out + ecdh_at(group, GSEC_MLKEM768_SS_LEN), &n);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  *out_len = GSEC_MLKEM768_SS_LEN + n;
+  return GTLS_OK;
 }
 
 /* ------------------------------------------------------------------ output */
@@ -756,8 +972,31 @@ static GTLS_Result begin_handshake(GTLS_Conn * c) {
   return GTLS_OK;
 }
 
+/**
+ * The groups the first ClientHello sends shares for: the first of the
+ * context's list and, when that one is a hybrid, the first after it that is
+ * not, so that a server without the hybrid has a share it can use without a
+ * HelloRetryRequest. Into @p out; the count is returned.
+ */
+static size_t first_share_groups(const GTLS_Context * x, GTLS_Group * out) {
+  size_t n = 0;
+  size_t i;
+
+  out[n++] = x->groups[0];
+  if (gtls_group_is_hybrid((unsigned)x->groups[0])) {
+    for (i = 1; i < x->group_count; i++) {
+      if (!gtls_group_is_hybrid((unsigned)x->groups[i])) {
+        out[n++] = x->groups[i];
+        break;
+      }
+    }
+  }
+  return n;
+}
+
 GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   GTLS_HelloParams p;
+  GTLS_KeyShare share2;
   GTLS_PskParams psk;
   GTLS_Result result;
   const GTLS_Session * o13;
@@ -803,8 +1042,16 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   if (result == GTLS_OK && (c->context->versions & GTLS_VERSION_TLS13) != 0) {
     /* A 1.2-only hello carries no key share: the server's curve comes in its
      * ServerKeyExchange, and the client's key is drawn then. */
-    c->share_group = c->context->groups[0];
-    result = gtls_conn_gen_share(c, c->share_group, &p.share);
+    GTLS_KeyShare shares[GTLS_CLIENT_SHARES_MAX];
+
+    c->share_count = first_share_groups(c->context, c->share_groups);
+    result = gtls_conn_gen_shares(c, c->share_groups, c->share_count, shares);
+    p.share = shares[0];
+    if (c->share_count > 1u) {
+      share2 = shares[1];
+      p.share2 = &share2;
+    }
+    (void)gsec_wipe(shares, sizeof shares);
   }
   if (result != GTLS_OK) {
     (void)gsec_wipe(&p, sizeof p);
@@ -849,6 +1096,7 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.early_data = p_early;
   result = gtls_msg_build_client_hello(&p, &c->hello);
   (void)gsec_wipe(&p, sizeof p);
+  (void)gsec_wipe(&share2, sizeof share2);
   if (result == GTLS_OK && o13 != NULL) {
     /* Nothing precedes the first ClientHello in the transcript. */
     GTLS_Transcript empty;
@@ -897,11 +1145,24 @@ GTLS_Result gtls_conn_start_raw(GTLS_Conn * c, const void * hello,
   memcpy(c->session_id, v.session_id, v.session_id_len);
   c->session_id_len = v.session_id_len;
   memcpy(c->sec.x25519, x25519_private, 32);
-  c->share_group = GTLS_GROUP_X25519;
+  c->share_groups[0] = GTLS_GROUP_X25519;
+  c->share_count = 1;
   return begin_handshake(c);
 }
 
 /* ------------------------------------------------------------- the messages */
+
+/** 1 when the ClientHello in flight carries a share for @p group. */
+static int share_sent(const GTLS_Conn * c, unsigned group) {
+  size_t i;
+
+  for (i = 0; i < c->share_count; i++) {
+    if ((unsigned)c->share_groups[i] == group) {
+      return 1;
+    }
+  }
+  return 0;
+}
 
 static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
     const unsigned char * msg, size_t msg_len, int64_t now) {
@@ -927,8 +1188,10 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
         ours = 1;
       }
     }
+    /* RFC 8446 section 4.1.4: a group the client did not list, or one it
+     * already sent a share for, is illegal_parameter. */
     if (!ours || !offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, sh->group) ||
-        sh->group == (unsigned)c->share_group) {
+        share_sent(c, sh->group)) {
       return gtls_conn_illegal(c);
     }
   }
@@ -953,7 +1216,8 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
       return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
     }
     sp = &share;
-    c->share_group = (GTLS_Group)sh->group;
+    c->share_groups[0] = (GTLS_Group)sh->group;
+    c->share_count = 1;
   }
   /* A PSK is for one hash. The suite the server chose decides whether the
    * offer goes on: with the same hash it is made again, with a fresh age and
@@ -1009,7 +1273,7 @@ static GTLS_Result on_hrr(GTLS_Conn * c, const GTLS_ServerHello * sh,
         : gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   c->suite = (GTLS_Suite)sh->suite;
-  c->hrr_group = c->share_group;
+  c->hrr_group = c->share_groups[0];
   c->retried = 1;
   c->state = GTLS_STATE_WAIT_SH2;
   return GTLS_OK;
@@ -1330,7 +1594,7 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
   if ((sh.flags & GTLS_SH_FLAG_KEY_SHARE) == 0) {
     return gtls_conn_fail(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_MISSING_EXTENSION);
   }
-  if (sh.group != (unsigned)c->share_group) {
+  if (!share_sent(c, sh.group)) {
     return gtls_conn_illegal(c);
   }
   hash = gtls_suite_hash(sh.suite);
@@ -1338,8 +1602,11 @@ static GTLS_Result on_server_hello_inner(GTLS_Conn * c, const unsigned char * ms
   c->group = (GTLS_Group)sh.group;
   result = gtls_conn_shared_secret(c, c->group, sh.key_exchange, sh.key_exchange_len,
       c->scratch.ecdhe, &ecdhe_len);
-  if (result != GTLS_OK) {
+  if (result == GTLS_ERR_PROTOCOL) {
     return gtls_conn_illegal(c);
+  }
+  if (result != GTLS_OK) {
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR); /* a decapsulation that failed */
   }
   if (!c->retried) {
     result = gtls_transcript_select(&c->sec.transcript, hash);

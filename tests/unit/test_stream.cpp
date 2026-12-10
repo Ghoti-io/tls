@@ -19,7 +19,8 @@ namespace {
 
 const GTLS_Suite kSuites[] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
     GTLS_SUITE_CHACHA20_POLY1305_SHA256};
-const GTLS_Group kGroups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+const GTLS_Group kGroups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1,
+    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768};
 
 /** Complete the handshake and a round of data each way, and close cleanly. */
 void talk(Pair & p, size_t chunk) {
@@ -997,7 +998,8 @@ TEST(StreamSni, TheClientGetsTheIdentityItAskedFor) {
 
 TEST(StreamRetry, TheClientRetriesAndBothSidesAgree) {
   std::unique_ptr<Cred> cred = ed_cred();
-  for (GTLS_Group want : {GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1}) {
+  /* The default client shares X25519MLKEM768 and X25519, so each of these is a retry. */
+  for (GTLS_Group want : {GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1, GTLS_GROUP_SECP256R1MLKEM768}) {
     for (size_t chunk : {size_t(0), size_t(1), size_t(13)}) {
       Pair p(*cred);
       p.scfg.groups = &want;

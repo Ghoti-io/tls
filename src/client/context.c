@@ -42,9 +42,14 @@ static const GTLS_Suite default_suites[3] = {
   GTLS_SUITE_AES_256_GCM_SHA384
 };
 
-static const GTLS_Group default_groups[3] = {
+/* The hybrid groups first, so that two ends that both have one settle on it
+ * (draft-ietf-tls-ecdhe-mlkem-05), X25519MLKEM768 at the head; then the ECDH
+ * groups, which are also the default under TLS 1.2, which has no hybrid. */
+static const GTLS_Group default_groups[GTLS_GROUPS_MAX] = {
+  GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
   GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1
 };
+#define DEFAULT_GROUPS_TLS12_AT 2u
 
 /* The RSA-PSS, ECDSA and Ed25519 schemes TLS 1.3 allows in CertificateVerify,
  * then the PKCS#1 ones, which a certificate signature may still use. */
@@ -165,7 +170,7 @@ static int handshake_scheme(unsigned scheme, unsigned versions) {
 
 static int group_known(unsigned v) {
   return v == GTLS_GROUP_X25519 || v == GTLS_GROUP_SECP256R1 ||
-      v == GTLS_GROUP_SECP384R1;
+      v == GTLS_GROUP_SECP384R1 || gtls_group_is_hybrid(v);
 }
 
 static void free_identity(const GTLS_Allocator * allocator, GTLS_ServerIdentity * id) {
@@ -967,7 +972,7 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
       (config->groups == NULL && config->group_count != 0) ||
       (config->sig_algs == NULL && config->sig_alg_count != 0) ||
       (config->sig_algs_cert == NULL && config->sig_alg_cert_count != 0) ||
-      config->suite_count > 3u || config->group_count > 3u ||
+      config->suite_count > 3u || config->group_count > GTLS_GROUPS_MAX ||
       config->sig_alg_count > GTLS_SIG_ALGS_MAX ||
       config->sig_alg_cert_count > GTLS_SIG_ALGS_MAX) {
     return GTLS_ERR_INVALID;
@@ -1109,13 +1114,21 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
     c->suite_count = config->suite_count;
   }
-  if (config->group_count == 0) {
+  if (config->group_count == 0 && (c->versions & GTLS_VERSION_TLS13) == 0) {
+    memcpy(c->groups, default_groups + DEFAULT_GROUPS_TLS12_AT,
+        sizeof default_groups - DEFAULT_GROUPS_TLS12_AT * sizeof *default_groups);
+    c->group_count = GTLS_GROUPS_MAX - DEFAULT_GROUPS_TLS12_AT;
+  } else if (config->group_count == 0) {
     memcpy(c->groups, default_groups, sizeof default_groups);
-    c->group_count = 3;
+    c->group_count = GTLS_GROUPS_MAX;
   } else {
     for (i = 0; i < config->group_count; i++) {
       if (!group_known((unsigned)config->groups[i])) {
         goto invalid;
+      }
+      if (gtls_group_is_hybrid((unsigned)config->groups[i]) &&
+          (c->versions & GTLS_VERSION_TLS13) == 0) {
+        goto invalid; /* a hybrid group for a context without TLS 1.3, which alone has them */
       }
       for (j = 0; j < i; j++) {
         if (config->groups[j] == config->groups[i]) {

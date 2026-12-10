@@ -439,6 +439,10 @@ TEST(AlertKey, WhenTheDummyChangeCipherSpecCannotBeWrittenTheAlertGoesInTheClear
     proto.assign(n, 'p');
     p.reset(new Pair(*pki().server_cred));
     p->ccfg.middlebox_compat = 1;
+    /* The ECDH groups alone: a hybrid share passes the output's first capacity by itself. */
+    static const GTLS_Group ecdh[3] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+    p->ccfg.groups = ecdh;
+    p->ccfg.group_count = 3;
     p->ccfg.peer_policy = RefuseAndArm::fn;
     p->ccfg.peer_policy_user = &policy;
     p->calpn = {proto.c_str()};

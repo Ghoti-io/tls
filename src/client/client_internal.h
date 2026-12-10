@@ -33,6 +33,12 @@
  * after those two substitutions is the code that ships. A test that wants
  * the real chain check does not set the seam, and the default is the only
  * one a caller can reach.
+ *
+ * The random seam covers what this library draws: randoms, ECDH scalars,
+ * ticket nonces. The ML-KEM-768 key pair and encapsulation of a hybrid group
+ * draw inside security, from the kernel generator, which this library cannot
+ * replace; a handshake in a hybrid group is therefore never reproducible, and
+ * a test that needs one to be sets the ECDH groups.
  */
 
 #ifndef GHOTI_IO_GTLS_SRC_CLIENT_CLIENT_INTERNAL_H
@@ -45,10 +51,18 @@
 #include <ghoti.io/tls/record.h>
 #include <ghoti.io/tls/status.h>
 
+#include <ghoti.io/security/mlkem768.h>
+
 #include "../msg/msg_internal.h"
 #include "../record/record_internal.h"
 #include "../schedule/schedule_internal.h"
 #include "../session/session_internal.h"
+
+/** The most key shares a client's ClientHello carries: a hybrid and an ECDH group. */
+#define GTLS_CLIENT_SHARES_MAX 2u
+
+/** The most groups a context lists: the two hybrids and the three ECDH groups. */
+#define GTLS_GROUPS_MAX 5u
 
 /** The most a ClientHello can come to, header included, and so the most a server accepts. */
 #define GTLS_HELLO_MAX 65540u
@@ -106,7 +120,7 @@ struct GTLS_Context {
   int require_server_name;          /* refuse a ClientHello without server_name */
   GTLS_Suite suites[3];
   size_t suite_count;
-  GTLS_Group groups[3];
+  GTLS_Group groups[GTLS_GROUPS_MAX];
   size_t group_count;
   GCERT_SigScheme sig_algs[GTLS_SIG_ALGS_MAX];
   size_t sig_alg_count;
@@ -241,6 +255,8 @@ typedef struct GTLS_Secrets {
   unsigned char x25519[32];
   unsigned char p256[32];
   unsigned char p384[48];
+  /* A client's ML-KEM-768 decapsulation key, for the hybrid share it sent. */
+  unsigned char mlkem_dk[GSEC_MLKEM768_DK_LEN];
   /* The record layer's keys and the traffic secrets they came from (the
    * latter are what a key update advances). */
   GTLS_RecordKeys rd;
@@ -419,7 +435,8 @@ struct GTLS_Conn {
   GTLS_Suite suite;           /* TLS 1.3 */
   GTLS_Tls12Suite suite12;    /* TLS 1.2 */
   GTLS_Group group;           /* the group the server's share is in (TLS 1.2: the ServerKeyExchange's curve) */
-  GTLS_Group share_group;     /* the group of the share last sent */
+  GTLS_Group share_groups[GTLS_CLIENT_SHARES_MAX]; /* the groups of the shares last sent */
+  size_t share_count;
   GTLS_Group hrr_group;
   int retried;
   int ems12;                  /* TLS 1.2: both hellos carried extended_master_secret (RFC 7627) */
@@ -624,14 +641,47 @@ GTLS_Result gtls_conn_queue(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     size_t n);
 /** Random bytes from the seam or the kernel generator. */
 GTLS_Result gtls_conn_draw(GTLS_Conn * c, void * out, size_t n);
-/** An ephemeral key pair in @p group; the private half is kept in the secrets. */
+/** 1 for a hybrid group of draft-ietf-tls-ecdhe-mlkem-05, which only TLS 1.3 negotiates. */
+int gtls_group_is_hybrid(unsigned group);
+/**
+ * A client's key shares, one per group of @p groups (at most
+ * ::GTLS_CLIENT_SHARES_MAX, at most one of them a hybrid), the private
+ * halves kept in the secrets after the ones held before are wiped. A hybrid
+ * share and a share for its ECDH group hold the same ECDH key
+ * (draft-ietf-tls-hybrid-design-16 section 3.2 allows it within one
+ * ClientHello). Under TLS 1.2 it makes the client's ECDHE key.
+ */
+GTLS_Result gtls_conn_gen_shares(GTLS_Conn * c, const GTLS_Group * groups,
+    size_t count, GTLS_KeyShare * shares);
+/** ::gtls_conn_gen_shares for one group. */
 GTLS_Result gtls_conn_gen_share(GTLS_Conn * c, GTLS_Group group,
     GTLS_KeyShare * share);
-/** The shared secret with a peer's share in @p group. */
+/**
+ * A client's shared secret with the server's share in @p group, one of the
+ * groups it sent a share for, into @p out (::GTLS_KX_MAX bytes). For a
+ * hybrid group it is the concatenation of the two parts in the group's
+ * order, each written in place. ::GTLS_ERR_PROTOCOL is the peer's fault
+ * (illegal_parameter): a share of the wrong length, which for a hybrid is a
+ * ciphertext of the wrong length, a point the curve refuses, or an X25519
+ * result of all zeros. Anything else (::GTLS_ERR_INTERNAL for a
+ * decapsulation that fails) is internal_error.
+ */
 GTLS_Result gtls_conn_shared_secret(GTLS_Conn * c, GTLS_Group group,
     const unsigned char * kx, size_t kx_len, unsigned char * out,
     size_t * out_len);
-/** Wipe the ephemeral private keys. */
+/**
+ * A TLS 1.3 server's share in @p group for the client's share @p kx, and
+ * the shared secret, as ::gtls_conn_shared_secret writes it. For a hybrid
+ * group the ML-KEM part of @p mine is the ciphertext of an encapsulation to
+ * the client's key. ::GTLS_ERR_PROTOCOL is the client's fault
+ * (illegal_parameter): a share of the wrong length, an encapsulation key
+ * that fails FIPS 203 section 7.2's check, a point the curve refuses, or an
+ * X25519 result of all zeros; anything else is internal_error.
+ */
+GTLS_Result gtls_conn_server_share(GTLS_Conn * c, GTLS_Group group,
+    const unsigned char * kx, size_t kx_len, GTLS_KeyShare * mine,
+    unsigned char * out, size_t * out_len);
+/** Wipe the ephemeral private keys, the ML-KEM decapsulation key among them. */
 void gtls_conn_wipe_kx(GTLS_Conn * c);
 /** The connection's limits with the cap on extensions lifted, for parsing our own messages. */
 GTLS_Limits gtls_conn_own_limits(const GTLS_Conn * c);

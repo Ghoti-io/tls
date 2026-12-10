@@ -413,15 +413,25 @@ static void finish_hello(GTLS_Buf * b, size_t ext_at, const GTLS_PskParams * psk
   }
 }
 
-static void write_key_share(GTLS_Buf * b, const GTLS_KeyShare * share) {
+/** One KeyShareEntry (RFC 8446 section 4.2.8). */
+static void write_share_entry(GTLS_Buf * b, const GTLS_KeyShare * share) {
+  gtls_buf_u16(b, share->group);
+  gtls_buf_u16(b, (unsigned)share->pub_len);
+  (void)gtls_buf_append(b, share->pub, share->pub_len);
+}
+
+/** key_share with @p share and, when it is not NULL, @p share2 after it. */
+static void write_key_share(GTLS_Buf * b, const GTLS_KeyShare * share,
+    const GTLS_KeyShare * share2) {
   size_t at;
   size_t list;
 
   ext_begin(b, GTLS_EXT_KEY_SHARE, &at);
   list = gtls_buf_begin(b, 2);
-  gtls_buf_u16(b, share->group);
-  gtls_buf_u16(b, (unsigned)share->pub_len);
-  (void)gtls_buf_append(b, share->pub, share->pub_len);
+  write_share_entry(b, share);
+  if (share2 != NULL) {
+    write_share_entry(b, share2);
+  }
   gtls_buf_end(b, list, 2);
   gtls_buf_end(b, at, 2);
 }
@@ -570,7 +580,7 @@ GTLS_Result gtls_msg_build_client_hello(const GTLS_HelloParams * p,
       gtls_buf_u16(out, 0x0303);
     }
     gtls_buf_end(out, at, 2);
-    write_key_share(out, &p->share);
+    write_key_share(out, &p->share, p->share2);
   }
   if (v12) {
     write_tls12_exts(out, p->session_ticket, p->ticket, p->ticket_len);
@@ -703,7 +713,7 @@ GTLS_Result gtls_msg_retry_client_hello_psk(const void * hello1, size_t hello1_l
       cookie_done = 1;
     }
     if (e->type == GTLS_EXT_KEY_SHARE && share != NULL) {
-      write_key_share(out, share);
+      write_key_share(out, share, NULL);
       continue;
     }
     ext_begin(out, e->type, &at);

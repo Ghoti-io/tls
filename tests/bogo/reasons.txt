@@ -760,7 +760,7 @@ unimplemented	-install-cert-compression-algs	certificate compression (RFC 8879) 
 unimplemented	-install-ddos-callback	the API has no such callback
 unimplemented	-install-one-cert-compression-alg	certificate compression (RFC 8879) is not built
 unimplemented	-jdk11-workaround	BoringSSL's JDK 11 workaround is its own
-unimplemented	-key-shares	the client sends one key share, for its first group; which ones is not set by the caller
+unimplemented	-key-shares	the client shares its first group, and the first ECDH group after it when the first is a hybrid; which ones is not set by the caller
 unimplemented	-max-cert-list	the certificate size cap is a GTLS_Limits field, not a per-test value
 unimplemented	-max-send-fragment	the API has no record size setting
 unimplemented	-max-version	TLS below 1.2 is not built
@@ -828,7 +828,7 @@ unimplemented	-select-empty-next-proto	NPN is not built (ALPN is)
 unimplemented	-select-next-proto	NPN is not built (ALPN is)
 unimplemented	-send-alert	the API sends only the alerts the library decides on
 unimplemented	-send-channel-id	Channel ID is not built
-unimplemented	-server-supported-groups-hint	the client sends one key share, for its first group; which ones is not set by the caller
+unimplemented	-server-supported-groups-hint	the client shares its first group, and the first ECDH group after it when the first is a hybrid; which ones is not set by the caller
 unimplemented	-server-supports-padding	the server padding extension is not built
 unimplemented	-session-id-context	a server resumes by ticket alone and issues no session ids
 unimplemented	-set-ocsp-in-callback	an option of a server's OCSP callback, given to a client

@@ -42,7 +42,7 @@ notrun test-tls13-mldsa-in-certificate-verify.py	written for an ML-DSA client ce
 notrun test-dsa-sig-flexibility.py	written for DSA certificates and DHE_DSS suites; DSA is not built (RFC 8446 section 4.2.3 defines no DSA scheme for TLS 1.3, and DHE suites are not built for TLS 1.2)
 notrun test-fuzzed-MAC.py	written for suites with a separate MAC (CBC with HMAC), which it fuzzes; this server builds only AEAD suites (RFC 9325 section 4.2), so the script has no suite to run with
 notrun test-fuzzed-plaintext.py	written for CBC suites, whose MAC it fuzzes (under an AEAD suite the records it sends are well formed), and its probes are named by random values, so no run can be pinned against another
-notrun test-tls13-mlkem.py	ML-KEM key exchange is not built, and the script imports kyber-py, which the pinned image does not hold
+notrun test-tls13-mlkem.py	the script imports kyber-py, which the pinned image does not hold, so it cannot start; the hybrid groups it covers are run against OpenSSL instead (make check-interop)
 notrun test-tls13-non-support.py	written for a server without TLS 1.3, and this server speaks it
 
 script test-conversation.py

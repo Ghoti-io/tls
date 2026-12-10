@@ -218,6 +218,11 @@ TEST(WireGrowth, AnOwedNoRenegotiationTheOutputCannotGrowForFailsTheTls12Server)
 
 namespace {
 
+/* The three ECDH groups: the default list's ML-KEM hybrid share alone
+ * passes the output's first capacity, so the hellos below that are sized to
+ * it by their ALPN name leave the hybrids out. */
+const GTLS_Group kEcdhGroups[3] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+
 /**
  * Build pairs through @p make, each with a client ALPN name one byte longer,
  * until the client's first flight exactly fills its output: its length is
@@ -299,6 +304,8 @@ TEST(WireGrowth, ACompatibilityRecordTheOutputCannotGrowForFailsTheClient) {
     std::unique_ptr<Pair> q(new Pair(*cred));
     q->allocator = &alloc.a;
     q->ccfg.middlebox_compat = 1;
+    q->ccfg.groups = kEcdhGroups; /* a hello small enough to size by its ALPN name */
+    q->ccfg.group_count = 3;
     q->calpn = {names.keep(name)};
     if (q->build() != GTLS_OK) {
       ADD_FAILURE() << "the pair does not build";
@@ -332,6 +339,8 @@ TEST(WireGrowth, ACompatibilityRecordAfterAHelloRetryRequestTheOutputCannotGrowF
     std::unique_ptr<Pair> q(new Pair(*cred));
     q->allocator = &alloc.a;
     q->ccfg.middlebox_compat = 1;
+    q->ccfg.groups = kEcdhGroups; /* a hello small enough to size by its ALPN name */
+    q->ccfg.group_count = 3;
     q->calpn = {names.keep(name)};
     q->scfg.groups = p256;
     q->scfg.group_count = 1;

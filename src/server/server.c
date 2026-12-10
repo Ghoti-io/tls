@@ -959,7 +959,10 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
   }
 
   /* The group. A share the client already sent saves a round trip, so a
-   * group with a share is chosen over a more preferred one without. */
+   * group with a share is chosen over a more preferred one without; except
+   * that a hybrid group is not traded for one without ML-KEM: when the first
+   * of the server's groups the client lists is a hybrid, only a hybrid's
+   * share is taken, and without one the retry asks for that first group. */
   *group = GTLS_GROUP_NONE;
   *share = NULL;
   if (second) {
@@ -973,8 +976,17 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
     *group = c->hrr_group;
     *share = &o->shares[0];
   } else {
+    int hybrid_only = 0;
+
+    for (i = 0; i < x->group_count; i++) {
+      if (has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
+        hybrid_only = gtls_group_is_hybrid((unsigned)x->groups[i]);
+        break;
+      }
+    }
     for (i = 0; i < x->group_count && *share == NULL; i++) {
-      if (!has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
+      if (!has_u16(o->groups, o->group_count, (unsigned)x->groups[i]) ||
+          (hybrid_only && !gtls_group_is_hybrid((unsigned)x->groups[i]))) {
         continue;
       }
       for (k = 0; k < o->share_count; k++) {
@@ -1160,7 +1172,9 @@ static GTLS_Result choose12(GTLS_Conn * c, const Offer * o) {
 
   c->group = GTLS_GROUP_NONE;
   for (i = 0; i < x->group_count; i++) {
-    if (has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
+    /* A hybrid group is TLS 1.3's alone (draft-ietf-tls-ecdhe-mlkem-05). */
+    if (!gtls_group_is_hybrid((unsigned)x->groups[i]) &&
+        has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
       c->group = x->groups[i];
       break;
     }
@@ -1439,16 +1453,18 @@ static GTLS_Result send_flight_inner(GTLS_Conn * c, const Offer * o, const GTLS_
     }
   }
   result = gtls_conn_draw(c, sp.random, 32);
-  if (result == GTLS_OK) {
-    result = gtls_conn_gen_share(c, group, &mine);
-  }
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  result = gtls_conn_shared_secret(c, group, share->kx, share->kx_len, k->ecdhe,
+  result = gtls_conn_server_share(c, group, share->kx, share->kx_len, &mine, k->ecdhe,
       &ecdhe_len);
+  if (result == GTLS_ERR_PROTOCOL) {
+    /* A share of the wrong length, a point that is not on the curve or is
+     * too small, or an encapsulation key that fails its check. */
+    return gtls_conn_illegal(c);
+  }
   if (result != GTLS_OK) {
-    return gtls_conn_illegal(c); /* a point that is not on the curve, or too small */
+    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   sp.session_id = o->ch.session_id;
   sp.session_id_len = o->ch.session_id_len;

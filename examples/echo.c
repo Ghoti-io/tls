@@ -68,7 +68,8 @@
  *   --alpn NAME      a protocol to offer (client) or accept (server)
  *   --suites LIST    the TLS 1.3 suites, comma-separated: aes128, aes256,
  *                    chacha (refused with TLS 1.2 alone)
- *   --groups LIST    comma-separated: x25519, p256, p384
+ *   --groups LIST    comma-separated: x25519mlkem768, p256mlkem768, x25519,
+ *                    p256, p384
  *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519,
  *                    pkcs256, pkcs384, pkcs512 (handshake signatures with
  *                    TLS 1.2 enabled; certificate signatures under either
@@ -283,7 +284,7 @@ typedef struct Options {
   size_t suite_count;
   GTLS_Tls12Suite suites12[6];
   size_t suite12_count;
-  GTLS_Group groups[3];
+  GTLS_Group groups[5];
   size_t group_count;
   GCERT_SigScheme sigs[10];
   size_t sig_count;
@@ -429,8 +430,9 @@ static int parse_options(int argc, char ** argv, Options * o) {
   static const char * const suite_names[] = {"aes128", "aes256", "chacha"};
   static const int suite_values[] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
       GTLS_SUITE_CHACHA20_POLY1305_SHA256};
-  static const char * const group_names[] = {"x25519", "p256", "p384"};
-  static const int group_values[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+  static const char * const group_names[] = {"x25519mlkem768", "p256mlkem768", "x25519", "p256", "p384"};
+  static const int group_values[] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+      GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
   static const char * const sig_names[] = {"pss256", "pss384", "pss512", "p256", "p384", "ed25519",
       "pkcs256", "pkcs384", "pkcs512", "ecdsa512"};
   static const int sig_values[] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_RSA_PSS_SHA384,
@@ -630,9 +632,9 @@ static int parse_options(int argc, char ** argv, Options * o) {
         o->suites[k] = (GTLS_Suite)tmp[k];
       }
     } else if (word_is(a, "--groups")) {
-      int tmp[3];
+      int tmp[5];
 
-      if (parse_list(v, group_names, group_values, 3, tmp, &o->group_count, 3) != 0) {
+      if (parse_list(v, group_names, group_values, 5, tmp, &o->group_count, 5) != 0) {
         return -1;
       }
       for (size_t k = 0; k < o->group_count; k++) {

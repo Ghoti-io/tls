@@ -426,7 +426,8 @@ static int f_version(Conf * c, const char * name, const char * value) {
 }
 
 static int known_group(long v) {
-  return v == GTLS_GROUP_X25519 || v == GTLS_GROUP_SECP256R1 || v == GTLS_GROUP_SECP384R1;
+  return v == GTLS_GROUP_X25519 || v == GTLS_GROUP_SECP256R1 || v == GTLS_GROUP_SECP384R1 ||
+      v == GTLS_GROUP_X25519MLKEM768 || v == GTLS_GROUP_SECP256R1MLKEM768;
 }
 
 static int f_curves(Conf * c, const char * name, const char * value) {
@@ -919,9 +920,9 @@ static const FlagDef FLAGS[] = {
     {"-tls13-ciphers", 1, NULL, "the TLS 1.3 suite list is not set from BoringSSL's flag"},
     {"-tls13-ciphers-flags", 1, NULL, WHY_SHIM_ONLY},
     {"-curves-flags", 1, NULL, WHY_SHIM_ONLY},
-    {"-key-shares", 1, NULL, "the client sends one key share, for its first group; which ones is not set by the caller"},
+    {"-key-shares", 1, NULL, "the client shares its first group, and the first ECDH group after it when the first is a hybrid; which ones is not set by the caller"},
     {"-no-key-shares", 0, NULL, "the client always sends a key share"},
-    {"-server-supported-groups-hint", 1, NULL, "the client sends one key share, for its first group; which ones is not set by the caller"},
+    {"-server-supported-groups-hint", 1, NULL, "the client shares its first group, and the first ECDH group after it when the first is a hybrid; which ones is not set by the caller"},
     {"-fallback-scsv", 0, NULL, "TLS_FALLBACK_SCSV is not sent: a client never falls back"},
     {"-jdk11-workaround", 0, NULL, "BoringSSL's JDK 11 workaround is its own"},
     {"-no-legacy-server-connect", 0, NULL, WHY_RENEG},
