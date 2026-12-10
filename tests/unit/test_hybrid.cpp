@@ -461,11 +461,19 @@ TEST(HybridClient, ACiphertextThatDoesNotDecryptFailsAtTheFinishedNotAtTheShare)
     World w;
     std::vector<GTLS_Group> list = {g};
     const size_t at = g == GTLS_GROUP_X25519MLKEM768 ? 10 : 65 + 10;
+    SimServer * sp = nullptr;
     GTLS_Result r = run_against(g, list, [at](SimOptions & o) {
       o.mut_share = [at](Bytes & p) { p[at] ^= 0x40; };
-    }, &w);
+    }, &w, &sp);
+    std::unique_ptr<SimServer> s(sp);
     EXPECT_EQ(r, GTLS_ERR_FINISHED) << g;
     EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_DECRYPT_ERROR) << g;
+    /* and the failure there leaves nothing of the exchange behind */
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn)) << g;
+    EXPECT_SCRATCH_WIPED(w.conn);
+    EXPECT_EQ(w.conn->mlkem_dk, nullptr) << g;
+    EXPECT_FALSE(conn_holds(w.conn, s->ecdh_ss)) << g;
+    EXPECT_FALSE(conn_holds(w.conn, s->kem_ss)) << g;
   }
 }
 
@@ -631,23 +639,73 @@ TEST(HybridClientWipe, TheKeyAndBothPartsOfTheSecretAreGoneOnceTheServerHelloIsR
 }
 
 TEST(HybridClientWipe, EveryFailureAtTheShareLeavesNothing) {
-  const std::function<void(Bytes &)> muts[] = {
-      [](Bytes & p) { p.pop_back(); },
-      [](Bytes & p) { std::fill(p.begin() + kCt, p.end(), 0); },
-  };
-  for (const auto & mut : muts) {
-    World w;
-    GTLS_Group g = GTLS_GROUP_X25519MLKEM768;
-    std::vector<GTLS_Group> list = {g};
-    SimServer * sp = nullptr;
-    auto m = mut;
-    EXPECT_EQ(run_against(g, list, [m](SimOptions & o) { o.mut_share = m; }, &w, &sp),
-        GTLS_ERR_PROTOCOL);
-    std::unique_ptr<SimServer> s(sp);
-    EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
-    EXPECT_SCRATCH_WIPED(w.conn);
-    EXPECT_FALSE(conn_holds(w.conn, s->kem_ss));
+  /* A share of the wrong length, an ECDH part the curve refuses, and a
+   * decapsulation that fails once the ECDH part has been computed, so that
+   * half of the secret already exists when the handshake fails. */
+  enum Kind { kShort, kBadEcdh, kDecapsAfterEcdh };
+  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+    const bool x = g == GTLS_GROUP_X25519MLKEM768;
+    for (Kind kind : {kShort, kBadEcdh, kDecapsAfterEcdh}) {
+      World w;
+      std::vector<GTLS_Group> list = {g};
+      w.cfg.groups = list.data();
+      w.cfg.group_count = list.size();
+      w.build();
+      SimOptions o = w.server_options();
+      o.group = g;
+      if (kind == kShort) {
+        o.mut_share = [](Bytes & p) { p.pop_back(); };
+      } else if (kind == kBadEcdh) {
+        o.mut_share = [x](Bytes & p) {
+          if (x) {
+            std::fill(p.begin() + kCt, p.end(), 0);
+          } else {
+            p[64] ^= 1;
+          }
+        };
+      }
+      SimServer s(o);
+      ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+      Bytes dk = held_dk(w.conn);
+      Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+      w.drain(GTLS_EPOCH_INITIAL);
+      s.accept_hello(ch);
+      if (kind == kDecapsAfterEcdh) {
+        w.conn->mlkem_dk[GSEC_MLKEM768_DK_LEN - 64] ^= 1;
+        dk = held_dk(w.conn);
+      }
+      const GTLS_Result want = kind == kDecapsAfterEcdh ? GTLS_ERR_INTERNAL : GTLS_ERR_PROTOCOL;
+      EXPECT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), want) << g << " " << kind;
+      EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn)) << g << " " << kind;
+      EXPECT_SCRATCH_WIPED(w.conn);
+      EXPECT_EQ(w.conn->mlkem_dk, nullptr) << g << " " << kind;
+      EXPECT_FALSE(conn_holds(w.conn, dk)) << g << " " << kind;
+      EXPECT_FALSE(conn_holds(w.conn, s.kem_ss)) << g << " " << kind;
+      if (kind == kDecapsAfterEcdh) {
+        ASSERT_EQ(s.ecdh_ss.size(), 32u);
+        EXPECT_FALSE(conn_holds(w.conn, s.ecdh_ss)) << g << ": the half that existed";
+      }
+    }
   }
+}
+
+TEST(HybridClientWipe, ADefaultClientAnsweredInAClassicalGroupDropsTheKey) {
+  /* The default client sent X25519MLKEM768 and X25519; a server that takes
+   * X25519 never uses the decapsulation key, which goes with the ServerHello. */
+  World w;
+  w.build();
+  SimOptions o = w.server_options();
+  o.group = GTLS_GROUP_X25519;
+  SimServer s(o);
+  ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+  Bytes dk = held_dk(w.conn);
+  Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+  w.drain(GTLS_EPOCH_INITIAL);
+  s.accept_hello(ch);
+  ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
+  EXPECT_EQ(gtls_conn_group(w.conn), GTLS_GROUP_X25519);
+  EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+  EXPECT_FALSE(conn_holds(w.conn, dk));
 }
 
 TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {

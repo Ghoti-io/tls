@@ -92,18 +92,24 @@ TEST(Wipe, NoSecretReachesAFreedBlockAfterASuccessfulHandshake) {
 
 TEST(Wipe, NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage) {
   /* Fail at each of: ServerHello is fine and the flight is refused at
-   * EncryptedExtensions, at Certificate, at CertificateVerify, at Finished. */
+   * EncryptedExtensions, at Certificate, at CertificateVerify, at Finished;
+   * in X25519 and in each hybrid, whose two parts are watched as well. */
+  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768})
   for (int stage = 0; stage < 4; stage++) {
     TestAlloc alloc;
     Watch watch;
     {
       World w;
       w.allocator = &alloc.a;
+      GTLS_Group groups[1] = {g};
+      w.cfg.groups = groups;
+      w.cfg.group_count = 1;
       w.build();
       ScriptedRandom rnd;
       rnd.chunks = {kClientRandom, kClientPrivate};
       gtls_conn_set_hooks(w.conn, ScriptedRandom::fn, &rnd, nullptr, nullptr);
       SimOptions o = w.server_options();
+      o.group = g;
       switch (stage) {
         case 0: o.ee_extras = {SimServer::ext(0x7a7a, Bytes{1})}; break;
         case 1: o.chain = {}; break;
@@ -111,15 +117,25 @@ TEST(Wipe, NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage) {
         default: o.bad_finished = true; break;
       }
       SimServer s(o);
-      EXPECT_NE(w.run(s), GTLS_OK) << stage;
-      EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn)) << stage;
+      EXPECT_NE(w.run(s), GTLS_OK) << g << " stage " << stage;
+      EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn)) << g << " stage " << stage;
+      EXPECT_EQ(w.conn->mlkem_dk, nullptr);
       const GTLS_Schedule & k = s.sched;
       watch.secrets = {kClientPrivate, Bytes(k.handshake, k.handshake + 32),
           Bytes(k.c_hs, k.c_hs + 32), Bytes(k.s_hs, k.s_hs + 32)};
+      if (g != GTLS_GROUP_X25519) {
+        ASSERT_EQ(s.kem_ss.size(), 32u);
+        ASSERT_EQ(s.ecdh_ss.size(), 32u);
+        watch.secrets.push_back(s.kem_ss);
+        watch.secrets.push_back(s.ecdh_ss);
+        const unsigned char * raw = reinterpret_cast<const unsigned char *>(w.conn);
+        EXPECT_FALSE(contains(raw, sizeof(GTLS_Conn), s.kem_ss)) << g << " stage " << stage;
+        EXPECT_FALSE(contains(raw, sizeof(GTLS_Conn), s.ecdh_ss)) << g << " stage " << stage;
+      }
       watch.install(alloc);
     }
-    EXPECT_EQ(watch.found, 0) << "stage " << stage;
-    EXPECT_EQ(alloc.live, 0) << "stage " << stage;
+    EXPECT_EQ(watch.found, 0) << g << " stage " << stage;
+    EXPECT_EQ(alloc.live, 0) << g << " stage " << stage;
   }
 }
 
@@ -304,13 +320,20 @@ TEST(WipeStream, NoSecretOfEitherEndReachesAFreedBlock) {
 TEST(WipeStream, AServerThatFailsAtAnyStageHoldsNothingAfterwards) {
   std::unique_ptr<Cred> cred = ed_cred();
   /* stage 0: no ALPN overlap; 1: a refused ClientHello; 2: a tampered Finished;
-   * 3: a truncated stream after the handshake; 4: a record that does not authenticate */
+   * 3: a truncated stream after the handshake; 4: a record that does not
+   * authenticate. In X25519 and in each hybrid. */
+  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768})
   for (int stage = 0; stage < 5; stage++) {
     TestAlloc alloc;
     Watch watch;
     {
       Pair p(*cred);
       p.allocator = &alloc.a;
+      GTLS_Group groups[1] = {g};
+      p.ccfg.groups = groups;
+      p.ccfg.group_count = 1;
+      p.scfg.groups = groups;
+      p.scfg.group_count = 1;
       if (stage == 0) {
         p.salpn = {"h2"};
         p.calpn = {"spdy"};
@@ -340,6 +363,7 @@ TEST(WipeStream, AServerThatFailsAtAnyStageHoldsNothingAfterwards) {
           EXPECT_TRUE(gtls_conn_is_failed(p.s.conn));
         } else {
           ASSERT_TRUE(p.connected());
+          EXPECT_EQ(gtls_conn_group(p.s.conn), g);
           for (const Bytes & s : secrets_of(p.s.conn)) watch.secrets.push_back(s);
           for (const Bytes & s : secrets_of(p.c.conn)) watch.secrets.push_back(s);
           if (stage == 3) {
@@ -357,12 +381,12 @@ TEST(WipeStream, AServerThatFailsAtAnyStageHoldsNothingAfterwards) {
           }
         }
       }
-      EXPECT_TRUE(gtls_conn_is_failed(p.s.conn)) << stage;
-      EXPECT_TRUE(gtls_conn_secrets_are_wiped(p.s.conn)) << stage;
+      EXPECT_TRUE(gtls_conn_is_failed(p.s.conn)) << g << " stage " << stage;
+      EXPECT_TRUE(gtls_conn_secrets_are_wiped(p.s.conn)) << g << " stage " << stage;
       watch.install(alloc);
     }
-    EXPECT_EQ(watch.found, 0) << "stage " << stage;
-    EXPECT_EQ(alloc.live, 0) << "stage " << stage;
+    EXPECT_EQ(watch.found, 0) << g << " stage " << stage;
+    EXPECT_EQ(alloc.live, 0) << g << " stage " << stage;
   }
 }
 

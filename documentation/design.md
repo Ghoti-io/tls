@@ -1805,7 +1805,12 @@ secret, and the server encapsulates into its flight's, each part at its
 offset, so the one wipe of that area after the schedule has taken the secret
 covers both parts and their concatenation. The tests look for the
 decapsulation key and both parts in the connection after the ServerHello, on
-failure, and in every block freed.
+failure, and in every block freed: in each group, after a failure at the
+share (including a decapsulation that fails once the ECDH part has been
+computed, so that half the secret exists), at the `Finished` after a
+ciphertext that does not decrypt, at every later message of the client's
+handshake and at every stage of the server's, and after a default client is
+answered in a classical group, which never uses the key.
 
 ## What is wiped, and what can be seen
 
@@ -2705,6 +2710,8 @@ The hybrid groups' checks, the same way (`testHybrid`; see
 | A hybrid is never a TLS 1.2 curve | `hybrid-under-tls12` | `HybridTls12.AServerNeverPicksAHybridForAServerKeyExchange`, `HybridTls12.AServerWithOnlyHybridsInCommonHasNoTls12Group` |
 | A server that ranks a hybrid first takes only a hybrid share | `hybrid-preferred` | `HybridServerChoice.AServerThatRanksTheHybridFirstRetriesForIt`, `HybridLoopback.AClientThatSharesOnlyX25519IsRetriedIntoTheHybridByADefaultServer` |
 | Both parts of the secret wiped, in each role (the wipe cut to 32 bytes leaves the second part) | `wipe-client-hybrid-partial`, `wipe-server-hybrid-partial` | `HybridClientWipe.*`; `HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout` |
+| The same, on failure: at the share, at the `Finished`, at each message of the client's handshake, at each stage of the server's | `wipe-client-hybrid-partial-failure`, `wipe-hybrid-any-message-client`, `wipe-hybrid-any-stage-server` (the same edits, run against those tests) | `HybridClientWipe.EveryFailureAtTheShareLeavesNothing`, `HybridClient.ACiphertextThatDoesNotDecryptFailsAtTheFinishedNotAtTheShare`; `Wipe.NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage`; `WipeStream.AServerThatFailsAtAnyStageHoldsNothingAfterwards` |
+| The decapsulation key dropped when a default client is answered in a classical group | `wipe-client-mlkem-dk-classical` (the edit of `wipe-client-mlkem-dk`) | `HybridClientWipe.ADefaultClientAnsweredInAClassicalGroupDropsTheKey` |
 | The decapsulation key wiped and freed with the ECDH keys, on failure, and on free; allocated only by a client that shares a hybrid | `wipe-client-mlkem-dk`, `mlkem-dk-wiped-not-freed`, `mlkem-dk-kept-on-failure`, `mlkem-dk-leaked-on-free` | `HybridClientWipe.*`; `HybridDecapsulationKey.*` |
 | A ServerHello in a group the client sent no share for (`share_sent`, now over two shares) | `share-group` | `testNegative` |
 
