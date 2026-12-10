@@ -80,8 +80,18 @@ GTLS_Limits gtls_conn_own_limits(const GTLS_Conn * c) {
 
 /* ----------------------------------------------------------------- failure */
 
+/** Wipe and free the decapsulation key, if one is held. */
+static void drop_mlkem_dk(GTLS_Conn * c) {
+  if (c->mlkem_dk != NULL) {
+    (void)gsec_wipe(c->mlkem_dk, GSEC_MLKEM768_DK_LEN);
+    gcu_allocator_free(c->allocator, c->mlkem_dk);
+    c->mlkem_dk = NULL;
+  }
+}
+
 static void wipe_secrets(GTLS_Conn * c) {
   (void)gsec_wipe(&c->sec, sizeof c->sec);
+  drop_mlkem_dk(c);
 }
 
 GTLS_Result gtls_conn_fail(GTLS_Conn * c, GTLS_Result result, unsigned alert) {
@@ -317,6 +327,7 @@ void gtls_conn_free(GTLS_Conn * c) {
   gtls_conn_revocation_drop(c);
   gcu_allocator_free(allocator, c->revocation);
   gcu_allocator_free(allocator, c->client_sni);
+  drop_mlkem_dk(c);
   /* The one wipe of the connection: its secrets are in it, and wiping them
    * separately first would leave this wipe untestable. */
   (void)gsec_wipe(c, sizeof *c);
@@ -502,7 +513,7 @@ void gtls_conn_wipe_kx(GTLS_Conn * c) {
   (void)gsec_wipe(c->sec.x25519, sizeof c->sec.x25519);
   (void)gsec_wipe(c->sec.p256, sizeof c->sec.p256);
   (void)gsec_wipe(c->sec.p384, sizeof c->sec.p384);
-  (void)gsec_wipe(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk);
+  drop_mlkem_dk(c);
 }
 
 int gtls_group_is_hybrid(unsigned group) {
@@ -677,8 +688,14 @@ static GTLS_Result gen_one(GTLS_Conn * c, GTLS_Group group, GTLS_KeyShare * shar
     if (*kem_drawn) {
       return GTLS_ERR_INVALID; /* one decapsulation key is kept, for one hybrid share */
     }
+    if (c->mlkem_dk == NULL) {
+      c->mlkem_dk = gcu_allocator_malloc(c->allocator, GSEC_MLKEM768_DK_LEN);
+      if (c->mlkem_dk == NULL) {
+        return GTLS_ERR_OOM;
+      }
+    }
     result = gtls_from_gsec(gsec_mlkem768_keygen(
-        share->pub + kem_at(group, plen), c->sec.mlkem_dk));
+        share->pub + kem_at(group, plen), c->mlkem_dk));
     if (result != GTLS_OK) {
       return result;
     }
@@ -752,7 +769,8 @@ static GTLS_Result hybrid_client_secret(GTLS_Conn * c, GTLS_Group group,
   if (result != GTLS_OK) {
     return result;
   }
-  if (gsec_mlkem768_decaps(c->sec.mlkem_dk, sizeof c->sec.mlkem_dk,
+  if (c->mlkem_dk == NULL ||
+      gsec_mlkem768_decaps(c->mlkem_dk, GSEC_MLKEM768_DK_LEN,
           kx + kem_at(group, plen), ct_len,
           out + kem_at(group, n)) != GSEC_OK) {
     return GTLS_ERR_INTERNAL;
@@ -3228,7 +3246,8 @@ int gtls_conn_secrets_are_wiped(const GTLS_Conn * c) {
   if (c == NULL) {
     return 1;
   }
-  return or_bytes(&c->sec, sizeof c->sec) == 0 && gtls_conn_scratch_is_wiped(c);
+  return or_bytes(&c->sec, sizeof c->sec) == 0 && c->mlkem_dk == NULL &&
+      gtls_conn_scratch_is_wiped(c);
 }
 
 GTLS_Result gtls_conn_debug_transcript(const GTLS_Conn * c, void * out,

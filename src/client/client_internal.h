@@ -255,8 +255,6 @@ typedef struct GTLS_Secrets {
   unsigned char x25519[32];
   unsigned char p256[32];
   unsigned char p384[48];
-  /* A client's ML-KEM-768 decapsulation key, for the hybrid share it sent. */
-  unsigned char mlkem_dk[GSEC_MLKEM768_DK_LEN];
   /* The record layer's keys and the traffic secrets they came from (the
    * latter are what a key update advances). */
   GTLS_RecordKeys rd;
@@ -450,6 +448,11 @@ struct GTLS_Conn {
   unsigned tickets;
 
   GTLS_Secrets sec;
+  /* A client's ML-KEM-768 decapsulation key, GSEC_MLKEM768_DK_LEN bytes, for
+   * the hybrid share it sent: allocated when that share is made, and wiped
+   * and freed wherever the ECDH keys are wiped (gtls_conn_wipe_kx), so a
+   * server, and a client that offers no hybrid, never holds one. */
+  unsigned char * mlkem_dk;
   GTLS_Scratch scratch;       /* see GTLS_Scratch; zero between calls */
   unsigned char * rec_scratch; /* stream: a record's plaintext, GTLS_RECORD_CIPHERTEXT_MAX bytes, allocated when first needed and zero between records */
 

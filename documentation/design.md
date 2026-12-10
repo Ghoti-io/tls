@@ -1793,9 +1793,12 @@ first ECDH group after a hybrid). Two are refused as configurations: a TLS
 1.2-only context with a hybrid in its list. The ML-KEM-1024 and two-hybrid
 tests name groups that are not built.
 
-**Wiped.** The decapsulation key lives with the ECDH private keys in the
-connection's secrets, and is wiped with them: once the ServerHello is read,
-when a HelloRetryRequest replaces the share, on failure and on free. Neither
+**Wiped.** The decapsulation key (2400 bytes) has a block of its own,
+allocated when a client makes a hybrid share, so a server, and a client that
+shares no hybrid, never carries it; a client that cannot allocate it fails
+with `GTLS_ERR_OOM`. It is wiped and freed wherever the ECDH private keys are
+wiped: once the ServerHello is read, when a HelloRetryRequest replaces the
+share, on failure and on free. Neither
 part of the secret has a buffer of its own: the client decapsulates into,
 and computes its ECDH part into, the scratch area that holds an (EC)DHE
 secret, and the server encapsulates into its flight's, each part at its
@@ -2692,7 +2695,7 @@ The hybrid groups' checks, the same way (`testHybrid`; see
 | A hybrid is never a TLS 1.2 curve | `hybrid-under-tls12` | `HybridTls12.AServerNeverPicksAHybridForAServerKeyExchange`, `HybridTls12.AServerWithOnlyHybridsInCommonHasNoTls12Group` |
 | A server that ranks a hybrid first takes only a hybrid share | `hybrid-preferred` | `HybridServerChoice.AServerThatRanksTheHybridFirstRetriesForIt`, `HybridLoopback.AClientThatSharesOnlyX25519IsRetriedIntoTheHybridByADefaultServer` |
 | Both parts of the secret wiped, in each role (the wipe cut to 32 bytes leaves the second part) | `wipe-client-hybrid-partial`, `wipe-server-hybrid-partial` | `HybridClientWipe.*`; `HybridServer.EachGroupsShareAndSecretAreTheDraftsLayout` |
-| The decapsulation key wiped | `wipe-client-mlkem-dk` | `HybridClientWipe.*` |
+| The decapsulation key wiped and freed with the ECDH keys, on failure, and on free; allocated only by a client that shares a hybrid | `wipe-client-mlkem-dk`, `mlkem-dk-wiped-not-freed`, `mlkem-dk-kept-on-failure`, `mlkem-dk-leaked-on-free` | `HybridClientWipe.*`; `HybridDecapsulationKey.*` |
 | A ServerHello in a group the client sent no share for (`share_sent`, now over two shares) | `share-group` | `testNegative` |
 
 `make check-controls` runs all of it (slow: it builds a copy per plant; needs

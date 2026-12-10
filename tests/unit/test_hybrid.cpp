@@ -55,8 +55,17 @@ Bytes handshake_secret_of(const Bytes & shared) {
   return Bytes(hs, hs + 32);
 }
 
+/** The connection, and the decapsulation key's own block while it has one, hold @p needle. */
 bool conn_holds(const GTLS_Conn * c, const Bytes & needle) {
-  return contains(reinterpret_cast<const unsigned char *>(c), sizeof(GTLS_Conn), needle);
+  return contains(reinterpret_cast<const unsigned char *>(c), sizeof(GTLS_Conn), needle) ||
+         (c->mlkem_dk != nullptr && contains(c->mlkem_dk, GSEC_MLKEM768_DK_LEN, needle));
+}
+
+/** The client's decapsulation key, which must be held. */
+Bytes held_dk(const GTLS_Conn * c) {
+  EXPECT_NE(c->mlkem_dk, nullptr);
+  if (c->mlkem_dk == nullptr) return Bytes();
+  return Bytes(c->mlkem_dk, c->mlkem_dk + GSEC_MLKEM768_DK_LEN);
 }
 
 struct Share {
@@ -460,7 +469,8 @@ TEST(HybridClient, ADecapsulationThatFailsIsInternalError) {
     Bytes ch = w.out(GTLS_EPOCH_INITIAL);
     w.drain(GTLS_EPOCH_INITIAL);
     s.accept_hello(ch);
-    w.conn->sec.mlkem_dk[GSEC_MLKEM768_DK_LEN - 64] ^= 1; /* H(ek), the hash check's input */
+    ASSERT_NE(w.conn->mlkem_dk, nullptr);
+    w.conn->mlkem_dk[GSEC_MLKEM768_DK_LEN - 64] ^= 1; /* H(ek), the hash check's input */
     EXPECT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_ERR_INTERNAL) << g;
     EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_INTERNAL_ERROR) << g;
     EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
@@ -509,7 +519,7 @@ TEST(HybridClientRetry, OutOfAHybridIntoAnEcdhGroup) {
   o.hrr_group = GTLS_GROUP_SECP256R1;
   SimServer s(o);
   ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
-  Bytes dk(w.conn->sec.mlkem_dk, w.conn->sec.mlkem_dk + GSEC_MLKEM768_DK_LEN);
+  Bytes dk = held_dk(w.conn);
   Bytes ch = w.out(GTLS_EPOCH_INITIAL);
   w.drain(GTLS_EPOCH_INITIAL);
   s.accept_hello(ch);
@@ -587,7 +597,7 @@ TEST(HybridClientWipe, TheKeyAndBothPartsOfTheSecretAreGoneOnceTheServerHelloIsR
     o.group = g;
     SimServer s(o);
     ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
-    Bytes dk(w.conn->sec.mlkem_dk, w.conn->sec.mlkem_dk + GSEC_MLKEM768_DK_LEN);
+    Bytes dk = held_dk(w.conn);
     EXPECT_TRUE(conn_holds(w.conn, dk)) << "held while it is needed";
     Bytes ch = w.out(GTLS_EPOCH_INITIAL);
     w.drain(GTLS_EPOCH_INITIAL);
@@ -596,6 +606,7 @@ TEST(HybridClientWipe, TheKeyAndBothPartsOfTheSecretAreGoneOnceTheServerHelloIsR
     ASSERT_EQ(s.ecdh_ss.size(), 32u);
     ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
     EXPECT_SCRATCH_WIPED(w.conn);
+    EXPECT_EQ(w.conn->mlkem_dk, nullptr) << g << ": freed with the share";
     EXPECT_FALSE(conn_holds(w.conn, dk)) << g;
     EXPECT_FALSE(conn_holds(w.conn, s.kem_ss)) << g << ": the ML-KEM part";
     EXPECT_FALSE(conn_holds(w.conn, s.ecdh_ss)) << g << ": the ECDH part";
@@ -638,22 +649,112 @@ TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {
       o.group = g;
       SimServer s(o);
       ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
-      needles.push_back(Bytes(w.conn->sec.mlkem_dk, w.conn->sec.mlkem_dk + GSEC_MLKEM768_DK_LEN));
-      Bytes ch = w.out(GTLS_EPOCH_INITIAL);
-      w.drain(GTLS_EPOCH_INITIAL);
-      s.accept_hello(ch);
-      ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
-      needles.push_back(s.kem_ss);
-      needles.push_back(s.ecdh_ss);
+      needles.push_back(held_dk(w.conn));
+      /* Watched from here: the key's own block is freed at the ServerHello. */
       alloc.on_free = [&](const unsigned char * p, size_t n) {
         for (const Bytes & b : needles) {
           if (contains(p, n, b)) found++;
         }
       };
+      Bytes ch = w.out(GTLS_EPOCH_INITIAL);
+      w.drain(GTLS_EPOCH_INITIAL);
+      s.accept_hello(ch);
+      needles.push_back(s.kem_ss);
+      needles.push_back(s.ecdh_ss);
+      ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
     }
     EXPECT_EQ(found, 0) << g;
     EXPECT_EQ(alloc.live, 0);
   }
+}
+
+/* ------------------------------------------ the decapsulation key's block */
+
+TEST(HybridDecapsulationKey, OnlyAClientThatSharesAHybridAllocatesOne) {
+  /* 2400 bytes a connection does not carry unless it needs them. */
+  {
+    TestAlloc alloc;
+    alloc.fail_size = GSEC_MLKEM768_DK_LEN;
+    World w;
+    w.allocator = &alloc.a;
+    std::vector<GTLS_Group> list = {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768};
+    w.cfg.groups = list.data();
+    w.cfg.group_count = list.size();
+    w.build();
+    ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+    EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+    EXPECT_EQ(alloc.fail_size_hits, 0) << "a client that shares no hybrid";
+  }
+  for (unsigned g : {0x11ecu, 0x11ebu}) {
+    TestAlloc alloc;
+    alloc.fail_size = GSEC_MLKEM768_DK_LEN;
+    std::unique_ptr<Cred> cred = ed_cred();
+    Srv s(*cred);
+    s.allocator = &alloc.a;
+    HybridClient cl(g);
+    HelloSpec h = hybrid_hello({g, GTLS_GROUP_X25519}, {{g, cl.share()}});
+    ASSERT_EQ(serve(s, h.build()), GTLS_OK) << g;
+    EXPECT_EQ(gtls_conn_group(s.conn), static_cast<GTLS_Group>(g));
+    EXPECT_EQ(s.conn->mlkem_dk, nullptr);
+    EXPECT_EQ(alloc.fail_size_hits, 0) << g << ": a server, in a hybrid";
+  }
+}
+
+TEST(HybridDecapsulationKey, AClientThatCannotAllocateItFailsWithOom) {
+  TestAlloc alloc;
+  alloc.fail_size = GSEC_MLKEM768_DK_LEN;
+  {
+    World w;
+    w.allocator = &alloc.a;
+    w.build();
+    EXPECT_EQ(gtls_conn_start(w.conn), GTLS_ERR_OOM);
+    EXPECT_EQ(alloc.fail_size_hits, 1);
+    EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
+  }
+  EXPECT_EQ(alloc.live, 0);
+}
+
+TEST(HybridDecapsulationKey, AClientFreedWhileHoldingItLeavesNothing) {
+  TestAlloc alloc;
+  Bytes dk;
+  int found = 0;
+  {
+    World w;
+    w.allocator = &alloc.a;
+    w.build();
+    ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+    dk = held_dk(w.conn);
+    alloc.on_free = [&](const unsigned char * p, size_t n) {
+      if (contains(p, n, dk)) found++;
+    };
+  }
+  EXPECT_EQ(found, 0);
+  EXPECT_EQ(alloc.live, 0) << "the key's block is freed with the connection";
+}
+
+TEST(HybridDecapsulationKey, AClientThatFailsBeforeTheServerHelloFreesIt) {
+  /* A failure that is not at the share: the ServerHello does not parse. */
+  TestAlloc alloc;
+  {
+    World w;
+    w.allocator = &alloc.a;
+    w.build();
+    ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
+    Bytes dk = held_dk(w.conn);
+    void * block = w.conn->mlkem_dk;
+    ASSERT_EQ(alloc.blocks.count(block), 1u);
+    w.drain(GTLS_EPOCH_INITIAL);
+    Bytes junk = {0x02, 0x00, 0x00, 0x02, 0x03, 0x03};
+    EXPECT_NE(w.feed(GTLS_EPOCH_INITIAL, junk), GTLS_OK);
+    EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+    EXPECT_FALSE(conn_holds(w.conn, dk));
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
+    auto it = alloc.blocks.find(block);
+    EXPECT_TRUE(it == alloc.blocks.end() || it->second != GSEC_MLKEM768_DK_LEN)
+        << "its block is released at the failure";
+  }
+  EXPECT_EQ(alloc.live, 0);
 }
 
 /* ------------------------------------------------ the server, both groups */
