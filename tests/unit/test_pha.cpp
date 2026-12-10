@@ -842,6 +842,47 @@ TEST(Pha, TheRequestAsksForStaplesAndTheAnswerMayCarryThem) {
   }
 }
 
+/* Every request this library sends asks for staples, so the refusal of a
+ * staple the request did not ask for (RFC 8446 section 4.4.2:
+ * unsupported_extension, before the chain is judged) is kept for a request
+ * that stopped asking. Here the request's record of having asked is cleared
+ * after it is sent, which no public call can do: the staple is then refused,
+ * and the same answer without one, the control, is taken. */
+TEST(Pha, AStapleARequestThatDidNotAskForIsRefused) {
+  const Bytes staple{1, 0, 0, 5, 0x30, 0x03, 0x0a, 0x01, 0x01};
+  for (int with_staple = 0; with_staple < 2; with_staple++) {
+    SCOPED_TRACE(with_staple);
+    Pha t;
+    t.connect();
+    std::unique_ptr<Dir> sdir = t.server_writes(0);
+    ASSERT_EQ(gtls_conn_request_client_auth(t.S(), GTLS_CLIENT_AUTH_REQUEST), GTLS_OK);
+    const Bytes cr = t.intercept_request(*sdir);
+    ASSERT_EQ(t.S()->cr_status_asked, 1);
+    t.S()->cr_status_asked = 0;
+    Bytes entries;
+    for (const Bytes & c : t.id->chain) {
+      SimServer::put24(entries, static_cast<unsigned>(c.size()));
+      entries.insert(entries.end(), c.begin(), c.end());
+      const Bytes ext = with_staple ? ext_of(GTLS_EXT_STATUS_REQUEST, staple) : Bytes();
+      put16(entries, static_cast<unsigned>(ext.size()));
+      entries.insert(entries.end(), ext.begin(), ext.end());
+    }
+    Bytes body = lp8(context_of(cr));
+    SimServer::put24(body, static_cast<unsigned>(entries.size()));
+    body.insert(body.end(), entries.begin(), entries.end());
+    std::unique_ptr<Dir> cdir = t.client_writes(0);
+    const GTLS_Result r = give(t.S(), cdir->seal(GTLS_CT_HANDSHAKE, hs(GTLS_HS_CERTIFICATE, body)));
+    if (with_staple) {
+      EXPECT_EQ(r, GTLS_ERR_PROTOCOL);
+      expect_failed(t.S(), GTLS_ERR_PROTOCOL, GTLS_ALERT_UNSUPPORTED_EXTENSION);
+      EXPECT_EQ(status_of(t.S()), GTLS_CLIENT_AUTH_REFUSED);
+    } else {
+      EXPECT_EQ(r, GTLS_OK) << t.why();
+      EXPECT_EQ(gtls_conn_failure(t.S()), GTLS_OK) << "the chain was taken; a CertificateVerify is due";
+    }
+  }
+}
+
 TEST(Pha, AChainTheServerDoesNotTrust) {
   Pha t;
   ClientCa other("other", 0x70);
