@@ -1172,6 +1172,89 @@ TEST(ClientFetchScripted, ADelegatedRespondersOwnStatusIsADepthOneWant) {
   EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
 }
 
+/* An indirect CRL whose issuer is a path certificate other than the
+ * leaf's issuer (RFC 5280 section 5.2.5): leaf <- inter1 <- inter2 <- root,
+ * the leaf's distribution point naming inter2 as its cRLIssuer, and the
+ * store holding inter2's indirect CRL, which does not list the leaf. The
+ * check takes inter2 from the path as the list's signer, and inter2's own
+ * status, unchecked, is a depth-1 want about it whose issuer is the root,
+ * two places above the leaf; it was NULL when only the next certificate was
+ * looked at. The root's CRL answers it. */
+TEST(ClientFetchScripted, AnIndirectCrlSignerOnThePathIsADepthOneWantWithItsIssuer) {
+  auto ca = [](const std::string & subject, const std::string & issuer, unsigned char tag,
+                unsigned char signer, unsigned serial, std::vector<Bytes> exts) {
+    CertSpec c;
+    c.subject = subject;
+    c.issuer = issuer;
+    c.key_tag = tag;
+    c.signer_tag = signer;
+    c.ca = true;
+    c.serial = serial;
+    c.extra_exts = std::move(exts);
+    return make_cert(c);
+  };
+  const Bytes inter2 = ca("inter2", "root", 6, 1, 21, {revb::cdp_ext({kRootCrl})});
+  const Bytes inter1 = ca("inter1", "inter2", 5, 6, 22, {});
+  /* cRLDistributionPoints: one DistributionPoint with only cRLIssuer [2],
+   * a directoryName [4] for inter2. */
+  const Bytes cdp = seq({oid(Bytes{0x55, 0x1d, 0x1f}),
+      tlv(0x04, seq({seq({tlv(0xa2, tlv(0xa4, cn_name("inter2")))})}))});
+  CertSpec l;
+  l.subject = "leaf";
+  l.issuer = "inter1";
+  l.key_tag = 3;
+  l.signer_tag = 5;
+  l.dns = "example.test";
+  l.has_eku = true;
+  l.eku_server = true;
+  l.serial = 23;
+  l.extra_exts = {cdp};
+  const Bytes leaf = make_cert(l);
+  /* inter2's CRL, marked indirect by its issuingDistributionPoint (critical,
+   * indirectCRL [4] TRUE), listing nothing. */
+  const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
+  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), Bytes{0x01, 0x01, 0xff},
+      tlv(0x04, seq({tlv(0x84, Bytes{0xff})}))});
+  const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name("inter2"), der_time(kNow - 3600),
+      der_time(kNow + kDay), tlv(0xa0, seq({idp}))});
+  Bytes sig(64);
+  ASSERT_EQ(gsec_ed25519_sign(seed_of(6).data(), tbs.data(), tbs.size(), sig.data()), GSEC_OK);
+  Bytes bits{0x00};
+  bits.insert(bits.end(), sig.begin(), sig.end());
+  const Bytes indirect = seq({tbs, alg, tlv(0x03, bits)});
+
+  Scripted t;
+  t.o.chain = {leaf, inter1, inter2};
+  revb::Store store;
+  store.crl(indirect);
+  t.w.cfg.revocation_store = store.store;
+  t.w.cfg.revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+  ASSERT_EQ(t.to(&SimServer::fin_msg), GTLS_OK);
+  std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.w.conn);
+  const GTLS_RevocationWant * signer = nullptr;
+  for (const GTLS_RevocationWant & x : w) {
+    if (x.depth == 1) {
+      ASSERT_EQ(signer, nullptr) << "one depth-1 want";
+      signer = &x;
+    }
+  }
+  ASSERT_NE(signer, nullptr) << w.size() << " wants";
+  EXPECT_EQ(signer->position, 0u);
+  EXPECT_EQ(Bytes(signer->cert, signer->cert + signer->cert_len), inter2);
+  ASSERT_NE(signer->issuer, nullptr) << "the root, which issued inter2, is on the path";
+  EXPECT_EQ(Bytes(signer->issuer, signer->issuer + signer->issuer_len), t.k.root);
+  ASSERT_EQ(signer->url_count, 1u);
+  EXPECT_EQ(std::string(signer->urls[0].url, signer->urls[0].len), kRootCrl);
+  t.f.fetch(t.w.conn);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.w.conn, t.w.now), GTLS_OK)
+      << result_name(gtls_conn_failure(t.w.conn));
+  ASSERT_TRUE(gtls_conn_is_connected(t.w.conn));
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+  EXPECT_EQ(r.outcome[0].fetched_signer, GTLS_FETCH_ANSWERED);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+}
+
 /* A first run the budget cut short is not suspended: a delegated
  * responder's staple costs two verifications and the budget is one, so the
  * leaf is left unchecked for the limit, and a fetch would be for a check

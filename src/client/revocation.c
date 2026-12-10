@@ -664,27 +664,29 @@ static int http_url(const char * url, size_t len) {
 }
 
 /**
- * The certificate that issued @p cert at depth 1, when it is the path's next
- * one: its subject matches @p cert's issuer under RFC 5280 section 7.1's
- * name comparison.
+ * The certificate that issued @p cert at depth 1: the first path certificate
+ * above @p position whose subject matches @p cert's issuer under RFC 5280
+ * section 7.1's name comparison. A delegated responder's is the next one;
+ * an indirect CRL's signer that is itself on the path (certificate looks for
+ * one among the path's certificates) has its own issuer further up.
  */
 static const GCERT_X509 * depth1_issuer(const RevPath * p, size_t position,
     const unsigned char * cert, size_t cert_len) {
-  const GCERT_X509 * next;
   GCERT_X509 parsed;
+  size_t j;
 
-  if (position + 1u >= p->n) {
-    return NULL;
-  }
-  next = &p->path[position + 1u];
   if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK) {
     return NULL;
   }
-  if (gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, next->subject,
-          next->subject_len) != GCERT_OK) {
-    return NULL;
+  for (j = position + 1u; j < p->n; j++) {
+    const GCERT_X509 * next = &p->path[j];
+
+    if (gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, next->subject,
+            next->subject_len) == GCERT_OK) {
+      return next;
+    }
   }
-  return next;
+  return NULL;
 }
 
 /**

@@ -606,11 +606,13 @@ typedef struct GTLS_RevocationWant {
   const unsigned char * cert;     ///< The certificate the want is about, DER.
   size_t cert_len;
   /**
-   * Its issuer, DER: the next certificate on the path. At depth 1, only when
-   * that certificate issued it; NULL otherwise. A delegated responder always
-   * is, and since this library hands the check no pool of other
-   * certificates, so is every depth-1 certificate it can name; NULL is for
-   * a name that cannot be compared.
+   * Its issuer, DER. At depth 0 the next certificate on the path. At depth
+   * 1 the first path certificate above @p position whose subject is its
+   * issuer's name: for a delegated responder the next one, and for an
+   * indirect CRL's issuer that is itself on the path, that certificate's
+   * own issuer, further up. NULL when no path certificate's subject matches
+   * (a CRL issuer from outside the path, which this library hands the
+   * check no pool for, is never named) or the name cannot be compared.
    */
   const unsigned char * issuer;
   size_t issuer_len;
