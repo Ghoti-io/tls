@@ -551,6 +551,143 @@ TEST(AllocAuthGrowth, TheClientsQueueCannotGrowForItsCertificateVerify) {
   EXPECT_TRUE(gtls_conn_secrets_are_wiped(c));
 }
 
+namespace {
+
+/**
+ * A TestAlloc that lets @p pass allocations of exactly @p size bytes through
+ * and refuses the next one, once (counted in @p hits).
+ */
+struct NthOfSize {
+  TestAlloc inner;
+  GTLS_Allocator a;
+  size_t size = 0;
+  int pass = 0;
+  int hits = 0;
+
+  NthOfSize() {
+    a.ctx = this;
+    a.malloc_fn = [](void * c, size_t n) -> void * {
+      NthOfSize * self = static_cast<NthOfSize *>(c);
+      return self->refuse(n) ? nullptr : self->inner.a.malloc_fn(self->inner.a.ctx, n);
+    };
+    a.calloc_fn = [](void * c, size_t n, size_t m) -> void * {
+      NthOfSize * self = static_cast<NthOfSize *>(c);
+      if (m != 0 && n > SIZE_MAX / m) {
+        return nullptr;
+      }
+      return self->refuse(n * m) ? nullptr : self->inner.a.calloc_fn(self->inner.a.ctx, n, m);
+    };
+    a.realloc_fn = [](void * c, void * p, size_t n) -> void * {
+      NthOfSize * self = static_cast<NthOfSize *>(c);
+      return self->refuse(n) ? nullptr : self->inner.a.realloc_fn(self->inner.a.ctx, p, n);
+    };
+    a.free_fn = [](void * c, void * p) {
+      NthOfSize * self = static_cast<NthOfSize *>(c);
+      self->inner.a.free_fn(self->inner.a.ctx, p);
+    };
+  }
+  bool refuse(size_t n) {
+    if (size == 0 || n != size) {
+      return false;
+    }
+    if (pass > 0) {
+      pass--;
+      return false;
+    }
+    size = 0;
+    hits++;
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST(AllocAuthGrowth, TheTls12ClientsQueueCannotGrowForItsClientKeyExchange) {
+  /* Under TLS 1.2 the client's Certificate and ClientKeyExchange share the
+   * initial queue, which keeps the capacity the ClientHello gave it. The
+   * leaf's subject is lengthened until the Certificate comes within the
+   * smallest ClientKeyExchange (37 bytes, X25519) of the capacity the
+   * Certificate leaves, so the ClientKeyExchange grows the queue to twice
+   * that. The raw transcript the CertificateVerify is signed over holds the
+   * ClientHello and the server's flight besides, and grows the same way, so
+   * it asks for that size first, as it takes in the Certificate: that one is
+   * let through and the queue's refused. The handshake fails with the queue
+   * holding the Certificate alone, and nothing of the client's secrets. A
+   * capacity of at least 2048 keeps the size clear of the buffers the
+   * server's flight is read into. */
+  ClientCa ca("client", 11);
+  const size_t cke = 4u + 1u + 32u;
+  size_t hello_cap = 0;
+  {
+    std::unique_ptr<Cred> probe = ca.leaf();
+    Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+    m.p.ccfg.versions = GTLS_VERSION_TLS12;
+    m.p.scfg.versions = GTLS_VERSION_TLS12;
+    m.identities({probe.get()});
+    ASSERT_EQ(m.p.build(), GTLS_OK);
+    (void)take_all(m.p.c.conn);
+    hello_cap = m.p.c.conn->out[GTLS_EPOCH_INITIAL].cap;
+  }
+  ASSERT_GE(hello_cap, 256u) << "the ClientHello went through the queue";
+  auto grown = [hello_cap](size_t n) {
+    size_t cap = hello_cap;
+    while (cap < n) {
+      cap *= 2;
+    }
+    return cap;
+  };
+  auto certificate = [](const Cred & c) {
+    size_t n = 4u + 3u;
+    for (const Bytes & d : c.chain) {
+      n += 3u + d.size();
+    }
+    return n;
+  };
+  /* Each byte of subject is at least a byte of Certificate, so the search
+   * starts a little short of the size wanted. */
+  const size_t unpadded = certificate(*ca.leaf());
+  const size_t start = unpadded + cke + 16u < 2048u ? 2048u - cke - 16u - unpadded : 0;
+  std::unique_ptr<Cred> id;
+  size_t cert = 0;
+  for (size_t pad = start; pad < start + 4096 && id == nullptr; pad++) {
+    std::unique_ptr<Cred> c = ca.leaf([pad](CertSpec & l) { l.subject += std::string(pad, 's'); });
+    const size_t n = certificate(*c);
+    if (n + cke > grown(n) && grown(n) >= 2048u) {
+      id = std::move(c);
+      cert = n;
+    }
+  }
+  ASSERT_NE(id, nullptr) << "no subject brings the Certificate to the queue's capacity";
+  const size_t cap = grown(cert);
+  NthOfSize alloc;
+  Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+  m.p.ccfg.versions = GTLS_VERSION_TLS12;
+  m.p.scfg.versions = GTLS_VERSION_TLS12;
+  m.identities({id.get()});
+  m.p.allocator = &alloc.a;
+  ASSERT_EQ(m.p.build(), GTLS_OK);
+  GTLS_Conn * c = m.p.c.conn;
+  ASSERT_EQ(give_all(m.p.s.conn, take_all(c), m.p.now), GTLS_OK);
+  ASSERT_EQ(c->out[GTLS_EPOCH_INITIAL].cap, hello_cap);
+  ASSERT_LT(c->raw.buf.cap, 2u * cap) << "the raw transcript has yet to grow to the size refused";
+  const Bytes flight = take_all(m.p.s.conn);
+  alloc.size = 2u * cap;
+  alloc.pass = 1;
+  EXPECT_EQ(give_all(c, flight, m.p.now), GTLS_ERR_OOM);
+  EXPECT_EQ(alloc.pass, 0) << "the raw transcript's growth was let through";
+  EXPECT_EQ(alloc.hits, 1);
+  EXPECT_TRUE(gtls_conn_is_failed(c));
+  EXPECT_EQ(gtls_conn_failure(c), GTLS_ERR_OOM);
+  EXPECT_EQ(gtls_conn_alert(c), GTLS_ALERT_INTERNAL_ERROR);
+  const GTLS_Buf & q = c->out[GTLS_EPOCH_INITIAL];
+  EXPECT_EQ(q.len, cert) << "the Certificate, whole, and nothing of the ClientKeyExchange";
+  ASSERT_GE(q.len, 1u);
+  EXPECT_EQ(q.data[0], GTLS_HS_CERTIFICATE);
+  EXPECT_EQ(q.cap, cap);
+  EXPECT_SCRATCH_WIPED(c);
+  EXPECT_TRUE(gtls_conn_secrets_are_wiped(c));
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

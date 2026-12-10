@@ -549,6 +549,43 @@ TEST(StatusStore, TheParsersLimitIsPassedThrough) {
   EXPECT_EQ(st.report(k.leaf()).held, 1) << "what was held stays";
 }
 
+/* A response the parser reads but the check does not, for more entries
+ * than certificate's bound on them (GCERT_OCSP_SINGLES_DEFAULT, as the store
+ * passes no limits): that LIMIT is passed through too, the report saying
+ * the response could not be used, and what was held stays. */
+TEST(StatusStore, TheChecksLimitIsPassedThrough) {
+  Ed k(true);
+  Store st;
+  const Bytes held = k.leaf_ocsp();
+  ASSERT_EQ(st.set(k.leaf(), k.inter(), held), GTLS_OK);
+  GTLS_Limits lim;
+  gtls_limits_default(&lim);
+  lim.max_status_response_bytes = 1u << 20;
+  GTLS_StatusPolicy p;
+  std::memset(&p, 0, sizeof p);
+  p.limits = &lim;
+  revb::Response r;
+  r.responder_name = "inter";
+  r.signer_tag = 2;
+  r.singles.push_back(revb::single_for(k.inter(), k.leaf()));
+  for (unsigned i = 0; i < GCERT_OCSP_SINGLES_DEFAULT; i++) {
+    revb::Single other = r.singles[0];
+    other.serial = Bytes{0x40, static_cast<unsigned char>(i >> 8), static_cast<unsigned char>(i)};
+    r.singles.push_back(other);
+  }
+  const Bytes big = revb::build(r);
+  GTLS_StatusSetReport rep;
+  EXPECT_EQ(st.set(k.leaf(), k.inter(), big, kNow, &rep, &p), GTLS_ERR_LIMIT);
+  EXPECT_EQ(rep.status, GCERT_REVOCATION_UNUSABLE);
+  EXPECT_EQ(rep.reason, GCERT_REVOCATION_MALFORMED);
+  EXPECT_EQ(rep.must_staple, 1);
+  EXPECT_EQ(st.report(k.leaf()).held, 1) << "what was held stays";
+  EXPECT_EQ(st.stats().bytes, held.size());
+  r.singles.pop_back();
+  EXPECT_EQ(st.set(k.leaf(), k.inter(), revb::build(r), kNow, &rep, &p), GTLS_OK)
+      << "the bound itself is allowed";
+}
+
 /* GTLS_STATUS_STORE_ENTRIES_MAX certificates fit; one more is a limit, and
  * replacing one already held is not. */
 TEST(StatusStore, TheEntryCountBound) {
@@ -1554,6 +1591,28 @@ TEST(StapleChooser, AResponsePastWhatACertificateEntryCarriesIsWithheldUnderTls1
     gtls_staples_release(t.S(), &set);
   }
   gtls_status_release(t.store.s, e);
+}
+
+/* A chain is never longer than GTLS_CERT_MAX certificates: an identity
+ * longer is refused when its context is made, and the Certificate builders
+ * refuse one. The chooser holds to the bound for a longer one all the same
+ * (the server's test seam passes its chain's count as given), and answers
+ * for the first GTLS_CERT_MAX. */
+TEST(StapleChooser, AChainPastTheBoundIsAnsweredForTheBoundOnly) {
+  Staple t(Way::Tls13);
+  ASSERT_EQ(t.store.set(t.k.leaf(), t.k.inter(), t.k.leaf_ocsp()), GTLS_OK);
+  ASSERT_EQ(t.p->build(), GTLS_OK);
+  t.S()->status_asked = 1;
+  std::vector<const unsigned char *> chain(GTLS_CERT_MAX + 1u, t.k.leaf().data());
+  std::vector<size_t> lens(GTLS_CERT_MAX + 1u, t.k.leaf().size());
+  GTLS_StapleSet set;
+  gtls_staples_choose(t.S(), chain.data(), lens.data(), chain.size(), 0, 0, SIZE_MAX / 2, kNow, &set);
+  EXPECT_EQ(set.count, static_cast<size_t>(GTLS_CERT_MAX));
+  EXPECT_EQ(set.report.count, static_cast<size_t>(GTLS_CERT_MAX));
+  for (size_t i = 0; i < GTLS_CERT_MAX; i++) {
+    EXPECT_EQ(set.report.entry[i].outcome, GTLS_STAPLE_SENT) << i;
+  }
+  gtls_staples_release(t.S(), &set);
 }
 
 /* The room the 1.2 chooser keeps for the ServerHello is the bound the

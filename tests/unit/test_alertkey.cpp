@@ -30,7 +30,9 @@
  * resumed one, after a HelloRetryRequest, and with early data accepted
  * (EndOfEarlyData first, under the early key, section 4.5) or rejected.
  * With and without middlebox compatibility mode, which sends the dummy
- * change_cipher_spec once and only once (appendix D.4).
+ * change_cipher_spec once and only once (appendix D.4). And when a step
+ * towards the handshake key cannot be written (EndOfEarlyData, the dummy
+ * record), the alert goes under the key in use.
  */
 
 #include "clientauth.h"
@@ -331,6 +333,141 @@ TEST(AlertKey, ARefusalWithEarlyDataEndsItAndIsSealedUnderTheClientHandshakeKey)
       gtls_session_free(session);
     }
   }
+}
+
+/*
+ * The steps to the handshake key are taken without failing the connection,
+ * and one that cannot be taken leaves the alert under the key in use. With
+ * early data accepted, the client's output is left unread and sized by the
+ * early data so that EndOfEarlyData's record (26 bytes) and the alert's (24)
+ * both pass its capacity, and the growth for EndOfEarlyData is refused: the
+ * message stays queued, nothing of it is written, and the alert, whose
+ * growth succeeds, goes under the early key the server still reads with.
+ */
+TEST(AlertKey, WhenEndOfEarlyDataCannotBeWrittenTheAlertGoesUnderTheEarlyKey) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  Replay rp;
+  TestAlloc alloc;
+  Pair p(*cred);
+  p.keys = {ekey(1)};
+  p.scfg.max_early_data = 4096;
+  p.scfg.anti_replay = &Replay::fn;
+  p.scfg.anti_replay_user = &rp;
+  p.ccfg.max_early_data = 4096;
+  p.allocator = &alloc.a;
+  ASSERT_EQ(p.build(), GTLS_OK);
+  p.run();
+  ASSERT_TRUE(p.connected());
+  GTLS_Session * session = nullptr;
+  ASSERT_GT(gtls_conn_session_count(p.c.conn), 0u);
+  ASSERT_EQ(gtls_conn_session(p.c.conn, 0, &session), GTLS_OK);
+  size_t cap = 0;
+  for (size_t n = 1; n <= 2048 && cap == 0; n++) {
+    ASSERT_EQ(p.again(session), GTLS_OK);
+    const Bytes early = pattern(n, 7);
+    size_t w = 0;
+    ASSERT_EQ(gtls_conn_write_early(p.c.conn, early.data(), early.size(), &w), GTLS_OK);
+    ASSERT_EQ(w, n);
+    const GTLS_Buf & wire = p.c.conn->wire;
+    if (wire.len + 24u > wire.cap) {
+      cap = wire.cap;
+    }
+  }
+  ASSERT_NE(cap, 0u) << "no early data brings the output within an alert of its capacity";
+  const Bytes sent = stream_out(p.c.conn);
+  ASSERT_EQ(give(p.s.conn, sent), GTLS_OK);
+  GTLS_EarlyStatus st = GTLS_EARLY_NONE;
+  (void)gtls_conn_early_status(p.s.conn, &st);
+  ASSERT_EQ(st, GTLS_EARLY_ACCEPTED);
+  const Bytes flight = take(p.s.conn);
+  const Bytes es = read_secret(p.s.conn, GTLS_EPOCH_EARLY);
+  alloc.fail_size = 2u * cap;
+  alloc.fail_size_hits = 0;
+  EXPECT_EQ(give(p.c.conn, cat(flight, bad_record())), GTLS_ERR_MISMATCH);
+  EXPECT_EQ(alloc.fail_size_hits, 1);
+  EXPECT_EQ(gtls_conn_alert(p.c.conn), static_cast<unsigned>(GTLS_ALERT_BAD_RECORD_MAC));
+  const GTLS_Buf & q = p.c.conn->out[GTLS_EPOCH_EARLY];
+  ASSERT_EQ(q.len, 4u) << "EndOfEarlyData stays queued";
+  EXPECT_EQ(q.data[0], GTLS_HS_END_OF_EARLY_DATA);
+  const Bytes out = stream_out(p.c.conn);
+  ASSERT_GT(out.size(), sent.size());
+  EXPECT_EQ(Bytes(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(sent.size())), sent)
+      << "what was written before stays";
+  std::vector<Rec> recs = records(Bytes(out.begin() + static_cast<std::ptrdiff_t>(sent.size()), out.end()));
+  ASSERT_EQ(recs.size(), 1u) << "the alert alone";
+  unsigned inner = 0;
+  Bytes pt;
+  ASSERT_TRUE(open_rec(recs[0], gtls_conn_suite(p.s.conn), es, inner, pt, 1))
+      << "the server's early read key opens the alert, after the one early record";
+  EXPECT_EQ(inner, static_cast<unsigned>(GTLS_CT_ALERT));
+  EXPECT_EQ(pt, (Bytes{2, GTLS_ALERT_BAD_RECORD_MAC}));
+  gtls_session_free(session);
+}
+
+/** A peer policy that refuses, and arms @p alloc to refuse the next allocation of @p size as it does. */
+struct RefuseAndArm {
+  TestAlloc * alloc = nullptr;
+  size_t size = 0;
+  int calls = 0;
+  static int fn(void * user, const GTLS_Conn * conn, const GTLS_PeerChain * peer) {
+    RefuseAndArm * self = static_cast<RefuseAndArm *>(user);
+    (void)conn;
+    (void)peer;
+    self->calls++;
+    self->alloc->fail_size = self->size;
+    self->alloc->fail_size_hits = 0;
+    return 0;
+  }
+};
+
+/*
+ * The same in compatibility mode in a full handshake, where the step is the
+ * dummy change_cipher_spec: the ClientHello is left unread, sized by an
+ * application protocol's name so that the dummy record (6 bytes) passes the
+ * output's capacity, and the peer policy refuses the server's chain after
+ * its Finished, refusing as it does the growth the dummy record asks for.
+ * The dummy record is not written, and not tried again, and the alert goes
+ * in the clear after the ClientHello.
+ */
+TEST(AlertKey, WhenTheDummyChangeCipherSpecCannotBeWrittenTheAlertGoesInTheClear) {
+  TestAlloc alloc;
+  RefuseAndArm policy;
+  std::unique_ptr<Pair> p;
+  std::string proto;
+  size_t cap = 0;
+  for (size_t n = 1; n <= 255 && cap == 0; n++) {
+    proto.assign(n, 'p');
+    p.reset(new Pair(*pki().server_cred));
+    p->ccfg.middlebox_compat = 1;
+    p->ccfg.peer_policy = RefuseAndArm::fn;
+    p->ccfg.peer_policy_user = &policy;
+    p->calpn = {proto.c_str()};
+    p->allocator = &alloc.a;
+    ASSERT_EQ(p->build(), GTLS_OK);
+    (void)stream_out(p->c.conn); /* flushed into the output */
+    const GTLS_Buf & wire = p->c.conn->wire;
+    if (wire.len + 6u > wire.cap) {
+      cap = wire.cap;
+    }
+  }
+  ASSERT_NE(cap, 0u) << "no protocol name brings the ClientHello within a dummy record of the capacity";
+  const Bytes hello = stream_out(p->c.conn);
+  ASSERT_EQ(give(p->s.conn, hello), GTLS_OK);
+  const Bytes flight = take(p->s.conn);
+  policy.alloc = &alloc;
+  policy.size = 2u * cap;
+  EXPECT_EQ(give(p->c.conn, flight), GTLS_ERR_POLICY);
+  EXPECT_EQ(policy.calls, 1);
+  EXPECT_EQ(alloc.fail_size_hits, 1);
+  EXPECT_EQ(p->c.conn->ccs_sent, 1) << "tried once";
+  EXPECT_EQ(gtls_conn_alert(p->c.conn), static_cast<unsigned>(GTLS_ALERT_ACCESS_DENIED));
+  const Bytes out = stream_out(p->c.conn);
+  ASSERT_GT(out.size(), hello.size());
+  EXPECT_EQ(Bytes(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(hello.size())), hello)
+      << "the ClientHello stays";
+  EXPECT_EQ(Bytes(out.begin() + static_cast<std::ptrdiff_t>(hello.size()), out.end()),
+      (Bytes{GTLS_CT_ALERT, 3, 3, 0, 2, 2, GTLS_ALERT_ACCESS_DENIED}))
+      << "the alert alone, in the clear: no dummy record";
 }
 
 }  // namespace
