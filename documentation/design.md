@@ -1507,6 +1507,25 @@ header as additional data, and the outer type says application data
   `gtls_conn_stream_feed` takes no more until it is read.
 - A failed connection discards what it had not yet delivered: `gtls_conn_read`
   returns `GTLS_ERR_FAILED`.
+- **Running out of memory is the result of the call it happened in.** When
+  the allocator returns NULL, the connection fails with `GTLS_ERR_OOM`, its
+  secrets are wiped, and the call that was allocating returns
+  `GTLS_ERR_OOM`; a later feed, read, write or close returns
+  `GTLS_ERR_FAILED`, and `gtls_conn_failure` says `GTLS_ERR_OOM`. That includes
+  `gtls_conn_stream_output`, which turns what the handshake queued into
+  records and so allocates as the output grows: it returns the failure
+  (with whatever was written, an alert if there was room for one) rather
+  than `GTLS_OK` and no bytes. A caller told `GTLS_OK` with nothing to send
+  would wait for the peer, which waits for it, until a deadline of the
+  caller's own. Once the connection has failed, `gtls_conn_stream_output`
+  returns `GTLS_OK` again, so the alert it holds can be sent.
+  `StreamCallSweep` fails each allocation of a handshake (TLS 1.3, TLS 1.3
+  after a HelloRetryRequest, and TLS 1.2), data both ways and a close in
+  turn, and checks every call as it returns: the one that met the failure
+  returns `GTLS_ERR_OOM` and left its connection failed and wiped, no call
+  fails a connection and returns `GTLS_OK`, and nothing leaks. The control
+  `stream-output-flush-swallowed` discards the flush's result in
+  `gtls_conn_stream_output` again, and the sweep fails.
 
 ## What is checked, and the result for each
 

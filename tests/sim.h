@@ -1849,7 +1849,12 @@ struct Client12 {
   Bytes take() {
     const unsigned char * p = nullptr;
     size_t n = 0;
-    EXPECT_EQ(gtls_conn_stream_output(conn, &p, &n), GTLS_OK);
+    GTLS_Result r = gtls_conn_stream_output(conn, &p, &n);
+    if (r != GTLS_OK) {
+      /* Writing the records failed the connection, and the call says so. */
+      EXPECT_TRUE(gtls_conn_is_failed(conn));
+      EXPECT_EQ(r, gtls_conn_failure(conn));
+    }
     EXPECT_SCRATCH_WIPED(conn);
     Bytes out = n == 0 ? Bytes() : Bytes(p, p + n);
     EXPECT_EQ(gtls_conn_stream_consume(conn, n), GTLS_OK);

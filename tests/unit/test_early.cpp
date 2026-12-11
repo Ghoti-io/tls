@@ -1715,7 +1715,7 @@ TEST(EarlyInternal, HandshakeBytesQueuedAtTheEarlyEpochWithoutTheEarlyKeysAreAnI
   ASSERT_EQ(gtls_buf_append(&p.c.conn->out[GTLS_EPOCH_EARLY], "\x05\x00\x00\x00", 4), GTLS_OK);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(p.c.conn, &out, &n), GTLS_OK) << "the output call reports the buffer; the failure is the connection's";
+  EXPECT_EQ(gtls_conn_stream_output(p.c.conn, &out, &n), GTLS_ERR_INTERNAL) << "the flush that failed is the output call's failure";
   expect_failed_with(p.c.conn, GTLS_ERR_INTERNAL, GTLS_ALERT_INTERNAL_ERROR);
 }
 
@@ -2675,7 +2675,7 @@ TEST(EarlyOutput, ACompatibilityRecordAfterAnEarlyClientHelloThatCannotGrowTheOu
   fail_output_growth(alloc, hello_len);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_ERR_OOM) << "the output call reports the growth that failed";
   ASSERT_GE(c->wire.len, hello_len);
   EXPECT_EQ(c->wire.data[0], GTLS_CT_HANDSHAKE);
   failed_for_memory(c, alloc, Bytes(), hello_len);
@@ -2707,7 +2707,7 @@ TEST(EarlyOutput, AnEndOfEarlyDataThatCannotGrowTheOutputFailsTheClient) {
   fail_output_growth(alloc, c->wire.cap);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_ERR_OOM) << "the output call reports the growth that failed";
   /* The alert after the server's Finished goes under the client's handshake
    * key, which the server reads only once early data has ended: the
    * EndOfEarlyData that could not grow the output goes first, the growth

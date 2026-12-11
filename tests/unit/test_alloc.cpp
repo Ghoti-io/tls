@@ -311,6 +311,236 @@ TEST_P(StreamAllocationSweep, FailingEachAllocationLeaksNothingAndIsNeverSilent)
 INSTANTIATE_TEST_SUITE_P(Flows, StreamAllocationSweep, ::testing::Bool(),
     [](const ::testing::TestParamInfo<bool> & info) { return info.param ? "Retry" : "Plain"; });
 
+/* The sweep above asks that some connection reports out-of-memory by the
+ * end. A caller driving the stream needs more: the call whose allocation
+ * failed says so itself. A caller that sees GTLS_OK and no bytes from
+ * gtls_conn_stream_output waits for the peer, which waits for it, and the
+ * connection ends at whatever deadline the caller keeps. Here every call is
+ * checked as it returns: a call during which an allocation failed returns
+ * GTLS_ERR_OOM, its connection failed with it and wiped, and the next call
+ * on that connection is refused. A call never fails a connection and
+ * returns GTLS_OK. */
+
+namespace {
+
+enum class StrictFlow { Plain13, Retry13, Tls12 };
+
+struct StrictRun {
+  bool clean = false;           /* the whole conversation happened */
+  bool failed_here = false;     /* an allocation failed, and its call reported it */
+  std::string where;            /* the call it failed in */
+};
+
+struct StrictDriver {
+  TestAlloc & alloc;
+  Pair & p;
+  StrictRun & out;
+  bool stop = false;
+
+  /**
+   * Check the call just made on @p e: @p before is the allocation count
+   * before it, @p was_failed whether @p e had failed. Ends the run at the
+   * first call that is not OK, after checking how it ended.
+   */
+  void check(Endpoint & e, const char * what, long before, bool was_failed, GTLS_Result r) {
+    const bool hit = alloc.fail_at >= before && alloc.fail_at < alloc.count;
+    if (!was_failed && gtls_conn_is_failed(e.conn)) {
+      EXPECT_NE(r, GTLS_OK) << what << " failed its connection and returned GTLS_OK (allocation "
+                            << alloc.fail_at << ")";
+    }
+    if (hit) {
+      out.failed_here = true;
+      out.where = what;
+      EXPECT_EQ(r, GTLS_ERR_OOM) << "allocation " << alloc.fail_at << " failed inside " << what
+                                 << ", which returned " << gtls_result_string(r);
+    }
+    if (r == GTLS_OK) {
+      return;
+    }
+    stop = true;
+    EXPECT_TRUE(hit) << what << " returned " << gtls_result_string(r) << " with no allocation failed in it";
+    EXPECT_TRUE(gtls_conn_is_failed(e.conn)) << what << " (allocation " << alloc.fail_at << ")";
+    EXPECT_EQ(gtls_conn_failure(e.conn), GTLS_ERR_OOM) << what << " (allocation " << alloc.fail_at << ")";
+    EXPECT_TRUE(gtls_conn_secrets_are_wiped(e.conn)) << what << " (allocation " << alloc.fail_at << ")";
+    /* And it stays failed: the next call is refused, and names nothing new. */
+    size_t w = 0;
+    EXPECT_EQ(gtls_conn_write(e.conn, "x", 1, &w), GTLS_ERR_FAILED) << what;
+    EXPECT_EQ(gtls_conn_failure(e.conn), GTLS_ERR_OOM) << what;
+  }
+
+  /* Each call below is made only while nothing has stopped the run. */
+  void output(Endpoint & e, Bytes & got) {
+    const unsigned char * d = nullptr;
+    size_t n = 0;
+    long before = alloc.count;
+    bool was = gtls_conn_is_failed(e.conn);
+    GTLS_Result r = gtls_conn_stream_output(e.conn, &d, &n);
+    check(e, "gtls_conn_stream_output", before, was, r);
+    if (!stop) {
+      got.assign(d, d + n);
+    }
+  }
+
+  void feed(Endpoint & e, const Bytes & data) {
+    size_t at = 0;
+    while (!stop && at < data.size()) {
+      size_t used = 0;
+      long before = alloc.count;
+      bool was = gtls_conn_is_failed(e.conn);
+      GTLS_Result r = gtls_conn_stream_feed(e.conn, data.data() + at, data.size() - at, p.now, &used);
+      check(e, "gtls_conn_stream_feed", before, was, r);
+      if (used == 0) {
+        break;
+      }
+      at += used;
+    }
+    while (!stop) {
+      unsigned char buf[4096];
+      size_t n = 0;
+      long before = alloc.count;
+      bool was = gtls_conn_is_failed(e.conn);
+      GTLS_Result r = gtls_conn_read(e.conn, buf, sizeof buf, &n);
+      if (r == GTLS_ERR_CLOSED) {
+        EXPECT_FALSE(alloc.fail_at >= before && alloc.fail_at < alloc.count);
+        return;
+      }
+      check(e, "gtls_conn_read", before, was, r);
+      if (stop || n == 0) {
+        return;
+      }
+      e.got.insert(e.got.end(), buf, buf + n);
+    }
+  }
+
+  /** Carry bytes both ways until neither side has any. */
+  void pump() {
+    for (int i = 0; i < 400 && !stop; i++) {
+      size_t moved = 0;
+      for (int dir = 0; dir < 2 && !stop; dir++) {
+        Endpoint & from = dir == 0 ? p.c : p.s;
+        Endpoint & to = dir == 0 ? p.s : p.c;
+        Bytes out_bytes;
+        output(from, out_bytes);
+        if (stop || out_bytes.empty()) {
+          continue;
+        }
+        EXPECT_EQ(gtls_conn_stream_consume(from.conn, out_bytes.size()), GTLS_OK);
+        moved += out_bytes.size();
+        feed(to, out_bytes);
+      }
+      if (moved == 0) {
+        return;
+      }
+    }
+  }
+
+  void write(Endpoint & e, const Bytes & data, size_t len) {
+    size_t at = 0;
+    for (int i = 0; i < 100000 && !stop && at < len; i++) {
+      size_t w = 0;
+      long before = alloc.count;
+      bool was = gtls_conn_is_failed(e.conn);
+      GTLS_Result r = gtls_conn_write(e.conn, data.data() + at, len - at, &w);
+      check(e, "gtls_conn_write", before, was, r);
+      at += w;
+      pump();
+    }
+  }
+
+  void close(Endpoint & e) {
+    long before = alloc.count;
+    bool was = gtls_conn_is_failed(e.conn);
+    GTLS_Result r = gtls_conn_close(e.conn);
+    check(e, "gtls_conn_close", before, was, r);
+    pump();
+  }
+};
+
+StrictRun strict_with_failure_at(long n, TestAlloc & alloc, Cred & cred, StrictFlow flow) {
+  StrictRun out;
+  alloc.count = 0;
+  alloc.fail_at = -1;   /* setup is counted but never fails */
+  Pair p(cred);
+  p.trust.reset(new Trust({cred.root}, &alloc.a));
+  alloc.count = 0;
+  alloc.fail_at = n;
+  p.allocator = &alloc.a;
+  GTLS_Group want = GTLS_GROUP_SECP256R1;
+  if (flow == StrictFlow::Retry13) {
+    p.scfg.groups = &want;
+    p.scfg.group_count = 1;
+  } else if (flow == StrictFlow::Tls12) {
+    p.ccfg.versions = GTLS_VERSION_TLS12;
+    p.scfg.versions = GTLS_VERSION_TLS12;
+  }
+  GTLS_Result r = p.build();
+  if (r != GTLS_OK) {
+    /* Creating and starting: no connection to fail yet, or one that is. */
+    EXPECT_EQ(r, GTLS_ERR_OOM) << "allocation " << n;
+    EXPECT_TRUE(n >= 0 && n < alloc.count) << "build returned " << gtls_result_string(r);
+    out.failed_here = true;
+    out.where = "creation";
+    return out;
+  }
+  StrictDriver d{alloc, p, out};
+  d.pump();
+  if (!d.stop) {
+    EXPECT_TRUE(p.connected()) << "allocation " << n;
+    Bytes data = pattern(40000, 3);
+    d.write(p.c, data, data.size());
+    d.write(p.s, data, 500);
+    if (!d.stop) {
+      d.close(p.c);
+    }
+    if (!d.stop) {
+      d.close(p.s);
+    }
+    out.clean = !d.stop && p.s.got.size() == data.size() && p.c.got.size() == 500 &&
+        gtls_conn_peer_closed(p.s.conn) && gtls_conn_peer_closed(p.c.conn);
+  }
+  return out;
+}
+
+}  // namespace
+
+class StreamCallSweep : public ::testing::TestWithParam<StrictFlow> {};
+
+TEST_P(StreamCallSweep, EachFailedAllocationIsTheErrorOfTheCallItFailedIn) {
+  const StrictFlow flow = GetParam();
+  std::unique_ptr<Cred> cred = ed_cred();
+  TestAlloc probe;
+  StrictRun clean = strict_with_failure_at(-1, probe, *cred, flow);
+  ASSERT_TRUE(clean.clean);
+  EXPECT_EQ(probe.live, 0);
+  const long total = probe.count;
+  ASSERT_GT(total, 20);
+  ASSERT_LT(total, 600);
+  std::map<std::string, int> seen;
+  for (long n = 0; n < total; n++) {
+    TestAlloc alloc;
+    StrictRun r = strict_with_failure_at(n, alloc, *cred, flow);
+    EXPECT_EQ(alloc.live, 0) << "allocation " << n << " of " << total << " leaked";
+    EXPECT_FALSE(r.clean) << "allocation " << n << " failed and nothing noticed";
+    EXPECT_TRUE(r.failed_here) << "allocation " << n << " of " << total << " was never made";
+    seen[r.where]++;
+  }
+  /* The sweep reaches the call this is about: records written as the output
+   * is taken. */
+  EXPECT_GT(seen["gtls_conn_stream_output"], 0);
+  EXPECT_GT(seen["gtls_conn_stream_feed"], 0);
+  EXPECT_GT(seen["gtls_conn_write"], 0);
+  TestAlloc past;
+  StrictRun after = strict_with_failure_at(total, past, *cred, flow);
+  EXPECT_TRUE(after.clean);
+  EXPECT_EQ(past.live, 0);
+}
+
+INSTANTIATE_TEST_SUITE_P(Flows, StreamCallSweep,
+    ::testing::Values(StrictFlow::Plain13, StrictFlow::Retry13, StrictFlow::Tls12),
+    [](const ::testing::TestParamInfo<StrictFlow> & info) {
+      return info.param == StrictFlow::Plain13 ? "Plain" : info.param == StrictFlow::Retry13 ? "Retry" : "Tls12";
+    });
+
 TEST(StreamAllocationSweepControl, AServerContextThatFailsPartwayLeavesNothing) {
   std::unique_ptr<Cred> a = ed_cred("a.test");
   std::unique_ptr<Cred> b = ed_cred("b.test");

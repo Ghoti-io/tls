@@ -1117,15 +1117,21 @@ GTLS_Result gtls_conn_stream_eof(GTLS_Conn * c) {
 
 GTLS_Result gtls_conn_stream_output(GTLS_Conn * c, const unsigned char ** data,
     size_t * len) {
+  GTLS_Result result = GTLS_OK;
+
   if (c == NULL || data == NULL || len == NULL || stream_ready(c) != GTLS_OK) {
     return GTLS_ERR_INVALID;
   }
   if (c->state != GTLS_STATE_FAILED && c->state != GTLS_STATE_NEW) {
-    (void)gtls_stream_flush(c);
+    /* A flush that cannot be done (an allocation refused while a record
+     * is written, say) has failed the connection already, and is this
+     * call's result: a caller told GTLS_OK with nothing to send would wait
+     * for a peer that is waiting for it. */
+    result = gtls_stream_flush(c);
   }
   *data = c->wire.data;
   *len = c->wire.len;
-  return GTLS_OK;
+  return result;
 }
 
 GTLS_Result gtls_conn_stream_consume(GTLS_Conn * c, size_t n) {

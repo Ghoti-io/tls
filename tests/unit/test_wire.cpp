@@ -287,7 +287,7 @@ TEST(WireGrowth, ATls12ChangeCipherSpecTheOutputCannotGrowForFailsTheClient) {
   fail_output_growth(alloc, c->wire.cap);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_ERR_OOM) << "the output call reports the growth that failed";
   failed_for_memory(c, alloc, before, cke);
   EXPECT_EQ(c->wire.data[before.size()], GTLS_CT_HANDSHAKE) << "the ClientKeyExchange went in";
   EXPECT_EQ(c->ccs_sent, 0);
@@ -322,7 +322,7 @@ TEST(WireGrowth, ACompatibilityRecordTheOutputCannotGrowForFailsTheClient) {
   fail_output_growth(alloc, c->wire.cap);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_ERR_OOM) << "the output call reports the growth that failed";
   failed_for_memory(c, alloc, before);
 }
 
@@ -359,7 +359,7 @@ TEST(WireGrowth, ACompatibilityRecordAfterAHelloRetryRequestTheOutputCannotGrowF
   fail_output_growth(alloc, c->wire.cap);
   const unsigned char * out = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_OK);
+  EXPECT_EQ(gtls_conn_stream_output(c, &out, &n), GTLS_ERR_OOM) << "the output call reports the growth that failed";
   failed_for_memory(c, alloc, before);
 }
 

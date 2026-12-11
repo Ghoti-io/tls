@@ -184,6 +184,7 @@ struct Endpoint {
   Bytes got;
   GTLS_Result read_end = GTLS_OK;   /* the last result of gtls_conn_read */
   GTLS_Result feed_result = GTLS_OK; /* the first result of a feed that was not OK */
+  GTLS_Result output_result = GTLS_OK; /* the first result of taking output that was not OK */
   size_t sent = 0;                  /* bytes this end handed to the wire */
   ~Endpoint() {
     gtls_conn_free(conn);
@@ -191,10 +192,19 @@ struct Endpoint {
   }
 };
 
+/**
+ * What @p c has to send. Taking it can fail the connection (a record that
+ * cannot be written), and then the call returns that failure, which is the
+ * connection's; what was written, an alert, is still there.
+ */
 inline Bytes stream_out(GTLS_Conn * c) {
   const unsigned char * p = nullptr;
   size_t n = 0;
-  EXPECT_EQ(gtls_conn_stream_output(c, &p, &n), GTLS_OK);
+  GTLS_Result r = gtls_conn_stream_output(c, &p, &n);
+  if (r != GTLS_OK) {
+    EXPECT_TRUE(gtls_conn_is_failed(c)) << "an output that failed fails the connection";
+    EXPECT_EQ(r, gtls_conn_failure(c));
+  }
   return n == 0 ? Bytes() : Bytes(p, p + n);
 }
 
@@ -336,7 +346,19 @@ struct Pair {
    * for all at once). Returns the bytes carried.
    */
   size_t carry(Endpoint & from, Endpoint & to, size_t chunk) {
-    Bytes out = stream_out(from.conn);
+    /* Taking the output can fail the connection (a record that cannot be
+     * written), and says so; what was written, an alert, still goes. */
+    const unsigned char * op = nullptr;
+    size_t on = 0;
+    GTLS_Result taken = gtls_conn_stream_output(from.conn, &op, &on);
+    if (taken != GTLS_OK) {
+      EXPECT_TRUE(gtls_conn_is_failed(from.conn)) << "an output that failed fails the connection";
+      EXPECT_EQ(taken, gtls_conn_failure(from.conn));
+      if (from.output_result == GTLS_OK) {
+        from.output_result = taken;
+      }
+    }
+    Bytes out = on == 0 ? Bytes() : Bytes(op, op + on);
     EXPECT_SCRATCH_WIPED(from.conn);
     size_t at = 0;
     while (at < out.size()) {
@@ -388,6 +410,7 @@ struct Pair {
     c.got.clear();
     s.got.clear();
     c.feed_result = s.feed_result = GTLS_OK;
+    c.output_result = s.output_result = GTLS_OK;
     offer = session;
     offer_time = at;
     GTLS_Result r = gtls_conn_new(c.ctx, host.data(), host.size(), &c.conn);

@@ -131,10 +131,17 @@ GTLS_API GTLS_Result gtls_conn_stream_eof(GTLS_Conn * conn);
  * Turns whatever the handshake has queued into records first. The pointer is
  * valid until the next call that changes the connection; @p len is 0 when
  * there is nothing. A failed connection keeps its alert here until it is
- * consumed. This always succeeds for a valid connection: whether it failed is
- * ::gtls_conn_is_failed's to say.
+ * consumed, and this returns ::GTLS_OK for it: the call that failed it
+ * reported the failure, and ::gtls_conn_is_failed says it since.
  *
- * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (bad argument, or the message
+ * If turning the queue into records fails (an allocation refused, most
+ * often), the connection fails here with that result, its secrets wiped,
+ * and this call returns it; @p data and @p len still describe whatever
+ * could be written (an alert, if there was room for one).
+ *
+ * @return ::GTLS_OK; the failure the records met (::GTLS_ERR_OOM, or
+ *   ::GTLS_ERR_LIMIT and others the record layer gives), the connection
+ *   failed with it; or ::GTLS_ERR_INVALID (bad argument, or the message
  *   interface was used).
  */
 GTLS_API GTLS_Result gtls_conn_stream_output(GTLS_Conn * conn,
