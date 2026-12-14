@@ -231,6 +231,15 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   either, `GTLS_ERR_NO_COMMON`. The `server_name` is acknowledged (an empty
   extension in EncryptedExtensions) only when the identity used was one whose
   names matched.
+- **What the caller can read of the choice**: `gtls_conn_identity`, the index
+  into the context's list, and `gtls_conn_local_certificate`, that identity's
+  leaf in DER, from the connection's own context. The second exists because an
+  index does not say which list it belongs to once a caller has made a newer
+  context to replace a certificate: a server that checks a request's authority
+  against the certificate its connection presented (RFC 9110 section 7.4) needs
+  the certificate itself. Both answer from the accepted ClientHello on, resumed
+  handshakes included, which send no certificate and are credited to the
+  identity the server name selects.
 - **Server-name settings**, two, both off by default, and both the same
   under TLS 1.2. `strict_server_name` refuses a `server_name` that none of
   the identities' names serves (exactly or by a wildcard) with

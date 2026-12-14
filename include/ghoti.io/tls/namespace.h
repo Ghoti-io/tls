@@ -170,6 +170,7 @@
 #define gtls_conn_hold GHOTIIO_TLS(gtls_conn_hold)
 #define gtls_conn_identity GHOTIIO_TLS(gtls_conn_identity)
 #define gtls_conn_identity_known GHOTIIO_TLS(gtls_conn_identity_known)
+#define gtls_conn_local_certificate GHOTIIO_TLS(gtls_conn_local_certificate)
 #define gtls_conn_illegal GHOTIIO_TLS(gtls_conn_illegal)
 #define gtls_conn_is_connected GHOTIIO_TLS(gtls_conn_is_connected)
 #define gtls_conn_is_failed GHOTIIO_TLS(gtls_conn_is_failed)

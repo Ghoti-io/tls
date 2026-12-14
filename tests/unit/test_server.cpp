@@ -987,6 +987,50 @@ TEST(ServerSni, AccessorsRefuseWhatTheyCannotAnswer) {
   gtls_context_free(ctx);
 }
 
+TEST(ServerSni, TheLocalCertificateIsTheChosenIdentitysLeaf) {
+  std::unique_ptr<Cred> a = ed_cred("a.test");
+  std::unique_ptr<Cred> b = ed_cred("b.test");
+  Srv srv(std::vector<Cred *>{a.get(), b.get()});
+  ASSERT_EQ(srv.build(), GTLS_OK);
+  const unsigned char * der = nullptr;
+  size_t len = 7;
+  EXPECT_EQ(gtls_conn_local_certificate(srv.conn, &der, &len), GTLS_ERR_INVALID)
+      << "nothing chosen yet";
+  EXPECT_EQ(der, nullptr) << "a refusal writes nothing";
+  EXPECT_EQ(len, 7u);
+  HelloSpec h;
+  h.has_sni = true;
+  h.sni = "b.test";
+  ASSERT_EQ(srv.hello(h.build()), GTLS_OK);
+  ASSERT_EQ(gtls_conn_local_certificate(srv.conn, &der, &len), GTLS_OK);
+  EXPECT_EQ(Bytes(der, der + len), b->chain[0])
+      << "the leaf of the identity the server name chose, not the default's";
+  EXPECT_EQ(gtls_conn_local_certificate(nullptr, &der, &len), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_local_certificate(srv.conn, nullptr, &len), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_local_certificate(srv.conn, &der, nullptr), GTLS_ERR_INVALID);
+  /* A record that does not decrypt fails the connection. */
+  Bytes junk(40, 0x5a);
+  EXPECT_NE(gtls_conn_feed(srv.conn, GTLS_EPOCH_HANDSHAKE, junk.data(), junk.size(), srv.now),
+      GTLS_OK);
+  EXPECT_EQ(gtls_conn_local_certificate(srv.conn, &der, &len), GTLS_ERR_FAILED);
+}
+
+TEST(ServerSni, AClientHasNoLocalCertificate) {
+  EmptyTrust trust;
+  GTLS_ContextConfig cfg;
+  gtls_context_config_default(&cfg);
+  cfg.trust = trust.store;
+  GTLS_Context * ctx = nullptr;
+  GTLS_Conn * conn = nullptr;
+  ASSERT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_OK);
+  ASSERT_EQ(gtls_conn_new(ctx, "x", 1, &conn), GTLS_OK);
+  const unsigned char * der = nullptr;
+  size_t len = 0;
+  EXPECT_EQ(gtls_conn_local_certificate(conn, &der, &len), GTLS_ERR_INVALID);
+  gtls_conn_free(conn);
+  gtls_context_free(ctx);
+}
+
 /* -------------------------------------------------------- HelloRetryRequest */
 
 namespace {

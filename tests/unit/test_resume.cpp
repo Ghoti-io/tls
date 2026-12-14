@@ -330,6 +330,28 @@ TEST(Resume, TheServerResumesUnderTheTicketsSuiteWhateverItPrefers) {
   EXPECT_EQ(gtls_conn_suite(n.p.s.conn), static_cast<uint16_t>(GTLS_SUITE_AES_256_GCM_SHA384));
 }
 
+TEST(Resume, AResumedConnectionHasTheChosenIdentitysCertificate) {
+  std::unique_ptr<Cred> first = ed_cred("first.test");
+  std::unique_ptr<Cred> second = ed_cred("second.test");
+  Pair p(std::vector<Cred *>{first.get(), second.get()});
+  p.keys = {tkey(1)};
+  p.host = "second.test";
+  ASSERT_NO_FATAL_FAILURE(run_full(p));
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(h.take(p));
+  Pair again(std::vector<Cred *>{first.get(), second.get()});
+  again.keys = p.keys;
+  again.host = "second.test";
+  again.offer = h.s;
+  ASSERT_NO_FATAL_FAILURE(run_full(again));
+  expect_resumed(again, true);
+  const unsigned char * der = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(gtls_conn_local_certificate(again.s.conn, &der, &len), GTLS_OK);
+  EXPECT_EQ(Bytes(der, der + len), second->chain[0])
+      << "a resumed handshake sends no certificate and still names one";
+}
+
 TEST(Resume, TheMessageInterfaceResumesToo) {
   std::unique_ptr<Cred> cred = ed_cred();
   MessagePair p(*cred);

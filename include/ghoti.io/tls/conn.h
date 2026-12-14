@@ -361,6 +361,27 @@ GTLS_API GTLS_Result gtls_conn_server_name(const GTLS_Conn * conn,
 GTLS_API GTLS_Result gtls_conn_identity(const GTLS_Conn * conn, size_t * index);
 
 /**
+ * @brief The leaf certificate of the identity this connection uses (server
+ * role): the one ::gtls_conn_identity names, from the context the connection
+ * was made from.
+ *
+ * It answers in the states ::gtls_conn_identity answers in, so a resumed
+ * handshake, which sends no Certificate, has one too: that of the identity
+ * chosen for it. A caller that holds several contexts, as one does while
+ * replacing a certificate, reads here the certificate of this connection's,
+ * which the identity's index alone does not say.
+ *
+ * @param der Receives a pointer to the DER encoding, borrowed from the
+ *   connection's context and valid until the connection is freed.
+ * @param len Receives its length in bytes.
+ * @return ::GTLS_OK; ::GTLS_ERR_INVALID before the ClientHello has been
+ *   accepted, for a client connection, or a NULL argument; ::GTLS_ERR_FAILED
+ *   on a failed connection. Nothing is written unless it returns ::GTLS_OK.
+ */
+GTLS_API GTLS_Result gtls_conn_local_certificate(const GTLS_Conn * conn,
+    const unsigned char ** der, size_t * len);
+
+/**
  * @brief 1 when a HelloRetryRequest was answered, or sent.
  *
  * TLS 1.2: always 0, since a HelloRetryRequest means TLS 1.3 and a second

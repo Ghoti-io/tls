@@ -2943,3 +2943,24 @@ GTLS_Result gtls_conn_identity(const GTLS_Conn * c, size_t * index) {
   *index = c->identity_index;
   return GTLS_OK;
 }
+
+GTLS_Result gtls_conn_local_certificate(const GTLS_Conn * c,
+    const unsigned char ** der, size_t * len) {
+  size_t index = 0;
+  GTLS_Result result;
+
+  if (der == NULL || len == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  /* The identity accessor decides which states answer, so that the two can
+   * never disagree about which identity this connection has. */
+  result = gtls_conn_identity(c, &index);
+  if (result != GTLS_OK) {
+    return result;
+  }
+  /* The connection's own context, never one swapped in after it was made:
+   * the context outlives the connection, so the pointer does too. */
+  *der = c->context->identities[index].chain;
+  *len = c->context->identities[index].chain_len[0];
+  return GTLS_OK;
+}

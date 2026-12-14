@@ -149,6 +149,12 @@ TEST(ServerResume12, AGoodTicketGivesTheAbbreviatedFlightAndNoCertificate) {
     size_t index = 9;
     EXPECT_EQ(gtls_conn_identity(t.s.conn, &index), GTLS_OK);
     EXPECT_EQ(index, 0u);
+    const unsigned char * der = nullptr;
+    size_t len = 0;
+    EXPECT_EQ(gtls_conn_local_certificate(t.s.conn, &der, &len), GTLS_OK)
+        << "TLS 1.2, resumed";
+    EXPECT_NE(der, nullptr);
+    EXPECT_GT(len, 0u);
     EXPECT_EQ(gtls_conn_suite(t.s.conn), 0xC02Bu);
   }
 }
