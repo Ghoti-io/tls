@@ -130,6 +130,11 @@ struct GTLS_Context {
   size_t tls12_suite_count;
   unsigned char alpn[GTLS_ALPN_WIRE_MAX];
   size_t alpn_len;
+  /* A server's list under TLS 1.2: alpn without the names that are selected
+   * only under TLS 1.3. Filled when there are any such names. */
+  unsigned char alpn12[GTLS_ALPN_WIRE_MAX];
+  size_t alpn12_len;
+  int alpn12_differs;
   int middlebox_compat;
   GTLS_Limits limits;
   /* A server's tickets. */

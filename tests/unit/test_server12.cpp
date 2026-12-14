@@ -204,6 +204,32 @@ TEST(Server12Flight, AlpnIsChosenAsUnderTls13) {
   }
 }
 
+TEST(Server12Flight, ATls13OnlyProtocolIsNotSelected) {
+  std::unique_ptr<Cred> cred = file_cred("p256");
+  auto answer = [&](std::vector<std::string> offered, std::string * chosen) {
+    StreamSrv s(*cred, GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13);
+    s.alpn = {"h2", "http/1.1"};
+    s.alpn_tls13_only = {"h2"};
+    EXPECT_EQ(s.build(), GTLS_OK);
+    Hello12 h;
+    h.alpn = offered;
+    GTLS_Result result = s.hello(h.build12());
+    const unsigned char * p = nullptr;
+    size_t n = 0;
+    chosen->clear();
+    if (result == GTLS_OK && gtls_conn_alpn(s.conn, &p, &n) == GTLS_OK && n != 0) {
+      chosen->assign(reinterpret_cast<const char *>(p), n);
+    }
+    return result;
+  };
+  std::string chosen;
+  EXPECT_EQ(answer({"h2", "http/1.1"}, &chosen), GTLS_OK);
+  EXPECT_EQ(chosen, "http/1.1") << "h2 is selected only under TLS 1.3 [check: alpn13-under-12]";
+  EXPECT_EQ(answer({"h2"}, &chosen), GTLS_ERR_ALPN) << "nothing else was offered";
+  EXPECT_EQ(answer({}, &chosen), GTLS_OK);
+  EXPECT_EQ(chosen, "");
+}
+
 TEST(Server12Flight, ThisLibrarysClientAcceptsTheFlight) {
   /* The client checks every message of the flight, the signature included,
    * and answers with its own flight; then it waits for the server's

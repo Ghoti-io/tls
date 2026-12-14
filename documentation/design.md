@@ -321,7 +321,11 @@ flight fit the queue a connection holds. What a ClientHello makes it choose:
   in CertificateVerify, that the client listed, and that the key signs.
 - **ALPN**: the first of the server's list that the client offered. Both lists
   present and no overlap is `no_application_protocol`; a client that offered
-  none, or a server with none, gets none.
+  none, or a server with none, gets none. A server may name protocols it
+  selects only under TLS 1.3 (`alpn_tls13_only`); on TLS 1.2 its list is
+  without them, so a client that offered only those is refused. The list is
+  for a protocol whose TLS 1.2 rules this server cannot meet (RFC 9113
+  section 9.2.2 for `h2`), and `tls` does not know which protocols those are.
 
 That is the TLS 1.3 choice; a server with TLS 1.2 enabled that settles on 1.2
 makes [its own](#the-tls-12-server). It refuses, with the

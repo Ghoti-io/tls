@@ -1070,8 +1070,9 @@ static GTLS_Result choose(GTLS_Conn * c, const Offer * o, int second,
 /**
  * The ALPN protocol, for both versions, into c->alpn_selected: the first of
  * the server's list that the client offered, or none for a client that
- * offered none or a server with none. 0 when both lists are present and do
- * not overlap; nothing is failed here.
+ * offered none or a server with none. Under TLS 1.2 the server's list is
+ * without the names it selects only under TLS 1.3. 0 when both lists are
+ * present and do not overlap; nothing is failed here.
  */
 static int select_alpn(GTLS_Conn * c, const Offer * o) {
   const GTLS_Context * x = c->context;
@@ -1079,14 +1080,17 @@ static int select_alpn(GTLS_Conn * c, const Offer * o) {
 
   c->alpn_selected_len = 0;
   if (x->alpn_len != 0 && o->has_alpn) {
+    int narrowed = o->version == 0x0303u && x->alpn12_differs;
+    const unsigned char * list = narrowed ? x->alpn12 : x->alpn;
+    size_t list_len = narrowed ? x->alpn12_len : x->alpn_len;
     size_t off = 0;
 
-    while (off < x->alpn_len && c->alpn_selected_len == 0) {
-      size_t n = x->alpn[off];
+    while (off < list_len && c->alpn_selected_len == 0) {
+      size_t n = list[off];
 
       for (k = 0; k < o->alpn_count; k++) {
-        if (o->alpn[k].len == n && gsec_equal(o->alpn[k].p, x->alpn + off + 1u, n) == GSEC_OK) {
-          memcpy(c->alpn_selected, x->alpn + off + 1u, n);
+        if (o->alpn[k].len == n && gsec_equal(o->alpn[k].p, list + off + 1u, n) == GSEC_OK) {
+          memcpy(c->alpn_selected, list + off + 1u, n);
           c->alpn_selected_len = n;
           break;
         }

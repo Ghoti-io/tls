@@ -78,6 +78,25 @@ int gtls_context_checks_clients(const GTLS_Context * x) {
       (x->client_auth != GTLS_CLIENT_AUTH_NONE || x->post_handshake_auth);
 }
 
+/* Whether two protocol names are the same bytes. */
+static int same_name(const char * a, const char * b) {
+  size_t n = strlen(a);
+
+  return strlen(b) == n && gsec_equal(a, b, n) == GSEC_OK;
+}
+
+/* Whether @p name is one the server selects only under TLS 1.3. */
+static int tls13_only(const GTLS_ContextConfig * config, const char * name) {
+  size_t i;
+
+  for (i = 0; i < config->alpn_tls13_only_count; i++) {
+    if (config->alpn_tls13_only[i] != NULL && same_name(config->alpn_tls13_only[i], name)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 void gtls_context_config_default(GTLS_ContextConfig * config) {
   if (config == NULL) {
     return;
@@ -968,6 +987,8 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
   }
   if ((config->alpn == NULL && config->alpn_count != 0) ||
+      (config->alpn_tls13_only == NULL && config->alpn_tls13_only_count != 0) ||
+      (config->role == GTLS_ROLE_CLIENT && config->alpn_tls13_only_count != 0) ||
       (config->suites == NULL && config->suite_count != 0) ||
       (config->groups == NULL && config->group_count != 0) ||
       (config->sig_algs == NULL && config->sig_alg_count != 0) ||
@@ -1231,6 +1252,23 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     c->alpn[c->alpn_len++] = (unsigned char)n;
     memcpy(c->alpn + c->alpn_len, config->alpn[i], n);
     c->alpn_len += n;
+    if (!tls13_only(config, config->alpn[i])) {
+      c->alpn12[c->alpn12_len++] = (unsigned char)n;
+      memcpy(c->alpn12 + c->alpn12_len, config->alpn[i], n);
+      c->alpn12_len += n;
+    }
+  }
+  for (i = 0; i < config->alpn_tls13_only_count; i++) {
+    const char * only = config->alpn_tls13_only[i];
+    size_t j = 0;
+
+    while (j < config->alpn_count && only != NULL && !same_name(config->alpn[j], only)) {
+      j++;
+    }
+    if (only == NULL || j == config->alpn_count) {
+      goto invalid;
+    }
+    c->alpn12_differs = 1;
   }
   if (config->role == GTLS_ROLE_SERVER || config->identity_count != 0 ||
       config->chain != NULL || config->chain_lens != NULL || config->chain_count != 0 ||

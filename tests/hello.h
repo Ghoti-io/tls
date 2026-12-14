@@ -178,6 +178,7 @@ struct Srv {
   std::vector<Cred *> creds;
   GTLS_ContextConfig cfg;
   std::vector<const char *> alpn;
+  std::vector<const char *> alpn_tls13_only;
   std::vector<std::vector<const char *>> names;
   std::vector<std::vector<const void *>> chains;
   std::vector<std::vector<size_t>> chain_lens;
@@ -205,6 +206,10 @@ struct Srv {
     if (!alpn.empty()) {
       cfg.alpn = alpn.data();
       cfg.alpn_count = alpn.size();
+    }
+    if (!alpn_tls13_only.empty()) {
+      cfg.alpn_tls13_only = alpn_tls13_only.data();
+      cfg.alpn_tls13_only_count = alpn_tls13_only.size();
     }
     chains.assign(creds.size(), {});
     chain_lens.assign(creds.size(), {});
@@ -300,6 +305,7 @@ struct StreamSrv {
   std::vector<Cred *> creds;
   GTLS_ContextConfig cfg;
   std::vector<const char *> alpn;
+  std::vector<const char *> alpn_tls13_only;
   std::vector<std::vector<const char *>> names;
   std::vector<std::vector<const void *>> chains;
   std::vector<std::vector<size_t>> chain_lens;
@@ -336,6 +342,10 @@ struct StreamSrv {
     if (!alpn.empty()) {
       cfg.alpn = alpn.data();
       cfg.alpn_count = alpn.size();
+    }
+    if (!alpn_tls13_only.empty()) {
+      cfg.alpn_tls13_only = alpn_tls13_only.data();
+      cfg.alpn_tls13_only_count = alpn_tls13_only.size();
     }
     chains.assign(creds.size(), {});
     chain_lens.assign(creds.size(), {});

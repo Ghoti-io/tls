@@ -99,6 +99,9 @@ stream-ccs-before-retry	src/client/stream.c	if (c->role == GTLS_ROLE_CLIENT \&\&
 key-update-answer	src/client/stream.c	if (request == 1u \&\& !c->ku_answer_queued \&\& !c->local_closed) {	if (0) {	testStream
 key-update-limit	src/client/stream.c	if (c->sec.wr.seq + 1u >= c->sec.wr.limit) {	if (0) {	testStream
 bad-record-mac-alert	src/client/stream.c	return gtls_conn_fail(c, result, GTLS_ALERT_BAD_RECORD_MAC);	return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);	testStream
+alpn13-ignored	src/server/server.c	int narrowed = o->version == 0x0303u \&\& x->alpn12_differs;	int narrowed = 0;	testServer12	Server12Flight.ATls13OnlyProtocolIsNotSelected
+alpn13-applied-to-13	src/server/server.c	int narrowed = o->version == 0x0303u \&\& x->alpn12_differs;	int narrowed = x->alpn12_differs;	testServer	ServerAlpn.ATls13OnlyProtocolIsSelectedUnderTls13
+alpn13-unknown-name-accepted	src/client/context.c	if (only == NULL \|\| j == config->alpn_count) {	if (only == NULL) {	testServer	ServerAlpn.ATls13OnlyNameMustBeInTheList
 server-alpn-overlap	src/server/server.c	    if (c->alpn_selected_len == 0) {\n      return 0;\n    }	    if (0) {\n      return 0;\n    }	testServer
 local-certificate-default-identity	src/server/server.c	*der = c->context->identities[index].chain;\n  *len = c->context->identities[index].chain_len[0];	*der = c->context->identities[c->context->default_identity].chain;\n  *len = c->context->identities[c->context->default_identity].chain_len[0];	testServer	ServerSni.TheLocalCertificateIsTheChosenIdentitysLeaf
 local-certificate-before-choice	src/server/server.c	  result = gtls_conn_identity(c, \&index);	  result = gtls_conn_identity(c, \&index);\n  if (result == GTLS_ERR_INVALID \&\& c != NULL \&\& c->role == GTLS_ROLE_SERVER) {\n    index = c->identity_index;\n    result = GTLS_OK;\n  }	testServer	ServerSni.TheLocalCertificateIsTheChosenIdentitysLeaf
@@ -123,7 +126,7 @@ key-update-own-request-not-answer	src/client/stream.c	  if (request == 0u) {\n  
 key-update-answer-sent	src/client/stream.c	      if (c->ku_queued == 0) {\n        c->ku_answer_queued = 0;\n      }	      if (0) {\n        c->ku_answer_queued = 0;\n      }	testStream	KeyUpdate.RequestsReadBeforeTheAnswerGoesOutGetOneAnswerAndEachReadAloneGetsItsOwn
 server-alert-key	src/client/stream.c	(c->state == GTLS_STATE_CONNECTED \|\| c->state == GTLS_STATE_S_WAIT_FIN \|\|\n          c->state == GTLS_STATE_S_WAIT_EOED \|\| c->state == GTLS_STATE_S_WAIT_CERT \|\|\n          c->state == GTLS_STATE_S_WAIT_CV)) {	(c->state == GTLS_STATE_CONNECTED \|\| c->state == GTLS_STATE_S_WAIT_FIN \|\|\n          c->state == GTLS_STATE_S_WAIT_CERT \|\|\n          c->state == GTLS_STATE_S_WAIT_CV)) {	testEarly	EarlyClose.*
 client-dummy-record	src/client/stream.c	if (c->role == GTLS_ROLE_CLIENT \&\& c->context->middlebox_compat) {	if (0) {	testEdges
-alpn-bytes	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(o->alpn[k].p, x->alpn + off + 1u, n) == GSEC_OK	o->alpn[k].len == n	testEdges
+alpn-bytes	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(o->alpn[k].p, list + off + 1u, n) == GSEC_OK	o->alpn[k].len == n	testEdges
 alpn-length	src/server/server.c	o->alpn[k].len == n \&\& gsec_equal(	gsec_equal(	testEdges
 retry-suites	src/server/server.c	gsec_equal(first.suites, o->ch.suites, first.suites_len) != GSEC_OK \|\|	0 \|\|	testEdges
 retry-extension-bytes	src/server/server.c	a->len != b->len \|\| gsec_equal(a->data, b->data, a->len) != GSEC_OK	a->len != b->len	testEdges

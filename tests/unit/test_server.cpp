@@ -888,6 +888,28 @@ TEST(ServerAlpn, AClientThatOfferedNoneGetsNone) {
   EXPECT_FALSE(ee.has_alpn);
 }
 
+TEST(ServerAlpn, ATls13OnlyProtocolIsSelectedUnderTls13) {
+  One t;
+  t.srv.alpn = {"h2", "http/1.1"};
+  t.srv.alpn_tls13_only = {"h2"};
+  ASSERT_EQ(t.srv.build(), GTLS_OK);
+  HelloSpec h;
+  h.alpn = {"http/1.1", "h2"};
+  ASSERT_EQ(t.srv.hello(h.build()), GTLS_OK);
+  const unsigned char * p = nullptr;
+  size_t n = 0;
+  ASSERT_EQ(gtls_conn_alpn(t.srv.conn, &p, &n), GTLS_OK);
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(p), n), "h2")
+      << "the list is narrowed under TLS 1.2 only [check: alpn13-under-13]";
+}
+
+TEST(ServerAlpn, ATls13OnlyNameMustBeInTheList) {
+  One t;
+  t.srv.alpn = {"http/1.1"};
+  t.srv.alpn_tls13_only = {"h2"};
+  EXPECT_EQ(t.srv.build(), GTLS_ERR_INVALID) << "[check: alpn13-unknown-name]";
+}
+
 TEST(ServerAlpn, AServerWithNoListSelectsNothingWhateverTheClientOffers) {
   One t;
   ASSERT_EQ(t.srv.build(), GTLS_OK);

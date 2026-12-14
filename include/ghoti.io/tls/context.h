@@ -615,6 +615,20 @@ typedef struct GTLS_ContextConfig {
   const GCERT_TrustStore * trust;
   const char * const * alpn;      ///< Protocol names, in preference order; NUL-terminated, 1 to 255 bytes each. A client offers them; a server picks the first that the client offered.
   size_t alpn_count;              ///< Length of @p alpn. Default 0: none offered, or none selected.
+  /**
+   * The names of @p alpn a server selects only under TLS 1.3. On a
+   * connection that negotiates TLS 1.2 the server selects as though these
+   * were not in its list: the next of its list that the client offered, and
+   * `no_application_protocol` when a client that offered any finds none. A
+   * client that offers no list is served with none selected, as always. For
+   * a protocol whose TLS 1.2 requirements this server does not meet, such as
+   * `h2` without a suite RFC 9113 section 9.2.2 requires. Each name must be
+   * one of @p alpn's, and a client's context refuses the list
+   * (::GTLS_ERR_INVALID either way), so that it cannot be set and do
+   * nothing by a misspelling.
+   */
+  const char * const * alpn_tls13_only;
+  size_t alpn_tls13_only_count;   ///< Length of @p alpn_tls13_only. Default 0.
   const GTLS_Suite * suites;      ///< The TLS 1.3 suites, in preference order (a server's order wins). Default: AES-128-GCM, ChaCha20-Poly1305, AES-256-GCM. A context without TLS 1.3 refuses a list (::GTLS_ERR_INVALID) rather than ignoring it; TLS 1.2's are ::tls12_suites.
   size_t suite_count;             ///< Length of @p suites.
   /**
