@@ -81,6 +81,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import interop as base  # noqa: E402
+import lifetime  # noqa: E402
 
 ROOT = base.ROOT
 ENGINE = base.ENGINE
@@ -101,6 +102,9 @@ GO_IMAGE = ("docker.io/library/golang:1.27.4-trixie"
             "@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee")
 
 MAX_WORKERS = 4         # the runner's own concurrency, at most
+# The most a container lives, enforced inside it (lifetime.py): far past a
+# whole run of the runner, so it ends only a container nothing else will.
+LIFETIME = 4 * 3600
 PASS_FLOOR = 954          # tests that must pass; --anchors holds it equal to results.txt's count
 RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
 UNKNOWN_FLAG = "a flag this shim does not know"
@@ -348,13 +352,12 @@ def podman(mounts, workdir, env, argv):
     """A command in the Go image, with the network off, as the calling user."""
     as_user = (["--userns=keep-id"] if ENGINE_KIND == "podman"
                else ["--user", "%d:%d" % (os.getuid(), os.getgid())])
-    cmd = [ENGINE, "run", "--rm", "--network", "none"] + as_user + [
-           "--security-opt", "label=disable", "-w", workdir]
+    opts = ["--network", "none"] + as_user + ["--security-opt", "label=disable", "-w", workdir]
     for path, mode in mounts:
-        cmd += ["-v", "%s:%s:%s" % (path, path, mode)]
+        opts += ["-v", "%s:%s:%s" % (path, path, mode)]
     for k, v in env.items():
-        cmd += ["-e", "%s=%s" % (k, v)]
-    return cmd + [GO_IMAGE] + argv
+        opts += ["-e", "%s=%s" % (k, v)]
+    return lifetime.command(ENGINE, GO_IMAGE, argv, LIFETIME, opts)
 
 
 def build_runner():

@@ -126,6 +126,8 @@ import tempfile
 import threading
 import time
 
+import lifetime
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 PKI = os.path.join(ROOT, "tests", "data", "pki")
@@ -139,6 +141,9 @@ IMAGE = os.environ.get("GHOTI_TLS_ORACLE_IMAGE",
                        "localhost/ghoti-certificate-oracle-openssl:3.5.7")
 PIN = "OpenSSL 3.5.7"
 CASE_TIMEOUT = 40
+# The most any container lives, enforced inside it (lifetime.py): far past the
+# longest a case keeps one, so it ends only a container nothing else will.
+LIFETIME = 600
 POPULATION_FLOOR = 379   # cases a full run must have run
 PASS_FLOOR = 304         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
@@ -943,7 +948,8 @@ def population12_server():
 def engine_ok():
     if shutil.which(ENGINE) is None:
         return "no container engine (%s)" % ENGINE
-    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "openssl-version"], capture_output=True, text=True)
+    r = subprocess.run(lifetime.command(ENGINE, IMAGE, ["openssl-version"], LIFETIME),
+                       capture_output=True, text=True)
     if r.returncode != 0 or r.stdout.strip() != PIN:
         return ("the reference did not report %r: rc %d, stdout %r, stderr %r. Build the image with `make "
                 "oracle-build` in libs/certificate." % (PIN, r.returncode, r.stdout.strip(), r.stderr.strip()[:200]))
@@ -1604,8 +1610,8 @@ def run_case(case, echo, pems, tmp):
             srv.remove("-rev")   # s_server reads what is typed only when it is not reversing lines
         srv += theirs_auth_args(case) + case.theirs_extra
         typed = bool(case.theirs_input)
-        cmd = [ENGINE, "run"] + (["-i"] if typed else []) + ["--rm", "--name", name, "--network", "host", "-v",
-                                                            mount, IMAGE] + srv
+        cmd = lifetime.command(ENGINE, IMAGE, srv, LIFETIME,
+                               (["-i"] if typed else []) + ["--network", "host", "-v", mount], name)
         theirs_out = os.path.join(tmp, "theirs.out")
         typist = None
         if typed:
@@ -1720,8 +1726,8 @@ def run_case(case, echo, pems, tmp):
             steps += [("K", text_seen("KEYUPDATE")), ("again", line_seen("again"))]
         steps += [(line, text_seen(ready)) for line, ready in case.theirs_input]
         extra_mount = ["-v", "%s:/work:z" % tmp] if case.resume else []
-        typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount] +
-                        extra_mount + [IMAGE] + cli)
+        typist = Typist(lifetime.command(ENGINE, IMAGE, cli, LIFETIME,
+                                         ["-i", "--network", "host", "-v", mount] + extra_mount, name))
         type_and_wait(typist, steps)
         r = subprocess.CompletedProcess(cli, 0, typist.finish(), "")
         try:
@@ -1799,8 +1805,9 @@ def run_rev_case(case, echo, pems, tmp):
         theirs_out = os.path.join(tmp, "theirs.out")
         so, se = open_streams(theirs_out)
         with so, se:
-            proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount, IMAGE]
-                                    + srv, stdout=so, stderr=se, text=True)
+            proc = subprocess.Popen(lifetime.command(ENGINE, IMAGE, srv, LIFETIME,
+                                                     ["--network", "host", "-v", mount], name),
+                                    stdout=so, stderr=se, text=True)
         try:
             if not wait_listening(port, proc):
                 return Outcome(False, "OpenSSL s_server did not start listening")
@@ -1866,8 +1873,9 @@ def run_rev_case(case, echo, pems, tmp):
             if case.rev_resume:
                 cli += ["-sess_out", "/work/sess.pem"] if n == 1 else ["-sess_in", "/work/sess.pem"]
             cli += case.theirs_extra
-            typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
-                             "-v", "%s:/work:z" % tmp, IMAGE] + cli)
+            typist = Typist(lifetime.command(ENGINE, IMAGE, cli, LIFETIME,
+                                             ["-i", "--network", "host", "-v", mount, "-v", "%s:/work:z" % tmp],
+                                             name))
             type_and_wait(typist, [("hello", line_seen("hello"))])
             results.append(typist.finish())
         try:
@@ -1931,8 +1939,8 @@ def run_resume_case(case, echo, pems, tmp):
             if case.suite12:
                 srv += ["-cipher", SUITES12[case.suite12][0]]
             srv += theirs_auth_args(case) + case.theirs_extra
-            cmd = [ENGINE, "run"] + (["-i"] if case.early else []) + ["--rm", "--name", name, "--network", "host",
-                                                                      "-v", mount, IMAGE] + srv
+            cmd = lifetime.command(ENGINE, IMAGE, srv, LIFETIME,
+                                   (["-i"] if case.early else []) + ["--network", "host", "-v", mount], name)
             so, se = open_streams(out)
             with so, se:
                 return subprocess.Popen(cmd, stdin=subprocess.PIPE if case.early else None, stdout=so,
@@ -2050,8 +2058,9 @@ def run_resume_case(case, echo, pems, tmp):
                 cli += ([] if case.no_session else ["-sess_in", "/work/sess.pem"]) + ["-trace"]
             if case.early and n > 1:
                 cli += ["-early_data", "/work/early.txt"]
-            typist = Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
-                             "-v", "%s:/work:z" % tmp, IMAGE] + cli)
+            typist = Typist(lifetime.command(ENGINE, IMAGE, cli, LIFETIME,
+                                             ["-i", "--network", "host", "-v", mount, "-v", "%s:/work:z" % tmp],
+                                             name))
             # This server sends its tickets right after the handshake, so by the time the echo is back
             # s_client has read them and saved the session: the echo is the readiness for both.
             type_and_wait(typist, [("hello", line_seen("hello"))])
@@ -2094,9 +2103,10 @@ def get_session(case, pems, tmp):
     sname = container_name()
     cname = container_name()
     mounts = ["-v", "%s:/pki:ro,z" % pems, "-v", "%s:/work:z" % tmp]
-    srv = [ENGINE, "run", "-i", "--rm", "--name", sname, "--network", "host"] + mounts + [IMAGE,
-           "openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", "/pki/%s-leaf.pem" % case.kind,
-           "-key", "/pki/%s-key.pem" % case.kind, "-naccept", "1", "-early_data", "-ign_eof"]
+    srv = lifetime.command(ENGINE, IMAGE, [
+        "openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", "/pki/%s-leaf.pem" % case.kind,
+        "-key", "/pki/%s-key.pem" % case.kind, "-naccept", "1", "-early_data", "-ign_eof"],
+        LIFETIME, ["-i", "--network", "host"] + mounts, sname)
     out = os.path.join(tmp, "ticket-server.out")
     so, se = open_streams(out)
     with so, se:
@@ -2105,10 +2115,10 @@ def get_session(case, pems, tmp):
     try:
         if not wait_listening(port, proc):
             return "the ticket-issuing s_server did not start: " + read_streams(out)[:200].replace("\n", " ")
-        cli = [ENGINE, "run", "-i", "--rm", "--name", cname, "--network", "host"] + mounts + [IMAGE,
-               "openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
-               "-servername", case.server_name, "-verify_return_error", "-no_ign_eof", "-tls1_3",
-               "-sess_out", "/work/sess.pem"]
+        cli = lifetime.command(ENGINE, IMAGE, [
+            "openssl", "s_client", "-connect", "127.0.0.1:%d" % port, "-CAfile", "/pki/%s-ca.pem" % case.kind,
+            "-servername", case.server_name, "-verify_return_error", "-no_ign_eof", "-tls1_3",
+            "-sess_out", "/work/sess.pem"], LIFETIME, ["-i", "--network", "host"] + mounts, cname)
         # The session is saved when its ticket arrives, after the handshake: wait for the saved
         # session (s_client writes it whole from its callback and prints nothing), not a delay.
         saved = os.path.join(tmp, "sess.pem")

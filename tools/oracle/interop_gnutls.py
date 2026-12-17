@@ -79,6 +79,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import interop as base  # noqa: E402  (the OpenSSL harness: its sockets, PEMs, parsing and plants)
+import lifetime  # noqa: E402
 
 ROOT = base.ROOT
 PKI = base.PKI
@@ -508,7 +509,8 @@ def images_problems(name):
 def engine_ok():
     if shutil.which(ENGINE) is None:
         return "no container engine (%s)" % ENGINE
-    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "gnutls-version"], capture_output=True, text=True)
+    r = subprocess.run(lifetime.command(ENGINE, IMAGE, ["gnutls-version"], base.LIFETIME),
+                       capture_output=True, text=True)
     if r.returncode != 0 or r.stdout.strip() != PIN:
         return ("the reference did not report %r (it said %r, rc %d, stderr %r). Build the image with `make "
                 "oracle-build-gnutls`." % (PIN, r.stdout.strip(), r.returncode, r.stderr.strip()[:200]))
@@ -553,8 +555,9 @@ def run_rev_case(case, echo, pems):
         try:
             so, se = base.open_streams(path)
             with so, se:
-                proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount,
-                                         IMAGE] + srv, stdout=so, stderr=se)
+                proc = subprocess.Popen(lifetime.command(ENGINE, IMAGE, srv, base.LIFETIME,
+                                                         ["--network", "host", "-v", mount], name),
+                                        stdout=so, stderr=se)
             try:
                 if not base.wait_listening(port, proc):
                     return Outcome(False, "gnutls-serv did not start listening")
@@ -599,8 +602,9 @@ def run_rev_case(case, echo, pems):
         cli = ["gnutls-cli", "-V", "-p", str(port), "--x509cafile", "/pki/rev-root.pem",
                "--sni-hostname", base.REV_NAME, "--verify-hostname", base.REV_NAME, "--priority", case.priority,
                "--save-ocsp", "/work/saved.der"] + case.theirs + ["127.0.0.1"]
-        typist = base.Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
-                              "-v", "%s:/work:z" % work, IMAGE] + cli)
+        typist = base.Typist(lifetime.command(ENGINE, IMAGE, cli, base.LIFETIME,
+                                              ["-i", "--network", "host", "-v", mount, "-v", "%s:/work:z" % work],
+                                              name))
         pat = re.compile(r"Simple Client Mode:[\s\S]*Received\[\d+\]: hello")
         base.type_and_wait(typist, [("hello", lambda t: pat.search(t) is not None)])
         theirs = typist.finish()
@@ -671,8 +675,9 @@ def run_case(case, echo, pems):
         try:
             so, se = base.open_streams(path)
             with so, se:
-                proc = subprocess.Popen([ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", mount,
-                                         IMAGE] + srv, stdout=so, stderr=se)
+                proc = subprocess.Popen(lifetime.command(ENGINE, IMAGE, srv, base.LIFETIME,
+                                                         ["--network", "host", "-v", mount], name),
+                                        stdout=so, stderr=se)
             try:
                 if not base.wait_listening(port, proc):
                     return Outcome(False, "gnutls-serv did not start listening")
@@ -734,8 +739,8 @@ def run_case(case, echo, pems):
         if case.pha:
             cli += ["--post-handshake-auth"]
         cli += case.theirs + ["127.0.0.1"]
-        typist = base.Typist([ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v", mount,
-                              IMAGE] + cli)
+        typist = base.Typist(lifetime.command(ENGINE, IMAGE, cli, base.LIFETIME,
+                                              ["-i", "--network", "host", "-v", mount], name))
 
         def received(word):
             pat = re.compile(r"Simple Client Mode:[\s\S]*Received\[\d+\]: %s" % re.escape(word))

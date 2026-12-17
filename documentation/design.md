@@ -2797,6 +2797,15 @@ four damage what is sent, and five remove a check or a rule (the ALPN failure,
 the `supported_versions` check, the no-common-scheme refusal, the plaintext-alert
 rule, the identity choice).
 
+The container engine, not the gate, owns a running reference, so a gate that is
+killed would leave it running. Each container therefore runs with `--init`,
+its command under `timeout --signal=KILL`, and `tools/oracle/lifetime.py`
+removes by name the ones a gate registered when it exits or gets SIGTERM or
+SIGINT. `make test` checks without an engine that the two safeguards' plants
+still apply; `make check-container-lifetime` kills a harness holding a
+container, requires the container to go, and removes each safeguard in turn to
+see that control fail.
+
 **TLS 1.2 is in the population for this library's client**, against
 `s_server -tls1_2`: each of the six suites, each group, each signature scheme
 on the key kind it needs (PKCS#1 among them, and ECDSA with SHA-256 from a

@@ -53,7 +53,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
-from interop import ENGINE, IMAGE, PIN, PKI, der_to_pem, free_port, wait_listening  # noqa: E402
+from interop import ENGINE, IMAGE, LIFETIME, PIN, PKI, der_to_pem, free_port, wait_listening  # noqa: E402
+import lifetime  # noqa: E402
 
 OUT = os.path.join(ROOT, "tests", "data", "trace12")
 
@@ -145,8 +146,8 @@ def record(code, pems, work):
            "-naccept", "1", "-rev", "-keylogfile", "/work/server.keylog"]
     srv_out = os.path.join(work, "server.out")
     with open(srv_out, "w") as so:
-        server = subprocess.Popen([ENGINE, "run", "--rm", "--name", sname, "--network", "host"]
-                                  + mounts + [IMAGE] + srv, stdout=so, stderr=subprocess.STDOUT)
+        server = subprocess.Popen(lifetime.command(ENGINE, IMAGE, srv, LIFETIME, ["--network", "host"] + mounts,
+                                                   sname), stdout=so, stderr=subprocess.STDOUT)
     try:
         if not wait_listening(port, server):
             raise RuntimeError("s_server did not start: " + open(srv_out).read())
@@ -157,9 +158,8 @@ def record(code, pems, work):
                "-keylogfile", "/work/client.keylog"]
         line = CLIENT_LINE.decode("ascii").rstrip("\n")
         script = "printf '%s\\n'; sleep 1.5" % line
-        sh = "(%s) | %s" % (script, " ".join(shell_quote(x) for x in
-                                              [ENGINE, "run", "-i", "--rm", "--name", cname,
-                                               "--network", "host"] + mounts + [IMAGE] + cli))
+        sh = "(%s) | %s" % (script, " ".join(shell_quote(x) for x in lifetime.command(
+            ENGINE, IMAGE, cli, LIFETIME, ["-i", "--network", "host"] + mounts, cname)))
         client = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=60)
         relay.thread.join(timeout=20)
         if relay.thread.is_alive():
@@ -206,7 +206,7 @@ def record(code, pems, work):
 
 
 def openssl_version():
-    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "openssl", "version"],
+    r = subprocess.run(lifetime.command(ENGINE, IMAGE, ["openssl", "version"], LIFETIME),
                        capture_output=True, text=True)
     return r.stdout.strip()
 

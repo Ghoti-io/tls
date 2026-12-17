@@ -94,6 +94,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import interop as base  # noqa: E402  (sockets and the planted builds)
+import lifetime  # noqa: E402
 
 ROOT = base.ROOT
 PKI = base.PKI
@@ -110,6 +111,9 @@ PIN = "tlsfuzzer 51aad6e tlslite-ng 0.9.0b2 ecdsa 0.19.1"
 # keeps printing and never finishes.
 QUIET_LIMIT = 300
 SCRIPT_CAP = 4 * 3600
+# The most any container lives, enforced inside it (lifetime.py): past the
+# longest a script may run, so it ends only a container nothing else will.
+LIFETIME = SCRIPT_CAP + 600
 SCRIPT_FLOOR = 174       # runs that must match their pins, every listed one
 PROBE_PASS_FLOOR = 62727 # probes that must pass, over every run whose passes are pinned
 KINDS = base.KINDS
@@ -292,7 +296,7 @@ def floor_problems(entries):
 def image_scripts_problems(entries, notrun):
     """Every script in the image is run or listed as not run, with its reason, and the list names no script
     the image does not have."""
-    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "ls", "scripts"], capture_output=True, text=True)
+    r = subprocess.run(lifetime.command(ENGINE, IMAGE, ["ls", "scripts"], LIFETIME), capture_output=True, text=True)
     if r.returncode != 0:
         return ["could not list the image's scripts (rc %d): %s" % (r.returncode, r.stderr.strip()[:200])]
     have = {l.strip() for l in r.stdout.splitlines() if l.strip().endswith(".py")}
@@ -322,7 +326,8 @@ def images_problems(name):
 def engine_ok():
     if shutil.which(ENGINE) is None:
         return "no container engine (%s)" % ENGINE
-    r = subprocess.run([ENGINE, "run", "--rm", IMAGE, "tlsfuzzer-version"], capture_output=True, text=True)
+    r = subprocess.run(lifetime.command(ENGINE, IMAGE, ["tlsfuzzer-version"], LIFETIME),
+                       capture_output=True, text=True)
     if r.returncode != 0 or r.stdout.strip() != PIN:
         return ("the reference did not report %r (it said %r, rc %d, stderr %r). Build the image with `make "
                 "oracle-build-tlsfuzzer`." % (PIN, r.stdout.strip(), r.returncode, r.stderr.strip()[:200]))
@@ -561,9 +566,9 @@ def run_entry(e, echo, relay=False, drop=()):
             return 1, "our server did not start listening", srv_out.read().decode("utf-8", "replace"), srv.poll()
         if relay:
             via = Relay(port)
-        cmd = [ENGINE, "run", "--rm", "--name", name, "--network", "host", "-v", "%s:/pki:ro,z" % pems_dir(),
-               "-e", "PYTHONUNBUFFERED=1", IMAGE, "python3",
-               "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(via.port if via else port)] + e.args
+        cmd = lifetime.command(ENGINE, IMAGE, [
+            "python3", "scripts/" + e.script, "-h", "127.0.0.1", "-p", str(via.port if via else port)] + e.args,
+            LIFETIME, ["--network", "host", "-v", "%s:/pki:ro,z" % pems_dir(), "-e", "PYTHONUNBUFFERED=1"], name)
         for probe in sorted(e.excludes):
             cmd += ["-e", probe]
         rc, out, _quiet[e.key] = run_watched(cmd)

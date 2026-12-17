@@ -44,6 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import interop as base  # noqa: E402
 import interop_gnutls as gn  # noqa: E402
+import lifetime  # noqa: E402
 
 STATUS_REQUEST = 5
 STATUS_REQUEST_V2 = 17
@@ -134,7 +135,7 @@ def as_client(peer, image, cmd, port):
     lsock.listen(1)
     lsock.settimeout(30)
     name = "gtls-probe-v2-%d" % os.getpid()
-    proc = subprocess.Popen([base.ENGINE, "run", "--rm", "--name", name, "--network", "host", image] + cmd,
+    proc = subprocess.Popen(lifetime.command(base.ENGINE, image, cmd, base.LIFETIME, ["--network", "host"], name),
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         conn, _ = lsock.accept()
@@ -155,8 +156,8 @@ def as_server(image, cmd, port, offer):
     ServerHello's extension types and whether a CertificateStatus (22) came, or None."""
     name = "gtls-probe-v2-%d" % os.getpid()
     # -i: stdin stays open, as s_server ends when its input does
-    proc = subprocess.Popen([base.ENGINE, "run", "-i", "--rm", "--name", name, "--network", "host", "-v",
-                             "%s:/pki:ro,z" % PEMS, image] + cmd,
+    proc = subprocess.Popen(lifetime.command(base.ENGINE, image, cmd, base.LIFETIME,
+                                             ["-i", "--network", "host", "-v", "%s:/pki:ro,z" % PEMS], name),
                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         if not base.wait_listening(port, proc):

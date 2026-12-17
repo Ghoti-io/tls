@@ -98,7 +98,12 @@ if [ "${1:-}" = "--bogo" ]; then
       rm -rf "$1"
     fi
   }
-  trap 'rm -rf "$btmp"; remove_tree "$cache.new"' EXIT
+  # The engine's container outlives a killed script, so it has a name, which
+  # the traps remove, and a bound inside it for when they cannot run.
+  cname=gtls-bogo-fetch-$$-$(date +%s)
+  trap '"$engine" rm -f "$cname" >/dev/null 2>&1 || true; rm -rf "$btmp"; remove_tree "$cache.new"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   url=https://github.com/google/boringssl/archive/$BOGO_COMMIT.tar.gz
   curl -fsSL -o "$btmp/src.tar.gz" "$url"
   got=$(sha256sum "$btmp/src.tar.gz" | awk '{print $1}')
@@ -115,10 +120,13 @@ if [ "${1:-}" = "--bogo" ]; then
   mkdir -p "$cache.new/gomod" "$cache.new/gocache"
   mv "$btmp/src" "$cache.new/src"
   # The modules the runner's build and tests import, and no others.
-  "$engine" run --rm $as_user -v "$cache.new:$cache.new:z" -w "$cache.new/src" \
+  # lifetime: bounded. In the background and waited for, so that a signal's
+  # trap runs at once.
+  "$engine" run --rm --init --name "$cname" $as_user -v "$cache.new:$cache.new:z" -w "$cache.new/src" \
     -e HOME=/tmp -e "GOFLAGS=-mod=readonly -modcacherw" -e GOSUMDB=off -e GOTOOLCHAIN=local \
     -e GOMODCACHE="$cache.new/gomod" -e GOCACHE="$cache.new/gocache" \
-    "$BOGO_GO_IMAGE" go list -deps -test ./ssl/test/runner/ >/dev/null
+    "$BOGO_GO_IMAGE" timeout --signal=KILL 3600 go list -deps -test ./ssl/test/runner/ >/dev/null &
+  wait $!
   printf '%s\n' "$stamp" > "$cache.new/PIN"
   bogo_manifest "$cache.new" > "$cache.new/MANIFEST.tmp"
   mv "$cache.new/MANIFEST.tmp" "$cache.new/MANIFEST"

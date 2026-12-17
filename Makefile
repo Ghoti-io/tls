@@ -387,7 +387,7 @@ $(APP_DIR)/examples/%$(EXE_EXTENSION): examples/%.c $(APP_DIR)/$(STATIC_TARGET) 
 
 .PHONY: clean cloc docs docs-pdf examples coverage check-symbols check-stamps check-aliasing
 .PHONY: check-secret check-foundation check-ct check-fuzz-ub check-harden check-depfiles check-sanitizer-build
-.PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo echo-plants
+.PHONY: check-analyzer analyze check-interop interop-plants check-controls check-controls-anchors check-interop-anchors check-echo echo-plants check-container-lifetime
 .PHONY: oracle-build-gnutls oracle-build-tlsfuzzer check-interop-gnutls interop-gnutls-plants check-tlsfuzzer tlsfuzzer-plants
 .PHONY: check-bogo bogo-plants ct-plants
 .PHONY: all install test test-quiet test-asan test-tsan test-tsan-threads check-tsan-plants test-valgrind test-valgrind-quiet test-watch uninstall watch
@@ -523,6 +523,11 @@ check-interop-anchors: ## Fail if a planted defect in the interop, tlsfuzzer or 
 	@python3 tools/oracle/interop_gnutls.py --anchors
 	@python3 tools/oracle/tlsfuzzer_gate.py --anchors
 	@python3 tools/oracle/bogo_gate.py --anchors
+	@python3 tools/oracle/lifetime.py --anchors
+
+check-container-lifetime: ## Kill a harness holding a container, require it to go, and plant each safeguard away (needs the certificate oracle image)
+	@python3 tools/oracle/lifetime.py --engine podman --control localhost/ghoti-certificate-oracle-openssl:3.5.7
+	@python3 tools/oracle/lifetime.py --engine podman --plants localhost/ghoti-certificate-oracle-openssl:3.5.7
 
 # examples/echo.c is the peer every oracle gate drives, so what it does with
 # its options is checked here, on the loopback interface, without an oracle:
