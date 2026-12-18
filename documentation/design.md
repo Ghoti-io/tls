@@ -1058,9 +1058,11 @@ sent then (below, under "After the handshake").
 **Fetching.** `revocation_fetch` (`GTLS_REVOCATION_FETCH_OFF` by default)
 lets the handshake wait while the caller fetches what the check could not
 find locally. It is valid for a client, and for a server that asks for
-client certificates in the handshake; a server context without that is
-`GTLS_ERR_INVALID`, and one with `post_handshake_auth`
-`GTLS_ERR_UNSUPPORTED`, as every revocation setting. A value past
+client certificates in the handshake or, with `post_handshake_auth`, after
+it (a server context with both is accepted, and the wants of a
+post-handshake request arrive the same way, below under "After the
+handshake"); a server context with neither is `GTLS_ERR_INVALID`, as every
+setting only client authentication reads. A value past
 `GTLS_REVOCATION_FETCH_NONCE` is `GTLS_ERR_INVALID`.
 
 *Where it suspends.* The check runs where it always runs: after the peer
