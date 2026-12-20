@@ -1434,6 +1434,11 @@ GTLS_Result gtls_conn_read_early(GTLS_Conn * c, void * out, size_t cap, size_t *
   return GTLS_OK;
 }
 
+size_t gtls_conn_early_pending(const GTLS_Conn * c) {
+  /* A client keeps none, and a failure drops what was kept. */
+  return c != NULL ? c->early_in.len : 0;
+}
+
 GTLS_Result gtls_conn_early_status(const GTLS_Conn * c, GTLS_EarlyStatus * status) {
   if (c == NULL || status == NULL) {
     return GTLS_ERR_INVALID;

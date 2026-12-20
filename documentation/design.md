@@ -858,6 +858,12 @@ way about). Nothing else of QUIC is built here: no packet protection, no transpo
 parameters, no key discard rules. It is not yet checked against another stack's QUIC
 transcript.
 
+The boundary is EndOfEarlyData, however the bytes arrive: nothing is added to
+the early buffer after it, what was received before and not yet read stays
+there past the handshake, and `gtls_conn_early_pending` says how much that is,
+so that a caller holding back its reads knows the connection still has bytes to
+deliver.
+
 **The client.** After `gtls_conn_start` and before the server's first message is
 fed, `gtls_conn_write_early` seals records under the early key behind the
 ClientHello (and behind the dummy `change_cipher_spec` in compatibility mode,

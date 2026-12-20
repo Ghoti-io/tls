@@ -232,12 +232,29 @@ GTLS_API GTLS_Result gtls_conn_write_early(GTLS_Conn * conn, const void * data,
  * can be read as soon as they have been received, before the handshake is
  * done. A connection that accepted none returns ::GTLS_OK with @p n 0.
  *
+ * Nothing is added once the handshake is done: every record after the client's
+ * EndOfEarlyData is ordinary data. What was received early and not yet read is
+ * still here then, and once it has been read this returns 0 from then on.
+ *
  * @param n Receives the bytes copied. Not NULL.
  * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a client or the message interface;
  *   ::GTLS_ERR_FAILED.
  */
 GTLS_API GTLS_Result gtls_conn_read_early(GTLS_Conn * conn, void * out,
     size_t cap, size_t * n);
+
+/**
+ * @brief The accepted early data received and not yet read, in bytes.
+ *
+ * What ::gtls_conn_read_early would hand over. A caller that is not reading for
+ * now (a server holding back a slow application) can tell from it that the
+ * connection still has bytes of the peer's to deliver.
+ *
+ * @param conn The connection; NULL reads as 0.
+ * @return The number of bytes; 0 for a client, for a connection that accepted
+ *   none and for a failed one.
+ */
+GTLS_API size_t gtls_conn_early_pending(const GTLS_Conn * conn);
 
 /**
  * @brief What became of an offer of early data.

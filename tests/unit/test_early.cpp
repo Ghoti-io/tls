@@ -1344,6 +1344,73 @@ TEST(EarlyEnd, TheClientsLastTwoRecordsAreEndOfEarlyDataAndTheFinished) {
   EXPECT_EQ(read_early(n.e.p.s.conn), pattern(40, 8));
 }
 
+/* What the early read gives and where it stops, whatever pieces the client's
+ * last flight arrives in: EndOfEarlyData, the Finished and the first ordinary
+ * data are swept at every place they can be cut, the early bytes read between
+ * the pieces or left until the end. */
+TEST(EarlyEnd, TheEarlyReadEndsAtEndOfEarlyDataWhereverTheStreamIsCut) {
+  EEnv a;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(a, h));
+  EXPECT_EQ(gtls_conn_early_pending(nullptr), 0u);
+  const Bytes early = pattern(40, 8);
+  const Bytes later = pattern(30, 9);
+  size_t length = 1;
+  for (size_t cut = 0; cut <= length; cut++) {
+    for (bool drain : {false, true}) {
+      SCOPED_TRACE(std::to_string(cut) + (drain ? " drained" : " left"));
+      Ended n(h.s);
+      size_t w = 0;
+      ASSERT_EQ(gtls_conn_write(n.e.p.c.conn, later.data(), later.size(), &w), GTLS_OK);
+      ASSERT_EQ(w, later.size());
+      const Bytes tail = stream_out(n.e.p.c.conn);
+      ASSERT_EQ(records_of(tail).size(), 3u) << "EndOfEarlyData, Finished, data";
+      length = tail.size();
+      ASSERT_EQ(gtls_conn_early_pending(n.e.p.s.conn), early.size()) << "[check: early-pending]";
+      EXPECT_EQ(gtls_conn_early_pending(n.e.p.c.conn), 0u);
+      Bytes got_early;
+      Bytes got_later;
+      unsigned char buf[256];
+      size_t at = 0;
+      for (size_t end : {cut, tail.size()}) {
+        while (at < end) {
+          size_t used = 0;
+          ASSERT_EQ(gtls_conn_stream_feed(n.e.p.s.conn, tail.data() + at, end - at, n.e.p.now, &used), GTLS_OK);
+          at += used;
+          size_t got = 0;
+          ASSERT_EQ(gtls_conn_read(n.e.p.s.conn, buf, sizeof buf, &got), GTLS_OK);
+          got_later.insert(got_later.end(), buf, buf + got);
+          ASSERT_TRUE(used != 0 || got != 0) << "the feed stopped at " << at;
+        }
+        EXPECT_EQ(gtls_conn_early_pending(n.e.p.s.conn), early.size() - got_early.size())
+            << "[check: early-nothing-added] after " << at;
+        if (drain) {
+          const Bytes more = read_early(n.e.p.s.conn);
+          got_early.insert(got_early.end(), more.begin(), more.end());
+        }
+      }
+      ASSERT_EQ(gtls_conn_state(n.e.p.s.conn), GTLS_STATE_CONNECTED);
+      for (;;) {
+        size_t got = 0;
+        ASSERT_EQ(gtls_conn_read(n.e.p.s.conn, buf, sizeof buf, &got), GTLS_OK);
+        if (got == 0) {
+          break;
+        }
+        got_later.insert(got_later.end(), buf, buf + got);
+      }
+      const Bytes rest = read_early(n.e.p.s.conn);
+      got_early.insert(got_early.end(), rest.begin(), rest.end());
+      EXPECT_EQ(got_early, early) << "[check: early-read-whole]";
+      EXPECT_EQ(got_later, later) << "[check: late-is-ordinary]";
+      EXPECT_EQ(gtls_conn_early_pending(n.e.p.s.conn), 0u);
+      EXPECT_EQ(read_early(n.e.p.s.conn), Bytes());
+      if (HasFailure()) {
+        return;
+      }
+    }
+  }
+}
+
 TEST(EarlyEnd, WithoutEndOfEarlyDataTheServerFailsUnexpectedMessage) {
   EEnv a;
   Held h;

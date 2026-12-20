@@ -153,6 +153,7 @@
 #define gtls_conn_debug_secret GHOTIIO_TLS(gtls_conn_debug_secret)
 #define gtls_conn_debug_transcript GHOTIIO_TLS(gtls_conn_debug_transcript)
 #define gtls_conn_draw GHOTIIO_TLS(gtls_conn_draw)
+#define gtls_conn_early_pending GHOTIIO_TLS(gtls_conn_early_pending)
 #define gtls_conn_early_resend GHOTIIO_TLS(gtls_conn_early_resend)
 #define gtls_conn_early_status GHOTIIO_TLS(gtls_conn_early_status)
 #define gtls_conn_expected_epoch GHOTIIO_TLS(gtls_conn_expected_epoch)
