@@ -841,6 +841,13 @@ is `unexpected_message` (the server tries the handshake key on a record that
 does not open, to tell this from damage), an `EndOfEarlyData` with a body is
 `decode_error` and one sent to a server that did not accept is
 `unexpected_message`. At the message interface the same are enforced by epoch.
+
+The boundary is EndOfEarlyData, however the bytes arrive: nothing is added to
+the early buffer after it, what was received before and not yet read stays
+there past the handshake, and `gtls_conn_early_pending` says how much that is,
+so that a caller holding back its reads knows the connection still has bytes to
+deliver.
+
 QUIC forbids `EndOfEarlyData` (RFC 9001 section 8.3), and
 `GTLS_ContextConfig::omit_end_of_early_data` (off by default) is how a QUIC caller
 says so. With it set, at the message interface: a client that has early data accepted
@@ -857,12 +864,6 @@ exactly that message (a Finished made with it does not verify without it, and th
 way about). Nothing else of QUIC is built here: no packet protection, no transport
 parameters, no key discard rules. It is not yet checked against another stack's QUIC
 transcript.
-
-The boundary is EndOfEarlyData, however the bytes arrive: nothing is added to
-the early buffer after it, what was received before and not yet read stays
-there past the handshake, and `gtls_conn_early_pending` says how much that is,
-so that a caller holding back its reads knows the connection still has bytes to
-deliver.
 
 **The client.** After `gtls_conn_start` and before the server's first message is
 fed, `gtls_conn_write_early` seals records under the early key behind the

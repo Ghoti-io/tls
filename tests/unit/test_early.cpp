@@ -1411,6 +1411,58 @@ TEST(EarlyEnd, TheEarlyReadEndsAtEndOfEarlyDataWhereverTheStreamIsCut) {
   }
 }
 
+/* The same for the client's first flight: the ClientHello and two records of
+ * early data, cut at every place, the early bytes read between the pieces or
+ * left until the end. */
+TEST(EarlyEnd, TheEarlyReadGivesEveryByteWhereverTheFirstFlightIsCut) {
+  EEnv a;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(a, h));
+  const Bytes one = pattern(40, 8);
+  const Bytes two = pattern(30, 9);
+  Bytes early = one;
+  early.insert(early.end(), two.begin(), two.end());
+  size_t length = 1;
+  for (size_t cut = 0; cut <= length; cut++) {
+    for (bool drain : {false, true}) {
+      SCOPED_TRACE(std::to_string(cut) + (drain ? " drained" : " left"));
+      EEnv e;
+      start_early(e.p, h.s, one);
+      size_t w = 0;
+      ASSERT_EQ(gtls_conn_write_early(e.p.c.conn, two.data(), two.size(), &w), GTLS_OK);
+      ASSERT_EQ(w, two.size());
+      const Bytes flight = stream_out(e.p.c.conn);
+      ASSERT_EQ(records_of(flight).size(), 3u) << "ClientHello and two of early data";
+      length = flight.size();
+      ASSERT_EQ(gtls_conn_stream_consume(e.p.c.conn, flight.size()), GTLS_OK);
+      Bytes got;
+      size_t at = 0;
+      for (size_t end : {cut, flight.size()}) {
+        while (at < end) {
+          size_t used = 0;
+          ASSERT_EQ(gtls_conn_stream_feed(e.p.s.conn, flight.data() + at, end - at, e.p.now, &used), GTLS_OK);
+          ASSERT_NE(used, 0u) << "the feed stopped at " << at;
+          at += used;
+        }
+        if (drain) {
+          const Bytes more = read_early(e.p.s.conn);
+          got.insert(got.end(), more.begin(), more.end());
+        }
+      }
+      EXPECT_EQ(gtls_conn_early_pending(e.p.s.conn), early.size() - got.size());
+      const Bytes rest = read_early(e.p.s.conn);
+      got.insert(got.end(), rest.begin(), rest.end());
+      EXPECT_EQ(got, early);
+      e.p.run(0);
+      EXPECT_TRUE(e.p.connected());
+      EXPECT_EQ(read_early(e.p.s.conn), Bytes());
+      if (HasFailure()) {
+        return;
+      }
+    }
+  }
+}
+
 TEST(EarlyEnd, WithoutEndOfEarlyDataTheServerFailsUnexpectedMessage) {
   EEnv a;
   Held h;
