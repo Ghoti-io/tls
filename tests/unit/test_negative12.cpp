@@ -485,7 +485,7 @@ TEST(Failures12, EarlyDataSentAndTls12ChosenIsAProtocolVersionError) {
   k.not_after = kNow + 1000000;
   p.keys = {k};
   p.scfg.max_early_data = 4096;
-  p.scfg.anti_replay = [](void *, const unsigned char *, int64_t, uint32_t) { return 1; };
+  p.scfg.anti_replay = [](void *, const GTLS_EarlyOffer *) { return 1; };
   p.ccfg.max_early_data = 4096;
   p.ccfg.versions = GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12;
   ASSERT_EQ(p.build(), GTLS_OK);

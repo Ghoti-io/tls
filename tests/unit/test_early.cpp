@@ -374,12 +374,20 @@ struct Replay {
   std::vector<Bytes> ids;
   std::vector<int64_t> issued;
   std::vector<uint32_t> ages;
-  static int fn(void * user, const unsigned char id[32], int64_t issued, uint32_t age) {
+  std::vector<int64_t> nows;
+  std::vector<size_t> sizes;
+  std::vector<std::string> alpns;  /* "-" for none, which is NULL and 0 */
+  static int fn(void * user, const GTLS_EarlyOffer * offer) {
     Replay * self = static_cast<Replay *>(user);
     self->calls++;
-    self->ids.emplace_back(id, id + 32);
-    self->issued.push_back(issued);
-    self->ages.push_back(age);
+    self->ids.emplace_back(offer->ticket_id, offer->ticket_id + 32);
+    self->issued.push_back(offer->issued);
+    self->ages.push_back(offer->age_ms);
+    self->nows.push_back(offer->now);
+    self->sizes.push_back(offer->size);
+    EXPECT_EQ(offer->alpn == nullptr, offer->alpn_len == 0);
+    self->alpns.push_back(offer->alpn == nullptr
+        ? "-" : std::string(reinterpret_cast<const char *>(offer->alpn), offer->alpn_len));
     return self->verdict;
   }
 };
@@ -694,6 +702,40 @@ TEST(Early, TheCallbackIsAskedOnceWithAStableIdentifierOfTheTicket) {
   ASSERT_EQ(e.rp.calls, 4);
   EXPECT_GE(e.rp.ages[3], 4500u);
   EXPECT_LE(e.rp.ages[3], 5500u);
+}
+
+TEST(Early, TheCallbackIsToldTheProtocolSelectedAndTheTimeOfTheFeed) {
+  /* No protocol, a short one, one as long as the longest a name can be, and
+   * two of one length. The client offers a second name first, which the server
+   * does not have, so the protocol told is the one selected and not the first
+   * the client offered. */
+  const std::string longest(255, 'p');
+  const std::string names[] = {"", "h2", "http/1.1", "http/1.0", longest};
+  for (const std::string & name : names) {
+    SCOPED_TRACE(name);
+    EEnv e;
+    const char * server[1] = {name.c_str()};
+    const char * client[2] = {"not-served", name.c_str()};
+    if (!name.empty()) {
+      e.p.scfg.alpn = server;
+      e.p.scfg.alpn_count = 1;
+      e.p.ccfg.alpn = client;
+      e.p.ccfg.alpn_count = 2;
+    }
+    Held h;
+    ASSERT_NO_FATAL_FAILURE(prime(e, h));
+    /* Fed later than the ticket was sealed: the two times are told apart. */
+    e.p.now = kNow + 3;
+    ASSERT_NO_FATAL_FAILURE(again_early(e.p, h.s, pattern(10, 5)));
+    e.p.run();
+    ASSERT_TRUE(e.p.connected());
+    ASSERT_EQ(e.rp.calls, 1);
+    EXPECT_EQ(e.rp.sizes[0], sizeof(GTLS_EarlyOffer));
+    EXPECT_EQ(e.rp.issued[0], kNow);
+    EXPECT_EQ(e.rp.nows[0], kNow + 3) << "[check: offer-now]";
+    EXPECT_EQ(e.rp.alpns[0].size(), name.empty() ? 1u : name.size()) << "[check: offer-alpn-len]";
+    EXPECT_EQ(e.rp.alpns[0], name.empty() ? std::string("-") : name) << "[check: offer-alpn]";
+  }
 }
 
 TEST(Early, MoreThanOneRecordOfEarlyDataArrivesWhole) {

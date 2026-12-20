@@ -578,7 +578,7 @@ TEST(WipeResume, AFreedSessionLeavesNeitherThePskNorTheTicketBehind) {
 
 namespace {
 
-int wipe_replay(void * user, const unsigned char[32], int64_t, uint32_t) {
+int wipe_replay(void * user, const GTLS_EarlyOffer *) {
   return *static_cast<int *>(user);
 }
 

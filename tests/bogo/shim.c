@@ -1401,11 +1401,9 @@ static int load_cred(const Cred * cred, Loaded * l) {
 
 static GTLS_TicketKey g_ticket_key;
 
-static int accept_early(void * user, const unsigned char id[32], int64_t issued, uint32_t age_ms) {
+static int accept_early(void * user, const GTLS_EarlyOffer * offer) {
   (void)user;
-  (void)id;
-  (void)issued;
-  (void)age_ms;
+  (void)offer;
   return 1;
 }
 

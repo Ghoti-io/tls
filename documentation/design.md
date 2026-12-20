@@ -805,9 +805,14 @@ is inside the window (settled while the ticket was opened); **and the callback
 says 1**. The callback is last, so it is asked only about a ticket nothing else
 rules out, once, and only after the binder has proved the client holds the PSK
 (an attacker who has seen a ticket's bytes cannot make the server record it).
-It gets `SHA-256(identity)`, a stable 32-byte name for the ticket to key its
-store by, the second the ticket was sealed and the age the client reports in
-milliseconds. Anything but 1 is a rejection. The store is the caller's: this
+It is given one read-only `GTLS_EarlyOffer`: `SHA-256(identity)`, a stable
+32-byte name for the ticket to key its store by; the second the ticket was
+sealed; the age the client reports in milliseconds; the second the connection was
+fed the ClientHello, which is the clock a store ages its entries on (the library
+reads no clock, so no other is right); and the ALPN protocol selected, which is
+the ticket's, so that a server can refuse early data for a protocol that cannot
+tell replayable bytes from the rest. The structure carries its own size, and
+members are only ever added at its end. Anything but 1 is a rejection. The store is the caller's: this
 library's `examples/echo` keeps an in-memory list for the interop cases.
 
 **The keys.** `client_early_traffic_secret` is derived from the early secret and

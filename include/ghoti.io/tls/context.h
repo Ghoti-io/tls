@@ -223,6 +223,24 @@ typedef struct GTLS_Identity {
 } GTLS_Identity;
 
 /**
+ * @brief What a server's replay decision is asked about (::GTLS_AntiReplayFn).
+ *
+ * Filled by the library, read-only, and valid only during the call, as is
+ * everything it points at. @c size is the size of the structure as the library
+ * built it: a member added later goes at the end, and a callback reads one only
+ * where @c size covers it.
+ */
+typedef struct GTLS_EarlyOffer {
+  size_t size;                  ///< The size of this structure, in bytes.
+  unsigned char ticket_id[32];  ///< SHA-256 of the identity the client offered: stable for a ticket, and the same each time it is presented. The key of a store; not secret.
+  int64_t issued;               ///< The Unix second the ticket was sealed.
+  uint32_t age_ms;              ///< The age the client reports for the ticket, in milliseconds.
+  int64_t now;                  ///< The Unix second the connection was fed the ClientHello, the clock a store ages its entries on.
+  const unsigned char * alpn;   ///< The ALPN protocol selected for this connection, which is the ticket's; NULL when none was. Not NUL-terminated.
+  size_t alpn_len;              ///< Length of @c alpn: 0 to 255.
+} GTLS_EarlyOffer;
+
+/**
  * @brief A server's replay decision for early data (RFC 8446 section 8).
  *
  * Called once for a ClientHello that offers early data with a ticket this
@@ -232,18 +250,13 @@ typedef struct GTLS_Identity {
  * whether this ticket was shown before; the caller can.
  *
  * @param user ::GTLS_ContextConfig::anti_replay_user.
- * @param ticket_id SHA-256 of the identity the client offered: stable for a
- *   ticket, and the same each time it is presented. Use it as the key of the
- *   store; it is not secret.
- * @param issued The Unix second the ticket was sealed.
- * @param age_ms The age the client reports for the ticket, in milliseconds.
+ * @param offer The ticket, the time and the protocol; not NULL.
  * @return 1 to accept the early data. 0 rejects it, and so does any other
  *   value: the handshake continues without early data and the client resends.
  *   The callback must not block for long and must not call back into the
  *   connection.
  */
-typedef int (*GTLS_AntiReplayFn)(void * user, const unsigned char ticket_id[32],
-    int64_t issued, uint32_t age_ms);
+typedef int (*GTLS_AntiReplayFn)(void * user, const GTLS_EarlyOffer * offer);
 
 /** @brief Whether a server asks for a client certificate (TLS 1.3, RFC 8446 section 4.3.2). */
 typedef enum GTLS_ClientAuthMode {

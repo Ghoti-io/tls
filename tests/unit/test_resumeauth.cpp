@@ -678,10 +678,7 @@ namespace {
 
 struct Replay {
   int calls = 0;
-  static int fn(void * user, const unsigned char id[32], int64_t issued, uint32_t age) {
-    (void)id;
-    (void)issued;
-    (void)age;
+  static int fn(void * user, const GTLS_EarlyOffer *) {
     static_cast<Replay *>(user)->calls++;
     return 1;
   }

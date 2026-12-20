@@ -2127,10 +2127,11 @@ static GTLS_Result resume_identity13(GTLS_Conn * c, GTLS_Resume * r) {
  * is the last because it is the one with a side effect: it is called only for a
  * ticket nothing else rules out, and so only once for it.
  */
-static int accept_early(const GTLS_Conn * c, const Offer * o, const GTLS_Resume * r) {
+static int accept_early(const GTLS_Conn * c, const Offer * o, const GTLS_Resume * r,
+    int64_t now) {
   const GTLS_Context * x = c->context;
   const GTLS_PskEntry * en;
-  unsigned char id[GSEC_SHA256_DIGEST_LEN];
+  GTLS_EarlyOffer offer;
   int verdict;
 
   /* Only the first identity may carry early data (section 4.2.10): the client
@@ -2151,11 +2152,17 @@ static int accept_early(const GTLS_Conn * c, const Offer * o, const GTLS_Resume 
     return 0;
   }
   en = &o->psk_offer.entries[r->index];
-  if (gsec_sha256(en->identity, en->identity_len, id) != GSEC_OK) {
+  memset(&offer, 0, sizeof offer);
+  offer.size = sizeof offer;
+  if (gsec_sha256(en->identity, en->identity_len, offer.ticket_id) != GSEC_OK) {
     return 0;
   }
-  verdict = x->anti_replay(x->anti_replay_user, id, r->plain.issued,
-      en->age - r->plain.age_add);
+  offer.issued = r->plain.issued;
+  offer.age_ms = en->age - r->plain.age_add;
+  offer.now = now;
+  offer.alpn = c->alpn_selected_len != 0 ? c->alpn_selected : NULL;
+  offer.alpn_len = c->alpn_selected_len;
+  verdict = x->anti_replay(x->anti_replay_user, &offer);
   return verdict == 1;
 }
 
@@ -2242,7 +2249,7 @@ static GTLS_Result on_client_hello_inner(GTLS_Conn * c, const unsigned char * ms
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  if (accept_early(c, &o, r)) {
+  if (accept_early(c, &o, r, now)) {
     uint32_t cap = r->plain.max_early_data < c->context->max_early_data
         ? r->plain.max_early_data : c->context->max_early_data;
 

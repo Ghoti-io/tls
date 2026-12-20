@@ -736,7 +736,7 @@ INSTANTIATE_TEST_SUITE_P(Flows, ResumeAllocationSweep,
 
 namespace {
 
-int sweep_replay(void * user, const unsigned char[32], int64_t, uint32_t) {
+int sweep_replay(void * user, const GTLS_EarlyOffer *) {
   return *static_cast<int *>(user);
 }
 

@@ -63,6 +63,7 @@
 #define GTLS_Context GHOTIIO_TLS(GTLS_Context)
 #define GTLS_ContextConfig GHOTIIO_TLS(GTLS_ContextConfig)
 #define GTLS_Direction GHOTIIO_TLS(GTLS_Direction)
+#define GTLS_EarlyOffer GHOTIIO_TLS(GTLS_EarlyOffer)
 #define GTLS_EarlyStatus GHOTIIO_TLS(GTLS_EarlyStatus)
 #define GTLS_EeParams GHOTIIO_TLS(GTLS_EeParams)
 #define GTLS_EncryptedExtensions GHOTIIO_TLS(GTLS_EncryptedExtensions)

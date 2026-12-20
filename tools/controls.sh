@@ -333,9 +333,12 @@ early-accept-allowance	src/server/server.c	x->anti_replay == NULL \|\|\n      r-
 early-accept-alpn-len	src/server/server.c	      r->plain.alpn_len != c->alpn_selected_len \|\|\n      gsec_equal(	      gsec_equal(	testEarly	EarlyRejected.*
 early-accept-alpn-bytes	src/server/server.c	      gsec_equal(r->plain.alpn, c->alpn_selected, c->alpn_selected_len) != GSEC_OK) {	      0) {	testEarly	EarlyRejected.*
 early-accept-verdict	src/server/server.c	  return verdict == 1;	  return verdict != 0;	testEarly	EarlyRejected.*
-early-accept-id	src/server/server.c	  if (gsec_sha256(en->identity, en->identity_len, id) != GSEC_OK) {	  if (gsec_sha256(en->identity, en->identity_len - 1u, id) != GSEC_OK) {	testEarly	Early.*
-early-accept-age	src/server/server.c	      en->age - r->plain.age_add);	      en->age);	testEarly	Early.*
-early-accept-issued	src/server/server.c	  verdict = x->anti_replay(x->anti_replay_user, id, r->plain.issued,	  verdict = x->anti_replay(x->anti_replay_user, id, 0,	testEarly	Early.*
+early-accept-id	src/server/server.c	  if (gsec_sha256(en->identity, en->identity_len, offer.ticket_id) != GSEC_OK) {	  if (gsec_sha256(en->identity, en->identity_len - 1u, offer.ticket_id) != GSEC_OK) {	testEarly	Early.*
+early-accept-age	src/server/server.c	  offer.age_ms = en->age - r->plain.age_add;	  offer.age_ms = en->age;	testEarly	Early.*
+early-accept-issued	src/server/server.c	  offer.issued = r->plain.issued;	  offer.issued = 0;	testEarly	Early.*
+early-tls-offer-now	src/server/server.c	  offer.now = now;	  offer.now = r->plain.issued;\n  (void)now;	testEarly	Early.*		Early.TheCallbackIsToldTheProtocolSelectedAndTheTimeOfTheFeed
+early-tls-offer-alpn	src/server/server.c	  offer.alpn_len = c->alpn_selected_len;	  offer.alpn_len = c->alpn_selected_len;\n  if (o->alpn_count != 0) {\n    offer.alpn = o->alpn[0].p;\n    offer.alpn_len = o->alpn[0].len;\n  }	testEarly	Early.*		Early.TheCallbackIsToldTheProtocolSelectedAndTheTimeOfTheFeed
+early-tls-offer-alpn-len	src/server/server.c	  offer.alpn_len = c->alpn_selected_len;	  offer.alpn_len = c->alpn_selected_len != 0 ? c->alpn_selected_len - 1u : 0;	testEarly	Early.*		Early.TheCallbackIsToldTheProtocolSelectedAndTheTimeOfTheFeed
 early-accept-cap	src/server/server.c	    uint32_t cap = r->plain.max_early_data < c->context->max_early_data\n        ? r->plain.max_early_data : c->context->max_early_data;	    uint32_t cap = r->plain.max_early_data;	testEarly	EarlyLimits.*
 early-accept-skip-off	src/server/server.c	    c->early_skip = 0; /* the records that follow are opened, not skipped */	    (void)0;	testEarly	EarlyEnd.*
 early-server-status	src/server/server.c	    c->early_status = o.early_data ? GTLS_EARLY_REJECTED : GTLS_EARLY_NONE;	    c->early_status = GTLS_EARLY_NONE;	testEarly	EarlyRejected.*

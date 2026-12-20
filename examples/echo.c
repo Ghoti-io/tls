@@ -339,12 +339,11 @@ static struct {
   unsigned calls;
 } g_replay;
 
-static int replay_decision(void * user, const unsigned char id[32], int64_t issued, uint32_t age_ms) {
+static int replay_decision(void * user, const GTLS_EarlyOffer * offer) {
+  const unsigned char * id = offer->ticket_id;
   size_t i;
 
   (void)user;
-  (void)issued;
-  (void)age_ms;
   g_replay.calls++;
   if (g_replay.mode == 0) {
     return 1;

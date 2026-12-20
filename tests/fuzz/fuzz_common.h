@@ -1397,7 +1397,7 @@ struct ServerRandom {
 struct FuzzReplay {
   int verdict = 1;
   int calls = 0;
-  static int fn(void * user, const unsigned char[32], int64_t, uint32_t) {
+  static int fn(void * user, const GTLS_EarlyOffer *) {
     FuzzReplay * self = static_cast<FuzzReplay *>(user);
     self->calls++;
     return self->verdict;
