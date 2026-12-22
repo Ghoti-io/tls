@@ -407,6 +407,71 @@ TEST_P(RevResume, ARevocationTheStoreTookAfterTheSessionPassesItOver) {
   }
 }
 
+/* The same with a CRL that had expired: added late, or gone stale in the
+ * store. The one that revokes the leaf for good passes the session over, and
+ * the full handshake refuses, saying the list was stale; a hold on it is no
+ * evidence any more, and the session resumes. */
+TEST_P(RevResume, AStaleListThatRevokesPassesItOverAndRefuses) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int reason : {-1, 1, 6}) {
+      for (int aged = 0; aged < 2; aged++) {
+        SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << " reason " << reason
+                                          << (aged ? " gone stale" : " added late"));
+        Rx x(k);
+        x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+        ASSERT_EQ(x.go(), GTLS_OK);
+        ASSERT_TRUE(x.p->connected()) << x.why();
+        SessionPtr s(x.session());
+        const int64_t next = aged ? kNow + 600 : kNow - 2 * kDay;
+        x.store.crl(revb::crl("inter", 2, {revb::serial_of(x.checked_leaf())}, next - kDay, next, reason),
+            next - 60);
+        ASSERT_EQ(x.resume(s.s, kNow + 2000), GTLS_OK);
+        EXPECT_EQ(gtls_conn_resumed(x.S()), reason == 6 ? 1 : 0);
+        if (reason == 6) {
+          EXPECT_TRUE(x.p->connected()) << x.why();
+          continue;
+        }
+        EXPECT_EQ(x.offered(), k.server_checks) << "a client whose store shows it revoked does not offer it";
+        expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        const GTLS_RevocationReport r = report_of(x.checking());
+        EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+        EXPECT_EQ(r.outcome[0].stale, 1);
+        EXPECT_EQ(r.outcome[0].expires, next + kSkew);
+      }
+    }
+  }
+}
+
+/* In a full handshake, either role: the client of a server whose CRL has
+ * expired, and the server of such a client, refuse the leaf it revokes for
+ * good under soft fail as under hard. */
+TEST_P(RevResume, AStaleListThatRevokesRefusesInEitherRole) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int reason : {-1, 1, 6}) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << " reason " << reason);
+      revb::Store old;
+      Rx x(k);
+      old.crl(revb::crl("inter", 2, {revb::serial_of(x.checked_leaf())}, kNow - 9 * kDay, kNow - 2 * kDay, reason),
+          kNow - 5 * kDay);
+      old.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      x.checker().revocation_store = old.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      if (reason != 6) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+      } else if (hard) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      } else {
+        EXPECT_TRUE(x.p->connected()) << x.why();
+        EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+      }
+    }
+  }
+}
+
 /* ========================================== another configuration */
 
 /* A session made under one revocation configuration is passed over under

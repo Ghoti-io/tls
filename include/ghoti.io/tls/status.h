@@ -212,8 +212,8 @@ GTLS_API void gtls_status_store_free(GTLS_StatusStore * store);
  * responder of @p policy; about @p cert; fresh. A response that says good or
  * revoked replaces what the store held for @p cert, and a revoked one is
  * stored and will be sent. One that cannot be used (unparseable, a bad
- * signature, the wrong issuer, about another certificate, unknown, stale,
- * not yet valid, or signed by a delegated responder whose own revocation
+ * signature, the wrong issuer, about another certificate, unknown, stale
+ * whatever it says, not yet valid, or signed by a delegated responder whose own revocation
  * the response does not settle) is refused, and the store keeps what it
  * held. The store keys the response by @p cert's bytes, so any identity in
  * any context whose chain holds @p cert staples it.

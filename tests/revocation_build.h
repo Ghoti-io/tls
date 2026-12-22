@@ -192,7 +192,7 @@ inline Bytes build(const Response & r) {
  */
 inline Bytes ocsp(const Bytes & issuer, const std::string & issuer_name, unsigned char issuer_tag,
     const Bytes & cert, unsigned status = GCERT_OCSP_GOOD, int64_t this_update = kNow - 3600,
-    int64_t next_update = kNow + kDay, const Bytes & nonce = Bytes()) {
+    int64_t next_update = kNow + kDay, const Bytes & nonce = Bytes(), int reason = 1) {
   Response r;
   r.nonce = nonce;
   r.responder_name = issuer_name;
@@ -202,17 +202,17 @@ inline Bytes ocsp(const Bytes & issuer, const std::string & issuer_name, unsigne
   s.this_update = this_update;
   s.next_update = next_update;
   if (status == GCERT_OCSP_REVOKED) {
-    s.reason = 1; /* keyCompromise */
+    s.reason = reason; /* keyCompromise unless asked; -1 for none */
   }
   r.singles.push_back(s);
   r.produced_at = this_update + 60;
   return build(r);
 }
 
-/** A CRL from @p issuer_name, signed by @p signer_tag's key, listing @p serials. */
+/** A CRL from @p issuer_name, signed by @p signer_tag's key, listing @p serials, each with @p reason (-1: no reasonCode). */
 inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
     const std::vector<Bytes> & serials, int64_t this_update = kNow - 3600,
-    int64_t next_update = kNow + kDay) {
+    int64_t next_update = kNow + kDay, int reason = -1) {
   const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
   Bytes body = cat({Bytes{0x02, 0x01, 0x01}, alg, cn_name(issuer_name), der_time(this_update),
       der_time(next_update)});
@@ -220,6 +220,11 @@ inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
     Bytes list;
     for (const Bytes & serial : serials) {
       Bytes entry = seq({integer(serial), der_time(kNow - kDay)});
+      if (reason >= 0) {
+        entry = seq({integer(serial), der_time(kNow - kDay),
+            seq({seq({oid(Bytes{0x55, 0x1d, 0x15}),
+                tlv(0x04, tlv(0x0a, Bytes{static_cast<unsigned char>(reason)}))})})});
+      }
       list.insert(list.end(), entry.begin(), entry.end());
     }
     Bytes l = tlv(0x30, list);

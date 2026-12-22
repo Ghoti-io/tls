@@ -254,22 +254,101 @@ TEST_P(Revocation13Modes, ACrlInTheStoreRevokesALeafThatNamesNoResponder) {
   EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
 }
 
-/* The store passes over a CRL that has expired since it was added, so one that
- * lists the leaf leaves it unchecked, as no evidence would: hard mode refuses
- * it, soft mode goes on and says it is unchecked. */
-TEST_P(Revocation13Modes, AnExpiredCrlThatListsTheLeafIsNoEvidenceAndNeverAGoodAnswer) {
+/* A CRL that has expired since it was added still refuses the leaf it revokes
+ * for good, in both modes, and says that the list was stale. An entry with no
+ * reason is unspecified, and permanent. A hold may have been lifted since: the
+ * leaf is unchecked, as with no evidence. */
+TEST_P(Revocation13Modes, AnExpiredCrlThatListsTheLeafRefusesItUnlessItIsAHold) {
+  for (int reason : {-1, 1, 6}) {
+    SCOPED_TRACE(reason);
+    Msg13 t;
+    t.w.cfg.revocation_mode = GetParam();
+    t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay, reason),
+        kNow - 5 * kDay);
+    t.store.crl(root_crl());
+    const GTLS_Result result = t.go();
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    ASSERT_EQ(r.count, 3u);
+    if (reason == 6) {
+      EXPECT_EQ(result, GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+      EXPECT_EQ(r.outcome[0].stale, 0);
+      EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+    } else {
+      EXPECT_EQ(result, GTLS_ERR_CERT_REVOKED);
+      expect_failed(t.w.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+      EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
+      EXPECT_EQ(r.outcome[0].stale, 1);
+      EXPECT_EQ(r.outcome[0].reason_code, reason);
+      EXPECT_LT(r.outcome[0].expires, kNow);
+      EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+    }
+    EXPECT_EQ(r.outcome[1].stale, 0);
+  }
+}
+
+/* An expired list that does not name the leaf vouches for nothing. */
+TEST_P(Revocation13Modes, AnExpiredCrlIsNeverAGoodAnswer) {
   Msg13 t;
   t.w.cfg.revocation_mode = GetParam();
-  t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay),
-      kNow - 5 * kDay);
+  t.store.crl(revb::crl("inter", 2, {Bytes{0x77}}, kNow - 9 * kDay, kNow - 2 * kDay), kNow - 5 * kDay);
   t.store.crl(root_crl());
-  const GTLS_Result result = t.go();
-  EXPECT_EQ(result, GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
+  EXPECT_EQ(t.go(), GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
   GTLS_RevocationReport r = report_of(t.w.conn);
   ASSERT_EQ(r.count, 3u);
   EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
-  EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_NONE);
+  EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_STALE);
+  EXPECT_EQ(r.outcome[0].stale, 0);
   EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+}
+
+/* A fresh good staple does not outweigh the expired list that revokes the
+ * leaf; beside a hold on one, it does. */
+TEST_P(Revocation13Modes, AnExpiredCrlThatRevokesBeatsAFreshGoodStaple) {
+  for (int reason : {-1, 1, 6}) {
+    SCOPED_TRACE(reason);
+    Msg13 t;
+    t.w.cfg.revocation_mode = GetParam();
+    t.o.staples = {leaf_ocsp(t.w.pki)};
+    t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay, reason),
+        kNow - 5 * kDay);
+    t.store.crl(root_crl());
+    EXPECT_EQ(t.go(), reason == 6 ? GTLS_OK : GTLS_ERR_CERT_REVOKED);
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    ASSERT_EQ(r.count, 3u);
+    EXPECT_EQ(r.outcome[0].status, reason == 6 ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_REVOKED);
+    EXPECT_EQ(r.outcome[0].stale, reason == 6 ? 0 : 1);
+    EXPECT_EQ(r.outcome[0].bad_staple, 0);
+  }
+}
+
+/* An expired OCSP answer that says revoked: a stated permanent reason still
+ * refuses; without a reason it may be a hold, and leaves the leaf unchecked.
+ * As a staple it ends the handshake whatever it says. */
+TEST_P(Revocation13Modes, AnExpiredOcspAnswerRevokesOnlyForAStatedPermanentReason) {
+  for (int reason : {-1, 1, 6}) {
+    SCOPED_TRACE(reason);
+    Msg13 t;
+    t.w.cfg.revocation_mode = GetParam();
+    const Bytes old = revb::ocsp(t.w.pki.inter, "inter", 2, t.w.pki.leaf, GCERT_OCSP_REVOKED, kNow - 9 * kDay,
+        kNow - 2 * kDay, Bytes(), reason);
+    t.store.ocsp(old, kNow - 5 * kDay);
+    t.store.crl(root_crl());
+    const GTLS_Result none = GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED;
+    EXPECT_EQ(t.go(), reason == 1 ? GTLS_ERR_CERT_REVOKED : none);
+    EXPECT_EQ(report_of(t.w.conn).outcome[0].stale, reason == 1 ? 1 : 0);
+
+    Msg13 s;
+    s.w.cfg.revocation_mode = GetParam();
+    s.o.staples = {old};
+    s.store.crl(root_crl());
+    EXPECT_EQ(s.go(), reason == 1 ? GTLS_ERR_CERT_REVOKED : GTLS_ERR_CERT_STATUS);
+    GTLS_RevocationReport r = report_of(s.w.conn);
+    EXPECT_EQ(r.outcome[0].bad_staple, 1);
+    EXPECT_EQ(r.outcome[0].staple_reason, GCERT_REVOCATION_STALE);
+    EXPECT_EQ(r.summary, GTLS_REVOCATION_BAD_STAPLE);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(Both, Revocation13Modes,

@@ -418,7 +418,8 @@ typedef struct GTLS_RevocationOutcome {
   int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
   int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
   int64_t invalidity_date;        ///< REVOKED by a CRL entry with an invalidityDate: that date; 0 otherwise.
-  int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided.
+  int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided. Past, when @p stale.
+  int stale;                      ///< 1 when a REVOKED status rests on evidence that had expired: a CRL past its nextUpdate, or an OCSP answer past its own, that revokes the certificate for good (GCERT_RevocationOutcome::stale); 0 otherwise.
   int stapled;                    ///< 1 when the peer stapled an OCSP response for this certificate.
   int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
   GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple; for a staple waiting on its signer's status, which status (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED); ::GCERT_REVOCATION_NONE otherwise.
@@ -932,7 +933,10 @@ typedef struct GTLS_ContextConfig {
    * offers `status_request`) and what ::revocation_store holds, and, with
    * ::revocation_fetch on, what the caller fetches while the handshake waits
    * for it. A revoked certificate refuses the handshake
-   * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, and so
+   * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, also
+   * when what revokes it has expired and the revocation is permanent
+   * (GTLS_RevocationOutcome::stale: a CRL entry for any reason but
+   * certificateHold, or an OCSP answer that states such a reason), and so
    * does an unsatisfactory staple, and a leaf whose TLS feature extension
    * lists `status_request` (must-staple) that came without a satisfactory
    * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`; or
@@ -1010,7 +1014,9 @@ typedef struct GTLS_ContextConfig {
   const GCERT_RevocationPolicy * revocation_policy;
   /**
    * CRLs and OCSP responses the caller loaded (::gcert_revstore_new), read
-   * by every handshake. Borrowed: it must outlive the context. The store is
+   * by every handshake. Borrowed: it must outlive the context. One that has
+   * expired is evidence of nothing but a permanent revocation, which still
+   * refuses (GTLS_RevocationOutcome::stale). The store is
    * safe to share between contexts and threads. NULL, the default: none,
    * so only staples are evidence.
    */

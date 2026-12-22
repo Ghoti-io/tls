@@ -241,6 +241,34 @@ TEST(StatusStore, WithoutNextUpdateTheAgeLimitDecidesAndThePolicyMovesTheTimes) 
   EXPECT_EQ(st.report(k.leaf()).send_until, one.this_update + 7200 - 10) << "what it held stays";
 }
 
+/* A stale response is refused whatever it says. One that states a permanent
+ * revocation still revokes the certificate in a check, but a peer refuses it
+ * as a staple, also when only the policy calls it stale. */
+TEST(StatusStore, AStaleRevocationIsNotOneToSend) {
+  Ed k;
+  Store st;
+  GCERT_RevocationPolicy pol;
+  std::memset(&pol, 0, sizeof pol);
+  pol.require_next_update = 1;
+  GTLS_StatusPolicy p;
+  std::memset(&p, 0, sizeof p);
+  p.revocation = &pol;
+  revb::Response no_next;
+  no_next.singles.push_back(revb::single_for(k.inter(), k.leaf()));
+  no_next.singles[0].status = GCERT_OCSP_REVOKED;
+  no_next.singles[0].reason = 1;
+  no_next.singles[0].has_next = false;
+  for (const Bytes & r : {k.leaf_ocsp(GCERT_OCSP_REVOKED, kNow - 9 * kDay, kNow - 2 * kDay), revb::build(no_next)}) {
+    GTLS_StatusSetReport rep;
+    EXPECT_EQ(st.set(k.leaf(), k.inter(), r, kNow, &rep, &p), GTLS_ERR_MISMATCH);
+    EXPECT_EQ(rep.status, GCERT_REVOCATION_UNUSABLE);
+    EXPECT_EQ(rep.reason, GCERT_REVOCATION_STALE);
+    EXPECT_EQ(rep.held, 0);
+  }
+  /* The control: the same response is taken where nextUpdate may be absent. */
+  EXPECT_EQ(st.set(k.leaf(), k.inter(), revb::build(no_next)), GTLS_OK);
+}
+
 /** A policy of the given skew, for the store tests that move it. */
 struct SkewPolicy {
   GCERT_RevocationPolicy pol;

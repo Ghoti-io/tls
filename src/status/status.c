@@ -300,6 +300,12 @@ GTLS_Result gtls_status_store_set(GTLS_StatusStore * s, const void * cert, size_
       }
       return from_gcert(gr);
     }
+    if (rev.stale) {
+      /* It still revokes the certificate, but a peer refuses a stale staple
+       * whatever it says, so it is not one to send. */
+      rev.status = GCERT_REVOCATION_UNUSABLE;
+      rev.reason = GCERT_REVOCATION_STALE;
+    }
   }
   if (out != NULL) {
     out->status = rev.status;

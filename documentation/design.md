@@ -978,12 +978,29 @@ default from the other's.
 
 | What the check found | Result | Alert |
 | --- | --- | --- |
-| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
-| an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
+| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode; for good, also by evidence that has expired | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
+| an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode, unless it is stale and states a permanent revocation, which is the row above | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple is absent or unsatisfactory, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple the budget left unjudged, or that waits on its delegated responder's status, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` (`GCERT_PATH_UNCHECKED_HARD`) | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | the same under `GTLS_REVOCATION_SOFT` (`GCERT_PATH_UNCHECKED_SOFT`), or every certificate decided good (`GCERT_PATH_CHECKED`) | go on, to `peer_policy` | |
+
+**A revocation outlives the evidence that states it.** Evidence past its
+nextUpdate is no evidence, with one exception, `certificate`'s: a permanent
+revocation. A certificate named by an expired CRL for any reason but
+certificateHold (an entry with no reason is unspecified, which is permanent)
+or by an expired OCSP answer that states a permanent reason is
+`GTLS_ERR_CERT_REVOKED` in both modes, in both roles, and beside a fresh good
+answer, and its outcome has `stale` set, so that a caller can tell an old list
+from a current one. Under soft fail the certificate would otherwise be
+accepted, unchecked, from the moment the list that revokes it went out of
+date. A hold may have been lifted since, and an OCSP answer without a reason
+may hide one, so those leave the certificate unchecked. A stale staple is
+unsatisfactory whatever it says; one that states a permanent revocation is
+reported as that, the more severe of the two, with `bad_staple` set beside it.
+A newer list of the same issuer and scope that no longer names the
+certificate settles it, as it does between two lists in force. The status
+store takes no stale response to send, whatever it says.
 
 **Must-staple** (RFC 7633). When the leaf's TLS feature extension lists
 `status_request`, the handshake needs a satisfactory staple for the leaf, in
@@ -1019,7 +1036,8 @@ completed, an outcome for each certificate of the path in the order of
 `GTLS_PeerChain::path` and then the anchor: its status (good, revoked,
 unchecked, bad staple, not checked), the reason when unusable, the source of
 the deciding evidence, the revocation time, reason code and invalidity date,
-when the evidence stops being fresh, whether a staple came for it and why it
+when the evidence stops being fresh and whether a revocation rests on evidence
+that had (`stale`), whether a staple came for it and why it
 was unsatisfactory. Then the summary (`GTLS_REVOCATION_CHECKED`;
 `GTLS_REVOCATION_PARTLY` when something in scope was left unchecked;
 `GTLS_REVOCATION_BAD_STAPLE` when any staple was unsatisfactory, which
@@ -1251,7 +1269,8 @@ into the tickets issued after it.
   `GTLS_REVOCATION_SCOPE_LEAF` too. A resumption within the bound looks each
   up in the context's `revocation_store` (`gcert_revstore_may_be_revoked`,
   which counts evidence the store took after the session was made, whether
-  or not any check has verified it yet), and a hit passes the session over:
+  or not any check has verified it yet, and of evidence that has expired only
+  a permanent revocation, as the check does), and a hit passes the session over:
   the full handshake that follows judges the evidence, and refuses a revoked
   path with `certificate_revoked`. Looking up intermediates the full
   handshake would not check costs a full handshake at worst, never a wrong
@@ -1639,7 +1658,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a `status_request` acknowledgement with a body (RFC 6066 section 8: it is empty) | `GTLS_ERR_CORRUPT` | `decode_error` |
 | (client, TLS 1.2) a CertificateStatus without an acknowledgement, a second one, or one anywhere but right after the Certificate (before it, or after the ServerKeyExchange) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, either version) a certificate on the server's validated path shown revoked, by a staple or the store, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` |
-| (client, either version) an unsatisfactory staple (unparseable, a bad signature, about another certificate, stale, not yet valid, unknown), beside a good answer from the store too, in either mode; a must-staple leaf whose staple is absent or judged unusable, whatever the store says | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` |
+| (client, either version) an unsatisfactory staple (unparseable, a bad signature, about another certificate, stale and stating no permanent revocation, not yet valid, unknown), beside a good answer from the store too, in either mode; a must-staple leaf whose staple is absent or judged unusable, whatever the store says | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` |
 | (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence; (either mode) a must-staple leaf whose staple `max_revocation_checks` left unjudged or that waits on its delegated responder's status | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
 | (client, either version) the revocation check could not be made (the allocator failed, a path past the check's own bounds) | `GTLS_ERR_OOM`; `GTLS_ERR_LIMIT`; `GTLS_ERR_INTERNAL` | `internal_error` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
