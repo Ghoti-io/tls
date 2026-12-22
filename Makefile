@@ -482,13 +482,20 @@ endif
 # and required to exit nonzero. A control harness without the overflow must
 # exit 0, because a gate that fails for some other reason - a missing clang,
 # a link error - is measuring nothing. Skipped, loudly, when clang is absent;
-# there is nothing to gate then.
+# there is nothing to gate then. The gate is a target of its own because each
+# line of a recipe is a shell of its own: an `exit 0` in the first line ends
+# that line, and the ones after it ran without the compiler and failed.
 check-fuzz-ub: ## Fail unless the fuzz flags make undefined behaviour a failing run
-	@if [ -z "$(FUZZ_CC_OK)" ]; then \
-		printf 'check-fuzz-ub: no %s, so the fuzz flags are not gated here\n' \
-			'$(FUZZ_CXX)' >&2; \
-		exit 0; \
+	@if command -v $(FUZZ_CC) >/dev/null 2>&1 && \
+			command -v $(FUZZ_CXX) >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory check-fuzz-ub-run; \
+	else \
+		printf 'check-fuzz-ub: SKIPPED: it needs %s and %s, so the fuzz flags are not gated here\n' \
+			'$(FUZZ_CC)' '$(FUZZ_CXX)' >&2; \
 	fi
+
+.PHONY: check-fuzz-ub-run
+check-fuzz-ub-run:
 	@mkdir -p $(BUILD_DIR)/fuzzub
 	@printf '#include <cstddef>\n#include <cstdint>\nextern "C" int LLVMFuzzerTestOneInput(const uint8_t * d, size_t n) {\n  static int v = 0x7ffffff0;\n  if (n > 0) { v += d[0] | 0x10; }\n  return v == 0 ? 0 : 0;\n}\n' > $(BUILD_DIR)/fuzzub/ub.cpp
 	@printf '#include <cstddef>\n#include <cstdint>\nextern "C" int LLVMFuzzerTestOneInput(const uint8_t * d, size_t n) {\n  static unsigned v = 0u;\n  if (n > 0) { v += d[0]; }\n  return v == 0u ? 0 : 0;\n}\n' > $(BUILD_DIR)/fuzzub/clean.cpp
