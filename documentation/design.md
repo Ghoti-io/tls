@@ -1657,7 +1657,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a ChangeCipherSpec anywhere but after the client's Finished has gone, a second one, one under keys, one whose body is not the single byte 1; anything after ServerHelloDone in its record; a post-handshake message that is not a HelloRequest | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, TLS 1.2) the server's Finished does not verify | `GTLS_ERR_FINISHED` | `decrypt_error` |
 | (TLS 1.2, either role) a record after the ServerHello that does not say 1.2 | `GTLS_ERR_PROTOCOL` | `protocol_version` |
-| (client, TLS 1.2) more HelloRequests than `max_renegotiations`, during the handshake and after it together | `GTLS_ERR_LIMIT` | `unexpected_message` |
+| (client, TLS 1.2) more HelloRequests than `max_renegotiations` during the handshake, or more than that after it (two counts) | `GTLS_ERR_LIMIT` | `unexpected_message` |
 | (client, TLS 1.2, resuming) a ServerHello that echoes the session id of the 1.2 session on offer with another suite or a `server_name` acknowledgement (another ALPN protocol, or none, is not an error: RFC 7301 section 3.1); the client's own session id echoed with no 1.2 session on offer | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (client, TLS 1.2) a `session_ticket` in the ServerHello with a body, or a NewSessionTicket that does not parse | `GTLS_ERR_CORRUPT` | `decode_error` |
 | (client, TLS 1.2) a NewSessionTicket ticket over `max_ticket_bytes` | `GTLS_ERR_LIMIT` | `decode_error` |
@@ -2179,8 +2179,8 @@ message type; anything else is `unexpected_message`, and a ChangeCipherSpec
 anywhere else (before the client's flight is the early-CCS attack,
 CVE-2014-0224) is too. A HelloRequest during the handshake, in any of these
 states (`WAIT_FIN12` included), is ignored and left out of the transcript
-(RFC 5246 section 7.4.1.1), and counted against `max_renegotiations` like the
-ones after it; a CertificateRequest is taken only in `WAIT_SHD`, once
+(RFC 5246 section 7.4.1.1), and counted, apart from the ones after it, against
+a cap of the same number, `max_renegotiations`; a CertificateRequest is taken only in `WAIT_SHD`, once
 ([TLS 1.2 client authentication](#tls-12-client-authentication)).
 `test_state` counts the six states with the rest, and so does the fuzz-seed
 denominator.
