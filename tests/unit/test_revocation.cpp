@@ -200,6 +200,78 @@ TEST_P(Revocation13Modes, NoEvidenceIsUncheckedUnderSoftAndRefusedUnderHard) {
   }
 }
 
+/* An answer that is no answer (responseStatus tryLater, RFC 6960 section 4.2.1)
+ * has the five octets of a well-formed OCSPResponse and vouches for nothing. */
+TEST_P(Revocation13Modes, AStapleThatIsAnUnsuccessfulResponseIsBadCertificateStatus) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  t.o.staples = {Bytes{0x30, 0x03, 0x0a, 0x01, 0x03}};
+  t.store.ocsp(leaf_ocsp(t.w.pki));
+  t.store.crl(root_crl());
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+}
+
+/* The peer sends a second certificate with the issuer's name and a key of its
+ * own, first where a search by name would find it, and signs the staple with
+ * that key. The issuer is the one the path was validated through. */
+TEST_P(Revocation13Modes, AStapleSignedByAnIssuerOnlyThePeerVouchesForIsBadCertificateStatus) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  CertSpec d;
+  d.subject = "inter";
+  d.issuer = "root";
+  d.key_tag = 9;
+  d.signer_tag = 9;
+  d.ca = true;
+  const Bytes decoy = make_cert(d);
+  t.o.chain = {t.w.pki.leaf, decoy, t.w.pki.inter};
+  t.o.staples = {revb::ocsp(decoy, "inter", 9, t.w.pki.leaf)};
+  t.store.crl(root_crl());
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_STATUS) << result_name(gtls_conn_failure(t.w.conn));
+  expect_failed(t.w.conn, GTLS_ERR_CERT_STATUS, GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE);
+  /* The same list with an honest staple connects: the decoy alone is harmless. */
+  Msg13 honest;
+  honest.w.cfg.revocation_mode = GetParam();
+  honest.o.chain = {honest.w.pki.leaf, decoy, honest.w.pki.inter};
+  honest.o.staples = {leaf_ocsp(honest.w.pki)};
+  honest.store.crl(root_crl());
+  EXPECT_EQ(honest.go(), GTLS_OK) << result_name(gtls_conn_failure(honest.w.conn));
+}
+
+/* The leaf names no OCSP responder and brings no staple: that there is nothing
+ * to ask by OCSP does not make the CRL that lists it go unread. */
+TEST_P(Revocation13Modes, ACrlInTheStoreRevokesALeafThatNamesNoResponder) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}));
+  t.store.crl(root_crl());
+  EXPECT_EQ(t.go(), GTLS_ERR_CERT_REVOKED);
+  expect_failed(t.w.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+  EXPECT_EQ(r.outcome[0].source, GCERT_SOURCE_STORE);
+}
+
+/* The store passes over a CRL that has expired since it was added, so one that
+ * lists the leaf leaves it unchecked, as no evidence would: hard mode refuses
+ * it, soft mode goes on and says it is unchecked. */
+TEST_P(Revocation13Modes, AnExpiredCrlThatListsTheLeafIsNoEvidenceAndNeverAGoodAnswer) {
+  Msg13 t;
+  t.w.cfg.revocation_mode = GetParam();
+  t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay),
+      kNow - 5 * kDay);
+  t.store.crl(root_crl());
+  const GTLS_Result result = t.go();
+  EXPECT_EQ(result, GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
+  GTLS_RevocationReport r = report_of(t.w.conn);
+  ASSERT_EQ(r.count, 3u);
+  EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_NONE);
+  EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+}
+
 INSTANTIATE_TEST_SUITE_P(Both, Revocation13Modes,
     ::testing::Values(GTLS_REVOCATION_SOFT, GTLS_REVOCATION_HARD),
     [](const ::testing::TestParamInfo<GTLS_RevocationMode> & i) {
