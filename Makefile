@@ -192,11 +192,14 @@ HARDEN_CFLAGS := $(call gtls_flag_ok,-fstack-protector-strong) \
 	$(call gtls_flag_ok,-fstack-clash-protection) \
 	$(call gtls_flag_ok,-fcf-protection=full)
 # _FORTIFY_SOURCE does nothing at -O0, whatever asked for that (a debug build,
-# coverage), and some C libraries warn of it there.
+# coverage), and some C libraries warn of it there. A sanitizer checks the C
+# library's calls itself, and knows them by their ordinary names.
 ifneq ($(lastword $(filter -O%,$(HARDEN_PROBE_CFLAGS))),-O0)
+ifeq ($(filter -fsanitize=%,$(HARDEN_PROBE_CFLAGS)),)
 HARDEN_CFLAGS += $(or \
 	$(call gtls_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3), \
 	$(call gtls_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2))
+endif
 endif
 
 CFLAGS := $(BASE_CFLAGS) $(HARDEN_CFLAGS) $(EXTRA_CFLAGS)
@@ -505,7 +508,8 @@ ifeq ($(OS_NAME), Linux)
 	judge -fno-stack-protector ' canary' -fstack-protector-strong; \
 	judge -fno-stack-clash-protection '' -fstack-clash-protection; \
 	judge -fcf-protection=none '' -fcf-protection=full; \
-	judge -U_FORTIFY_SOURCE ' checked-copies' -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2; \
+	$(if $(filter -fsanitize=%,$(HARDEN_PROBE_CFLAGS)),,judge -U_FORTIFY_SOURCE ' checked-copies' \
+		-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2;) \
 	missing() { \
 		dynamic=$$(readelf -dW "$$1") && segments=$$(readelf -lW "$$1") && \
 			symbols=$$(readelf --dyn-syms -W "$$1") || { echo unreadable; return; }; \
