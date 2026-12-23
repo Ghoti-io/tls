@@ -288,6 +288,32 @@ inline Bytes cdp_ext(const std::vector<std::string> & urls) {
   return seq({oid(Bytes{0x55, 0x1d, 0x1f}), tlv(0x04, seq(dps))});
 }
 
+/** cRLDistributionPoints: one point, its list at @p url and issued by CN=@p crl_issuer (cRLIssuer). */
+inline Bytes indirect_cdp_ext(const std::string & url, const std::string & crl_issuer) {
+  const Bytes name = tlv(0xa0, tlv(0xa0, tlv(0x86, Bytes(url.begin(), url.end()))));
+  return seq({oid(Bytes{0x55, 0x1d, 0x1f}),
+      tlv(0x04, seq({seq({name, tlv(0xa2, tlv(0xa4, cn_name(crl_issuer)))})}))});
+}
+
+/** The indirect CRL of that point: @p crl_issuer's, by @p signer_tag's key, revoking CN=@p ca's @p serial for @p reason. */
+inline Bytes indirect_crl(const std::string & url, const std::string & crl_issuer, unsigned char signer_tag,
+    const std::string & ca, const Bytes & serial, unsigned char reason, int64_t this_update, int64_t next_update) {
+  const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
+  const Bytes critical{0x01, 0x01, 0xff};
+  const Bytes entry = seq({integer(serial), der_time(kNow - kDay),
+      seq({seq({oid(Bytes{0x55, 0x1d, 0x15}), tlv(0x04, tlv(0x0a, Bytes{reason}))}),
+          seq({oid(Bytes{0x55, 0x1d, 0x1d}), critical, tlv(0x04, seq({tlv(0xa4, cn_name(ca))}))})})});
+  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), critical,
+      tlv(0x04, seq({tlv(0xa0, tlv(0xa0, tlv(0x86, Bytes(url.begin(), url.end())))), tlv(0x84, Bytes{0xff})}))});
+  const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name(crl_issuer), der_time(this_update),
+      der_time(next_update), seq({entry}), tlv(0xa0, seq({idp}))});
+  Bytes sig(64);
+  EXPECT_EQ(gsec_ed25519_sign(seed_of(signer_tag).data(), tbs.data(), tbs.size(), sig.data()), GSEC_OK);
+  Bytes bits{0x00};
+  bits.insert(bits.end(), sig.begin(), sig.end());
+  return seq({tbs, alg, tlv(0x03, bits)});
+}
+
 /** A revocation store that frees itself. */
 struct Store {
   GCERT_RevocationStore * store = nullptr;

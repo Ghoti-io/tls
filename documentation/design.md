@@ -1001,7 +1001,12 @@ both roles, and its outcome has `stale` set, so that a caller can tell an old
 list from a current one. Under soft fail the certificate would otherwise be
 accepted, unchecked, from the moment the list that revokes it went out of
 date. A hold may have been lifted since, and an OCSP answer without a reason,
-or for unspecified, may hide one, so those leave the certificate unchecked. A stale staple is
+or for unspecified, may hide one, so those leave the certificate unchecked. The
+end of the certificate that signed the evidence, a delegated responder's or a
+separate CRL issuer's, is treated as the end of the evidence: it has to have been
+valid when the evidence was issued. (A CRL issuer is looked for among the path's
+own certificates, so one that ends does so while the handshake waits for a
+fetch.) A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
 No good answer takes it back, however late: a certificate revoked for good stays

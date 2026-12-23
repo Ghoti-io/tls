@@ -948,6 +948,67 @@ TEST_P(RevResume, ARevocationOutlivesItsRespondersCertificate) {
   }
 }
 
+/* The same for the certificate of a CRL issuer. The path's own certificates
+ * are the ones a separate CRL issuer is looked for among, and they were in
+ * force when the path was validated, so the certificate ends while the
+ * handshake waits for the list: leaf <- inter <- upper <- root, the leaf's
+ * point naming upper as its cRLIssuer. A hold does not outlive it. */
+TEST_P(RevResume, ARevocationOutlivesItsCrlIssuersCertificate) {
+  const RevCase & k = GetParam();
+  const int64_t ends = kNow + 600;
+  const int64_t later = kNow + 700;
+  for (int64_t next : {kNow + 300, kNow + kDay}) {   /* the list expired by then, or still in force */
+    for (int hard = 0; hard < 2; hard++) {
+      for (unsigned char reason : {1, 6}) {
+        SCOPED_TRACE(::testing::Message() << (next < later ? "expired " : "fresh ") << (hard ? "hard" : "soft")
+                                          << " reason " << int(reason));
+        FetchPki f({revb::indirect_cdp_ext(kInterCrl, "upper")});
+        CertSpec u;
+        u.subject = "upper";
+        u.issuer = "root";
+        u.key_tag = 6;
+        u.signer_tag = 1;
+        u.ca = true;
+        u.serial = 21;
+        u.not_after = ends;
+        const Bytes upper = make_cert(u);
+        CertSpec i;
+        i.subject = "inter";
+        i.issuer = "upper";
+        i.key_tag = 2;
+        i.signer_tag = 6;
+        i.ca = true;
+        i.serial = 22;
+        f.inter = make_cert(i);
+        f.server_cred->chain = {f.leaf, f.inter, upper};
+        f.client_cred->chain = {f.client, f.inter, upper};
+        Rx x(k, true, std::move(f));
+        revb::Store st;
+        st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+        st.crl(revb::crl("upper", 6, {}, kNow - 3600, kNow + kDay));
+        x.checker().revocation_store = st.store;
+        x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+        x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+        ASSERT_EQ(x.go(), GTLS_OK);
+        Fetcher get;
+        get.crl[kInterCrl] = revb::indirect_crl(kInterCrl, "upper", 6, "inter",
+            revb::serial_of(x.checked_leaf()), reason, kNow - 60, next);
+        ASSERT_EQ(get.fetch(x.checking()), 1u) << x.why();
+        ASSERT_EQ(get.answered, 1u);
+        const GTLS_Result r = gtls_conn_revocation_resume(x.checking(), later);
+        if (reason == 1) {
+          EXPECT_EQ(r, GTLS_ERR_CERT_REVOKED);
+          expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+          EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+        } else {
+          EXPECT_EQ(r == GTLS_OK, !hard) << result_name(r);
+          EXPECT_NE(r, GTLS_ERR_CERT_REVOKED);
+        }
+      }
+    }
+  }
+}
+
 /* What gtls_conn_revocation_keep takes and refuses, and that an answer is held
  * to the nonce of the request it answers. */
 TEST_P(RevResume, WhatARefusedConnectionKeeps) {
