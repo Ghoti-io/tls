@@ -1462,6 +1462,61 @@ TEST_P(RevResume, APeersOwnListDoesNotMakeItGood) {
   }
 }
 
+/* A revoked CA, "x", certifies a key under the name of the leaf's CA, or of its CRL
+ * issuer, whose list calls the leaf good; the peer puts that certificate on its path
+ * by having the CA's public key certified again below it. The whole path is in
+ * scope, so "x" is checked itself, and its revocation in the store refuses the peer. */
+TEST_P(RevResume, ARevokedCaOnThePathIsRefusedThoughItsRogueCrlIssuerCallsTheLeafGood) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 4; which++) {
+    const bool hard = (which & 1) != 0;
+    const bool indirect = (which & 2) != 0;
+    SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (indirect ? " indirect" : " direct"));
+    const std::string name = indirect ? "crl-issuer" : "inter";
+    const unsigned char rogue_tag = 0x52, x_tag = 0x53;
+    FetchPki f(std::vector<Bytes>{indirect ? revb::indirect_cdp_ext(kInterCrl, name) : revb::cdp_ext({kInterCrl})});
+    CertSpec c;
+    c.ca = true;
+    c.subject = "x";
+    c.issuer = "root";
+    c.key_tag = x_tag;
+    c.signer_tag = 1;
+    c.serial = 33;
+    const Bytes x_cert = make_cert(c);
+    c.subject = name;
+    c.issuer = "x";
+    c.key_tag = rogue_tag;
+    c.signer_tag = x_tag;
+    c.serial = 32;
+    const Bytes rogue = make_cert(c);
+    c.subject = "inter";
+    c.issuer = name;
+    c.key_tag = 2;   /* the CA's own */
+    c.signer_tag = rogue_tag;
+    c.serial = 31;
+    f.inter = make_cert(c);
+    for (Cred * cred : {f.server_cred.get(), f.client_cred.get()}) {
+      cred->chain = {cred->chain[0], f.inter, rogue, x_cert};
+    }
+    Rx x(k, true, std::move(f));
+    revb::Store st;
+    st.crl(root_list({revb::serial_of(x_cert)}));
+    st.crl(revb::crl("x", x_tag, {}));
+    st.crl(revb::crl(name, rogue_tag, {}));
+    if (indirect) {
+      st.crl(revb::indirect_crl(kInterCrl, name, rogue_tag, "inter", kOtherSerial, 1, kNow - 3600, kNow + kDay));
+    }
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    const GTLS_RevocationReport r = report_of(x.checking());
+    ASSERT_EQ(r.count, 5u);
+    EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+    EXPECT_EQ(r.outcome[3].status, GCERT_OUTCOME_REVOKED);
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  }
+}
+
 /* The candidates take no part in the peer's own path: a chain sent without its
  * intermediate, and one whose root is not trusted, are refused with those very
  * certificates among them, as they are without. */

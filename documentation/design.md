@@ -978,10 +978,17 @@ pool. Without it a list signed by anything off the path is no evidence. The rule
   revocation status established, one level deep. And none of them enters the
   building of the peer's path: a peer that leaves out an intermediate is
   refused though the intermediate is among them.
-- **Only the application supplies them.** Certificates that a peer sends beside its path
-  do not become candidates: a peer could otherwise choose the evidence it is
-  judged by, and spend this end's signature checks. **Nothing is fetched** for them
-  either: no caIssuers URL of an authority information access extension, of a
+- **Only the application supplies them.** Certificates that a peer sends beside its
+  path do not become candidates: a peer could otherwise choose the evidence it is
+  judged by, and spend this end's signature checks. For the same reason the
+  application is not to add certificates that a peer sent: `certificate` asks how a
+  list's signer stands and not how the CAs above it do, so a revoked CA can certify
+  a key under another CA's name, and a list signed with it calls a revoked leaf
+  good. From the peer's own path that works only under `GTLS_REVOCATION_SCOPE_LEAF`,
+  which does not notice a revoked CA, in hard mode too, so that such a CA can vouch
+  for any leaf below it; with the default scope the CA is checked itself, and the
+  handshake is refused once it is known to be revoked. **Nothing is fetched** for
+  them either: no caIssuers URL of an authority information access extension, of a
   certificate or of a CRL (RFC 5280 sections 4.2.2.1 and 5.2.7), is followed or
   reported as a want.
 - The context copies them, unlike the store and the responders, and parses

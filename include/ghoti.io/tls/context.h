@@ -329,6 +329,11 @@ typedef enum GTLS_RevocationScope {
    * ::GCERT_OUTCOME_NOT_CHECKED. This does **not** meet NIST SP 800-52r2
    * 3.5.1 or 4.5.1. It is for a client whose CAs publish no status for
    * their intermediates.
+   *
+   * **A revoked CA on the peer's path is not noticed**, under
+   * ::GTLS_REVOCATION_HARD too, and it can vouch for any leaf below it, one
+   * that its own CA revoked included. Use ::GTLS_REVOCATION_SCOPE_PATH where
+   * that matters.
    */
   GTLS_REVOCATION_SCOPE_LEAF
 } GTLS_RevocationScope;
@@ -1074,6 +1079,13 @@ typedef struct GTLS_ContextConfig {
    * the caller supplies them: extra certificates that a peer sends do not
    * become candidates, and none is fetched. One that has expired is taken,
    * since it can still show a permanent revocation signed while it was in force.
+   *
+   * **Give only certificates chosen for this purpose, never ones that a peer
+   * sent.** The status of a list's signer is asked for, and not that of the CAs
+   * above the signer. So a revoked CA under the same anchor can certify a key
+   * under another CA's name, and with that certificate and its own among these
+   * a list signed with the key makes a revoked leaf of the other CA good, under
+   * ::GTLS_REVOCATION_HARD too.
    *
    * Copied, and parsed, when the context is made: one that does not parse is
    * ::GTLS_ERR_INVALID, as is a NULL among them. They share
