@@ -912,48 +912,114 @@ TEST_P(RevResume, AListKnownToBeOutdatedLetsNobodyThroughAsGood) {
   }
 }
 
+namespace {
+
+/* What the holder of key 8 signs as "responder", a delegate of @p issuer whose
+ * certificate ended two days ago: @p leaf revoked for keyCompromise, @p days
+ * days ago, for a week. */
+Bytes expired_responders_answer(const Bytes & issuer, const Bytes & leaf, int days) {
+  CertSpec s;
+  s.subject = "responder";
+  s.key_tag = 8;
+  s.serial = 9;
+  s.not_after = kNow - 2 * kDay;
+  s.extra_exts = {revb::ocsp_signing_ext()};
+  revb::Response a;
+  a.responder_name = "responder";
+  a.signer_tag = 8;
+  a.certs = {make_cert(s)};
+  revb::Single one = revb::single_for(issuer, leaf);
+  one.status = GCERT_OCSP_REVOKED;
+  one.reason = 1;
+  one.this_update = kNow - days * kDay;
+  one.has_next = true;
+  one.next_update = one.this_update + 7 * kDay;
+  a.singles.push_back(one);
+  a.produced_at = one.this_update + 60;
+  return revb::build(a);
+}
+
+/* gcert_revstore_add_fetched of one answer about @p leaf at @p now: how many the store holds. */
+size_t add_fetched(revb::Store & st, const Bytes & leaf, const Bytes & issuer, unsigned kind, const Bytes & der,
+    int64_t now) {
+  revb::Cert l(leaf);
+  revb::Cert i(issuer);
+  const GCERT_X509 path[2] = {l.x, i.x};
+  GCERT_RevocationAnswer a;
+  std::memset(&a, 0, sizeof a);
+  a.kind = kind;
+  a.der = der.data();
+  a.len = der.size();
+  GCERT_RevocationCheck in;
+  std::memset(&in, 0, sizeof in);
+  in.path = path;
+  in.path_len = 2;
+  in.fetched = &a;
+  in.fetched_count = 1;
+  in.store = st.store;
+  size_t held = 9;
+  EXPECT_EQ(gcert_revstore_add_fetched(&in, now, &held), GCERT_OK);
+  return held;
+}
+
+}  // namespace
+
 /* An answer that revokes for good, signed by a delegated responder whose own
- * certificate has expired since: the peer stays refused. */
+ * certificate has expired since: the peer stays refused when the answer was
+ * accepted before that, or the application loads it. */
 TEST_P(RevResume, ARevocationOutlivesItsRespondersCertificate) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int loaded = 0; loaded < 2; loaded++) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (loaded ? " loaded" : " accepted in time"));
+      Rx x(k);
+      const Bytes a = expired_responders_answer(x.pki.inter, x.checked_leaf(), 3);
+      revb::Store st;
+      st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      if (loaded) {
+        st.ocsp(a);
+      } else {
+        EXPECT_EQ(add_fetched(st, x.checked_leaf(), x.pki.inter, GCERT_EVIDENCE_OCSP, a, kNow - 5 * kDay / 2), 1u);
+      }
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+    }
+  }
+}
+
+/* The key of a responder whose certificate has ended, in the wrong hands, and
+ * an answer dated back to when it was in force: a good peer is not refused. */
+TEST_P(RevResume, TheKeyOfAnExpiredResponderRefusesNobody) {
   const RevCase & k = GetParam();
   for (int hard = 0; hard < 2; hard++) {
     SCOPED_TRACE(hard ? "hard" : "soft");
     Rx x(k);
-    CertSpec s;
-    s.subject = "responder";
-    s.key_tag = 8;
-    s.serial = 9;
-    s.not_after = kNow - 2 * kDay;
-    s.extra_exts = {revb::ocsp_signing_ext()};
-    revb::Response a;
-    a.responder_name = "responder";
-    a.signer_tag = 8;
-    a.certs = {make_cert(s)};
-    revb::Single one = revb::single_for(x.pki.inter, x.checked_leaf());
-    one.status = GCERT_OCSP_REVOKED;
-    one.reason = 1;
-    one.this_update = kNow - 3 * kDay;
-    one.has_next = true;
-    one.next_update = kNow + 4 * kDay;
-    a.singles.push_back(one);
-    a.produced_at = one.this_update + 60;
-    revb::Store st;
-    st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
-    st.ocsp(revb::build(a));
-    x.checker().revocation_store = st.store;
     x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
     ASSERT_EQ(x.go(), GTLS_OK);
-    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
-    EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+    const Bytes forged = expired_responders_answer(x.pki.inter, x.checked_leaf(), 5);
+    EXPECT_EQ(add_fetched(x.store, x.checked_leaf(), x.pki.inter, GCERT_EVIDENCE_OCSP, forged, kNow), 0u);
+    ASSERT_EQ(x.resume(nullptr, kNow + 60), GTLS_OK);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+    /* Also as an answer in the store that nothing verified. */
+    EXPECT_EQ(gcert_revstore_add_ocsp(x.store.store, forged.data(), forged.size(), GCERT_STORE_FETCHED, kNow,
+                  nullptr),
+        GCERT_OK);
+    ASSERT_EQ(x.resume(nullptr, kNow + 120), GTLS_OK);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
   }
 }
 
-/* The same for the certificate of a CRL issuer. The path's own certificates
+/* The same for the key of a CRL issuer. The path's own certificates
  * are the ones a separate CRL issuer is looked for among, and they were in
  * force when the path was validated, so the certificate ends while the
  * handshake waits for the list: leaf <- inter <- upper <- root, the leaf's
- * point naming upper as its cRLIssuer. A hold does not outlive it. */
-TEST_P(RevResume, ARevocationOutlivesItsCrlIssuersCertificate) {
+ * point naming upper as its cRLIssuer. The list came too late to count. */
+TEST_P(RevResume, AListFetchedAfterItsCrlIssuersCertificateEndedRevokesNothing) {
   const RevCase & k = GetParam();
   const int64_t ends = kNow + 600;
   const int64_t later = kNow + 700;
@@ -996,14 +1062,10 @@ TEST_P(RevResume, ARevocationOutlivesItsCrlIssuersCertificate) {
         ASSERT_EQ(get.fetch(x.checking()), 1u) << x.why();
         ASSERT_EQ(get.answered, 1u);
         const GTLS_Result r = gtls_conn_revocation_resume(x.checking(), later);
-        if (reason == 1) {
-          EXPECT_EQ(r, GTLS_ERR_CERT_REVOKED);
-          expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
-          EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
-        } else {
-          EXPECT_EQ(r == GTLS_OK, !hard) << result_name(r);
-          EXPECT_NE(r, GTLS_ERR_CERT_REVOKED);
-        }
+        EXPECT_EQ(r == GTLS_OK, !hard) << result_name(r);
+        EXPECT_NE(r, GTLS_ERR_CERT_REVOKED);
+        EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+        EXPECT_EQ(stats_of(st).entries, 2u);
       }
     }
   }

@@ -1003,10 +1003,13 @@ accepted, unchecked, from the moment the list that revokes it went out of
 date. A hold may have been lifted since, and an OCSP answer without a reason,
 or for unspecified, may hide one, so those leave the certificate unchecked. The
 end of the certificate that signed the evidence, a delegated responder's or a
-separate CRL issuer's, is treated as the end of the evidence: it has to have been
-valid when the evidence was issued. (A CRL issuer is looked for among the path's
-own certificates, so one that ends does so while the handshake waits for a
-fetch.) A stale staple is
+separate CRL issuer's, is treated as the end of the evidence, but only for what a
+check accepted before it, or the application loaded into the store itself:
+whoever holds the key of an expired signer can date an answer back, so one that
+comes by staple, by fetch or through `gtls_conn_revocation_keep` after that end
+revokes nothing, and the certificate is then judged on the rest. (A CRL issuer is
+looked for among the path's own certificates, so one that ends does so while the
+handshake waits for a fetch.) A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
 No good answer takes it back, however late: a certificate revoked for good stays
