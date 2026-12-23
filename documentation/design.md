@@ -12,7 +12,9 @@ the controls for each of its checks and the
 [client authentication](#client-authentication) in both versions and both
 roles, with [post-handshake authentication](#post-handshake-authentication),
 resumption as [a client's identity](#a-clients-identity), and the
-[thread contract](#threads) under ThreadSanitizer; and, on 2026-12-10, the
+[thread contract](#threads) under ThreadSanitizer; on 2026-12-09, the
+[revocation check](#revocation) of the peer's path in both roles and
+[OCSP stapling](#ocsp-stapling); and, on 2026-12-10, the
 [hybrid key exchange](#hybrid-key-exchange) of X25519 or P-256 with ML-KEM-768,
 first in the default group list. What is not built is listed under [Not here](#not-here).
 
@@ -3867,7 +3869,7 @@ secret; SecP384r1MLKEM1024, the third hybrid of draft-ietf-tls-ecdhe-mlkem-05,
 which needs ML-KEM-1024, a parameter set `security` does not build; a pure
 ML-KEM group, which keeps no ECDH part to fall back on should ML-KEM fall and
 which the hybrids' draft does not define; DTLS; I/O of any kind (revocation evidence is fetched by the
-caller while the handshake waits, under Revocation); the `http`
-adapter.
-`GTLS_ContextConfig` already has room for an external PSK and a client
-certificate (a client context's `chain` and `key`, refused today).
+caller while the handshake waits, under Revocation), so a socket and HTTP over
+this library are other libraries' work.
+`GTLS_ContextConfig` has fields for an external PSK (`psk`, `psk_identity` and
+their lengths); `gtls_context_new` refuses any value in them.

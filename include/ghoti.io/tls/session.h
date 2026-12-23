@@ -24,9 +24,11 @@
  * Session tickets and resumption (RFC 8446 sections 2.2, 4.2.11 and 4.6.1).
  *
  * **Stateless.** A server keeps nothing per session. It seals what it needs
- * to resume one (the PSK, the suite, the ages, the ALPN protocol and the
- * server name of the original session, and nothing else) into the ticket
- * under a key *the caller supplies*, and opens the ticket when it comes back.
+ * to resume one into the ticket under a key *the caller supplies*, and opens
+ * the ticket when it comes back: the PSK, the suite, the ages, the ALPN
+ * protocol and the server name of the original session, its early data
+ * allowance, and, when the client was authenticated, the client's identity
+ * and what the revocation check of it found (below).
  * The library never generates, stores or persists a ticket key: a
  * ::GTLS_TicketKey is a name, 32 bytes of key and a window of Unix seconds,
  * and a context is given a list of them
@@ -50,9 +52,10 @@
  * it, and, under a revocation check (::GTLS_ContextConfig::revocation_mode),
  * when the check is due again and the identifier of each certificate but the
  * anchor (below). **It is bound to nothing else.** In particular it is not
- * bound to the trust store or the
- * verification hook that authenticated the connection it came from: a resumed
- * connection sends no certificate and runs no chain check, so a session
+ * bound to the trust store (::GTLS_ContextConfig::trust) or the
+ * ::GTLS_ContextConfig::peer_policy that accepted the server of the
+ * connection it came from: a resumed connection receives no certificate and
+ * runs neither the chain check nor that callback, so a session
  * carried to a connection with a different (or looser) trust configuration
  * resumes on the authority of the first. A caller must not share sessions,
  * or their serialised blobs, across contexts whose trust differs, and should
