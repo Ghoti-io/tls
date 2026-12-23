@@ -1175,6 +1175,502 @@ TEST_P(RevResume, TheStoreKeepsWhatTheContextsPolicyTakes) {
   }
 }
 
+/* ================================ a CRL issuer that is not on the path */
+
+namespace {
+
+const std::string kSignerCrl = "http://crl.test/signer.crl";
+
+/** Certificates for GTLS_ContextConfig::revocation_crl_issuers. */
+struct CrlIssuers {
+  std::vector<Bytes> der;
+  std::vector<const void *> ptr;
+  std::vector<size_t> len;
+  explicit CrlIssuers(std::vector<Bytes> d) : der(std::move(d)) {
+    for (const Bytes & b : der) {
+      ptr.push_back(b.data());
+      len.push_back(b.size());
+    }
+  }
+  void give(GTLS_ContextConfig & cfg) const {
+    cfg.revocation_crl_issuers = ptr.empty() ? nullptr : ptr.data();
+    cfg.revocation_crl_issuer_lens = len.empty() ? nullptr : len.data();
+    cfg.revocation_crl_issuer_count = ptr.size();
+  }
+};
+
+/**
+ * Who signs the lists about the leaves "inter" issued: another key of the same
+ * CA (a certificate "inter" issued to itself, for a key of its own), or the
+ * issuer of an indirect CRL, "crls", which the root issued. Neither certificate
+ * is on the path.
+ */
+struct Separate {
+  bool indirect;
+
+  std::string name() const { return indirect ? "crls" : "inter"; }
+  FetchPki pki() const {
+    return FetchPki({indirect ? revb::indirect_cdp_ext(kInterCrl, "crls") : revb::cdp_ext({kInterCrl})});
+  }
+  CertSpec spec() const {
+    CertSpec c;
+    c.subject = name();
+    c.issuer = indirect ? "root" : "inter";
+    c.key_tag = 0x51;
+    c.signer_tag = indirect ? 1 : 2;
+    c.serial = 31;
+    c.ca = true;   /* a signer that has basicConstraints has to be one */
+    c.key_usage = Bytes{0x01, 0x02};   /* cRLSign */
+    c.extra_exts = {revb::cdp_ext({kSignerCrl})};
+    return c;
+  }
+  Bytes cert() const { return make_cert(spec()); }
+  /** Its list, naming @p serial for keyCompromise. */
+  Bytes list(const Bytes & serial, int64_t from = kNow - 3600, int64_t to = kNow + kDay) const {
+    return indirect ? revb::indirect_crl(kInterCrl, "crls", 0x51, "inter", serial, 1, from, to)
+                    : revb::crl("inter", 0x51, {serial}, from, to, 1);
+  }
+  /**
+   * The list that says how that signer stands, naming @p serials: the root's, or
+   * the one "inter" signs with its own key, which is about CAs only and so says
+   * nothing of the leaves.
+   */
+  Bytes status(const std::vector<Bytes> & serials, int64_t from = kNow - 7200, int64_t to = kNow + kDay) const {
+    return indirect ? revb::crl("root", 1, serials, from, to, 1) : revb::cas_crl("inter", 2, serials, from, to);
+  }
+};
+
+const Bytes kOtherSerial{0x7f};   /* no certificate's here */
+
+Bytes root_list(const std::vector<Bytes> & serials, int64_t from = kNow - 7200, int64_t to = kNow + kDay) {
+  return revb::crl("root", 1, serials, from, to, 1);
+}
+
+/** Load both lists the path and the signer need: the root's, and the signer's own. */
+void load_status(revb::Store & st, const Separate & off, const std::vector<Bytes> & serials) {
+  st.crl(off.status(serials));
+  if (!off.indirect) {
+    st.crl(root_list({}));
+  }
+}
+
+Bytes copied(const unsigned char * p, size_t n) { return p != nullptr ? Bytes(p, p + n) : Bytes(); }
+
+}  // namespace
+
+/* The list decides, in either role, when the context has its signer's
+ * certificate, which it copied; without it the leaf is unchecked. A session
+ * made on it resumes until the store holds a list that revokes the leaf. */
+TEST_P(RevResume, AListOfACrlIssuerOffThePathDecides) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 16; which++) {
+    const Separate off{(which & 1) != 0};
+    const bool hard = (which & 2) != 0;
+    const bool revoked = (which & 4) != 0;
+    const bool given = (which & 8) != 0;
+    SCOPED_TRACE(::testing::Message() << off.name() << (hard ? " hard" : " soft") << (revoked ? " revoked" : " good")
+                                      << (given ? " given" : " not given"));
+    Rx x(k, true, off.pki());
+    revb::Store st;
+    load_status(st, off, {});
+    st.crl(off.list(revoked ? revb::serial_of(x.checked_leaf()) : kOtherSerial));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    {
+      CrlIssuers issuers({off.cert()});
+      if (given) {
+        issuers.give(x.checker());
+      }
+      ASSERT_EQ(x.p->build(), GTLS_OK);
+      std::fill(issuers.der[0].begin(), issuers.der[0].end(), static_cast<unsigned char>(0xff));
+    }
+    x.run();
+    const GTLS_RevocationReport r = report_of(x.checking());
+    if (!given) {
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+      if (hard) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      } else {
+        EXPECT_TRUE(x.p->connected()) << x.why();
+      }
+      continue;
+    }
+    if (revoked) {
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      continue;
+    }
+    ASSERT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+    EXPECT_EQ(r.summary, GTLS_REVOCATION_CHECKED);
+    SessionPtr s(x.session());
+    ASSERT_EQ(x.resume(s.s, kNow + 60), GTLS_OK);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(gtls_conn_resumed(x.S()), 1);
+    st.crl(off.list(revb::serial_of(x.checked_leaf()), kNow - 60));
+    ASSERT_EQ(x.resume(s.s, kNow + 61), GTLS_OK);
+    EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  }
+}
+
+/* A list says nothing, neither good nor revoked, when its signer is revoked, or
+ * has no path to the anchor the peer's path ends at, whatever else is among the
+ * candidates: they are not anchors, and another anchor of the store's is not
+ * this peer's. */
+TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
+  const RevCase & k = GetParam();
+  CertSpec o;
+  o.key_tag = 0x52;
+  o.signer_tag = 0x52;
+  o.ca = true;
+  o.serial = 41;
+  for (int indirect = 0; indirect < 2; indirect++) {
+    const Separate off{indirect != 0};
+    for (int why = 0; why < 4; why++) {   /* revoked; no path; "root" with another key; another anchor */
+      for (int revoked = 0; revoked < 2; revoked++) {
+        SCOPED_TRACE(::testing::Message() << off.name() << " why " << why << (revoked ? " revoked" : " good"));
+        Rx x(k, true, off.pki());
+        o.subject = o.issuer = why == 2 ? "root" : "other";
+        const Bytes other = make_cert(o);
+        CertSpec s = off.spec();
+        std::vector<Bytes> give;
+        if (why != 0) {
+          s.issuer = o.subject;
+          s.signer_tag = o.key_tag;
+        }
+        give.push_back(make_cert(s));
+        if (why > 1) {
+          give.push_back(other);
+        }
+        if (why == 3) {
+          std::unique_ptr<Trust> both(new Trust({x.pki.root, other}));
+          (k.server_checks ? x.strust : x.p->trust) = std::move(both);
+          if (k.server_checks) {
+            x.p->scfg.trust = x.strust->store;
+          }
+        }
+        const CrlIssuers issuers(give);
+        issuers.give(x.checker());
+        revb::Store st;
+        load_status(st, off, why == 0 ? std::vector<Bytes>{revb::serial_of(off.cert())} : std::vector<Bytes>{});
+        st.crl(revb::crl("other", 0x52, {}));
+        st.crl(off.list(revoked ? revb::serial_of(x.checked_leaf()) : kOtherSerial));
+        x.checker().revocation_store = st.store;
+        x.checker().revocation_mode = GTLS_REVOCATION_HARD;
+        ASSERT_EQ(x.go(), GTLS_OK);
+        expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+        EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+        EXPECT_EQ(report_of(x.checking()).outcome[1].status, GCERT_OUTCOME_GOOD);
+      }
+    }
+  }
+}
+
+/* The candidates take no part in the peer's own path: a chain sent without its
+ * intermediate, and one whose root is not trusted, are refused with those very
+ * certificates among them, as they are without. */
+TEST_P(RevResume, CrlIssuersAreNeitherAnchorsNorLinksOfThePeersPath) {
+  const RevCase & k = GetParam();
+  CertSpec o;
+  o.subject = o.issuer = "other";
+  o.key_tag = o.signer_tag = 0x52;
+  o.ca = true;
+  const Bytes other = make_cert(o);
+  for (int untrusted = 0; untrusted < 2; untrusted++) {
+    for (int given = 0; given < 2; given++) {
+      SCOPED_TRACE(::testing::Message() << (untrusted ? "root" : "intermediate") << (given ? " given" : ""));
+      FetchPki f;
+      if (!untrusted) {
+        (k.server_checks ? f.client_cred : f.server_cred)->chain = {k.server_checks ? f.client : f.leaf};
+      }
+      Rx x(k, true, std::move(f));
+      if (k.server_checks) {
+        x.p->scfg.ca_hints = GTLS_CA_HINTS_NONE;   /* so that the client sends it anyway */
+      }
+      if (untrusted) {
+        std::unique_ptr<Trust> t(new Trust({other}));
+        (k.server_checks ? x.strust : x.p->trust) = std::move(t);
+        if (k.server_checks) {
+          x.p->scfg.trust = x.strust->store;
+        }
+      }
+      const CrlIssuers issuers({x.pki.inter, x.pki.root});
+      if (given) {
+        issuers.give(x.checker());
+      }
+      ASSERT_EQ(x.go(), GTLS_OK);
+      ASSERT_TRUE(gtls_conn_is_failed(x.checking())) << x.why();
+      EXPECT_FALSE(x.p->connected());
+      EXPECT_EQ(gtls_conn_failure(x.checking()), GTLS_ERR_CERT_ISSUER) << x.why();
+    }
+  }
+}
+
+/* Two certificates for the CRL issuer's one key, one of them expired or
+ * revoked: the other's standing is the list's, in either order. */
+TEST_P(RevResume, ACrlIssuersOtherCertificateDoesNotSpoilItsList) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 16; which++) {
+    const Separate off{(which & 1) != 0};
+    const bool first = (which & 2) != 0;
+    const bool expired = (which & 4) != 0;
+    const bool revoked = (which & 8) != 0;
+    SCOPED_TRACE(::testing::Message() << off.name() << (expired ? " expired" : " revoked") << (first ? " first" : " last")
+                                      << (revoked ? ": revoked" : ": good"));
+    Rx x(k, true, off.pki());
+    CertSpec bad = off.spec();
+    bad.serial = 32;
+    if (expired) {
+      bad.not_after = kNow - kDay;
+    }
+    const Bytes other = make_cert(bad);
+    const CrlIssuers issuers(first ? std::vector<Bytes>{other, off.cert()}
+                                   : std::vector<Bytes>{off.cert(), other});
+    issuers.give(x.checker());
+    revb::Store st;
+    load_status(st, off, expired ? std::vector<Bytes>{} : std::vector<Bytes>{revb::serial_of(other)});
+    st.crl(off.list(revoked ? revb::serial_of(x.checked_leaf()) : kOtherSerial));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = GTLS_REVOCATION_HARD;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    if (revoked) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    } else {
+      EXPECT_TRUE(x.p->connected()) << x.why();
+      EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+    }
+  }
+}
+
+/* The revoked key of a CRL issuer does not remove what that issuer had revoked:
+ * a later list it signs, loaded or fetched, takes no place in the store, and the
+ * older one still refuses the leaf when the issuer's certificate has ended. */
+TEST_P(RevResume, ARevokedCrlIssuersLaterListRemovesNoRevocation) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 4; which++) {
+    const Separate off{(which & 1) != 0};
+    const bool fetched = (which & 2) != 0;
+    SCOPED_TRACE(::testing::Message() << off.name() << (fetched ? " fetched" : " in the store"));
+    Rx x(k, true, off.pki());
+    CertSpec s = off.spec();
+    s.not_after = kNow + 2 * kDay;
+    const CrlIssuers issuers({make_cert(s)});
+    issuers.give(x.checker());
+    revb::Store st;
+    load_status(st, off, {});
+    const Bytes older = off.list(revb::serial_of(x.checked_leaf()), kNow - 7200);
+    ASSERT_EQ(gcert_revstore_add_crl(st.store, older.data(), older.size(), GCERT_STORE_FETCHED, kNow, nullptr),
+        GCERT_OK);
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_fetch = fetched ? GTLS_REVOCATION_FETCH_ON : GTLS_REVOCATION_FETCH_OFF;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    /* Its CA revokes the CRL issuer, whose key then signs a list without the leaf. */
+    st.crl(off.status({revb::serial_of(make_cert(s))}, kNow - 3600));
+    const Bytes later = off.list(kOtherSerial, kNow - 60, kNow + 5 * kDay);
+    if (!fetched) {
+      ASSERT_EQ(gcert_revstore_add_crl(st.store, later.data(), later.size(), GCERT_STORE_FETCHED, kNow, nullptr),
+          GCERT_OK);
+    }
+    ASSERT_EQ(x.resume(nullptr, kNow + 1), GTLS_OK);
+    if (fetched) {
+      Fetcher get;
+      get.crl[kInterCrl] = later;
+      EXPECT_GE(get.fetch(x.checking()), 1u) << x.why();
+      EXPECT_EQ(get.answered, 1u);
+      EXPECT_EQ(gtls_conn_revocation_resume(x.checking(), kNow + 1), GTLS_OK);
+      x.run();
+    }
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+    st.crl(off.status({}, kNow + 5 * kDay / 2, kNow + 4 * kDay), kNow + 3 * kDay);
+    for (int again = 0; again < 2; again++) {
+      ASSERT_EQ(x.resume(nullptr, kNow + 3 * kDay + again), GTLS_OK);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+    }
+  }
+}
+
+/* The CRL issuer's own status is a depth-1 want, with the certificate that
+ * issued it: the root, the leaf's own CA, or a candidate, and of candidates with
+ * one name the one whose key signed it, in force first. The list fetched for it
+ * settles the leaf. */
+TEST_P(RevResume, ACrlIssuerOffThePathIsAWantWithItsIssuer) {
+  const RevCase & k = GetParam();
+  auto ca = [](unsigned char tag, unsigned serial, int64_t not_after) {
+    CertSpec c;
+    c.subject = "mid";
+    c.issuer = "root";
+    c.key_tag = tag;
+    c.signer_tag = 1;
+    c.ca = true;
+    c.serial = serial;
+    c.not_after = not_after;
+    return make_cert(c);
+  };
+  const Bytes mid = ca(0x53, 51, kNow + 30 * kDay);
+  const Bytes mid_other_key = ca(0x54, 52, kNow + 30 * kDay);
+  const Bytes mid_ended = ca(0x53, 53, kNow - kDay);
+  enum { kRoot, kLeafsCa, kMid, kMids };
+  for (int by = kRoot; by <= kMids; by++) {
+    for (int answer = 0; answer < 3; answer++) {   /* all good; the leaf revoked; the CRL issuer revoked */
+      SCOPED_TRACE(::testing::Message() << "by " << by << " answer " << answer);
+      const Separate off{by != kRoot};   /* and, by the root, "inter" with another key */
+      Rx x(k, true, off.pki());
+      CertSpec s = off.spec();
+      std::vector<Bytes> give;
+      Bytes issuer = x.pki.root;
+      unsigned char tag = 1;
+      if (by == kLeafsCa) {
+        issuer = x.pki.inter;
+        tag = 2;
+      } else if (by != kRoot) {
+        issuer = mid;
+        tag = 0x53;
+        give = by == kMid ? std::vector<Bytes>{mid} : std::vector<Bytes>{mid_ended, mid_other_key, mid};
+      }
+      s.issuer = by == kRoot ? "root" : by == kLeafsCa ? "inter" : "mid";
+      s.signer_tag = tag;
+      const Bytes signer = make_cert(s);
+      give.insert(give.begin(), signer);
+      const CrlIssuers issuers(give);
+      issuers.give(x.checker());
+      revb::Store st;
+      if (by != kRoot) {
+        st.crl(root_list({}));
+      }
+      st.crl(off.list(answer == 1 ? revb::serial_of(x.checked_leaf()) : kOtherSerial));
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = GTLS_REVOCATION_HARD;
+      x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+      if (by == kRoot) {
+        x.checker().revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+      }
+      ASSERT_EQ(x.go(), GTLS_OK);
+      size_t ones = 0;
+      for (const GTLS_RevocationWant & w : Fetcher::wants_of(x.checking())) {
+        if (w.depth != 1) {
+          continue;
+        }
+        ones++;
+        EXPECT_EQ(w.position, 0u);
+        EXPECT_EQ(copied(w.cert, w.cert_len), signer);
+        EXPECT_EQ(copied(w.issuer, w.issuer_len), issuer);
+        ASSERT_EQ(w.url_count, 1u);
+        EXPECT_EQ(std::string(w.urls[0].url, w.urls[0].len), kSignerCrl);
+      }
+      ASSERT_EQ(ones, 1u) << x.why();
+      Fetcher get;
+      get.crl[kSignerCrl] = revb::crl(s.issuer, tag, answer == 2 ? std::vector<Bytes>{revb::serial_of(signer)} : std::vector<Bytes>{});
+      get.fetch(x.checking());
+      EXPECT_EQ(get.answered, 1u);
+      const GTLS_Result r = gtls_conn_revocation_resume(x.checking(), kNow);
+      EXPECT_EQ(r, answer == 0 ? GTLS_OK : answer == 1 ? GTLS_ERR_CERT_REVOKED : GTLS_ERR_CERT_UNCHECKED)
+          << result_name(r);
+      x.run();   /* TLS 1.2 has the server's Finished to come */
+      const GTLS_RevocationReport rep = report_of(x.checking());
+      EXPECT_EQ(rep.outcome[0].status, answer == 0 ? GCERT_OUTCOME_GOOD
+                                           : answer == 1 ? GCERT_OUTCOME_REVOKED : GCERT_OUTCOME_UNCHECKED);
+      EXPECT_EQ(rep.outcome[0].fetched_signer, GTLS_FETCH_ANSWERED);
+    }
+  }
+}
+
+/* A list of a CRL issuer off the path that comes by fetch decides, and is kept;
+ * so is one handed in after a refusal on its older list. Without its certificate
+ * neither is. */
+TEST_P(RevResume, AFetchedListOfACrlIssuerOffThePathIsKept) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 8; which++) {
+    const Separate off{(which & 1) != 0};
+    const bool given = (which & 2) != 0;
+    const bool after = (which & 4) != 0;
+    SCOPED_TRACE(::testing::Message() << off.name() << (given ? " given" : "") << (after ? " after a refusal" : ""));
+    Rx x(k, true, off.pki());
+    const CrlIssuers issuers({off.cert()});
+    if (given) {
+      issuers.give(x.checker());
+    }
+    revb::Store st;
+    load_status(st, off, {});
+    const size_t before = stats_of(st).entries;
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = GTLS_REVOCATION_HARD;
+    const Bytes list = off.list(kOtherSerial, kNow - 60);
+    if (!after) {
+      x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      Fetcher get;
+      get.crl[kInterCrl] = list;
+      EXPECT_EQ(get.fetch(x.checking()), 1u) << x.why();
+      EXPECT_EQ(gtls_conn_revocation_resume(x.checking(), kNow), given ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED);
+      EXPECT_EQ(stats_of(st).entries, before + (given ? 1 : 0));
+      continue;
+    }
+    st.crl(off.list(revb::serial_of(x.checked_leaf()), kNow - 1200, kNow - 600), kNow - 700);
+    ASSERT_EQ(x.go(), GTLS_OK);
+    if (!given) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      EXPECT_TRUE(refresh_of(x.checking()).empty());
+      continue;
+    }
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    ASSERT_EQ(refresh_of(x.checking()).size(), 1u);
+    EXPECT_EQ(keep(x.checking(), 0, GCERT_EVIDENCE_CRL, list), 1);
+    ASSERT_EQ(x.resume(nullptr, kNow + 1), GTLS_OK);
+    EXPECT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+  }
+}
+
+/* As many candidates as a context takes, beside the longest path a peer can
+ * have: the check has room for both. */
+TEST_P(RevResume, TheMostCrlIssuersFitBesideTheLongestPath) {
+  const RevCase & k = GetParam();
+  const Separate off{true};
+  FetchPki f = off.pki();
+  std::vector<Bytes> cas;   /* the leaf's issuer first */
+  for (unsigned i = GCERT_X509_CHAIN_MAX; i > 0; i--) {
+    CertSpec c;
+    c.subject = i == GCERT_X509_CHAIN_MAX ? "inter" : "ca" + std::to_string(i);
+    c.issuer = i == 1 ? "root" : "ca" + std::to_string(i - 1);
+    c.key_tag = i == GCERT_X509_CHAIN_MAX ? 2 : static_cast<unsigned char>(0x60 + i);
+    c.signer_tag = i == 1 ? 1 : static_cast<unsigned char>(0x60 + i - 1);
+    c.ca = true;
+    c.serial = 60 + i;
+    cas.push_back(make_cert(c));
+  }
+  f.server_cred->chain = {f.leaf};
+  f.client_cred->chain = {f.client};
+  for (const Bytes & c : cas) {
+    f.server_cred->chain.push_back(c);
+    f.client_cred->chain.push_back(c);
+  }
+  Rx x(k, true, std::move(f));
+  std::vector<Bytes> give;
+  for (unsigned i = 0; i < 14; i++) {
+    CertSpec c = off.spec();
+    c.subject = "unused" + std::to_string(i);
+    c.serial = 90 + i;
+    give.push_back(make_cert(c));
+  }
+  give.push_back(off.cert());
+  revb::Store st;
+  st.crl(root_list({}));
+  st.crl(off.list(kOtherSerial));
+  x.checker().revocation_store = st.store;
+  x.checker().revocation_mode = GTLS_REVOCATION_HARD;
+  x.checker().revocation_scope = GTLS_REVOCATION_SCOPE_LEAF;
+  const CrlIssuers most(give);
+  most.give(x.checker());
+  x.p->climits.max_certificates = x.p->slimits.max_certificates = GTLS_PEER_CHAIN_MAX;
+  ASSERT_EQ(x.go(), GTLS_OK);
+  EXPECT_TRUE(x.p->connected()) << x.why();
+  EXPECT_EQ(report_of(x.checking()).count, GCERT_X509_CHAIN_MAX + 2u);
+  EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+}
+
 /* ========================================== another configuration */
 
 /* A session made under one revocation configuration is passed over under
@@ -1197,6 +1693,8 @@ TEST_P(RevResume, ASessionMadeUnderOneRevocationConfigurationDoesNotResumeUnderA
   revb::Cert local_b(make_cert(rs));
   const GCERT_OcspLocalResponder resp_a[] = {{&local_a.x, nullptr}};
   const GCERT_OcspLocalResponder resp_b[] = {{&local_b.x, nullptr}};
+  const CrlIssuers list_a({local_a.der});
+  const CrlIssuers list_b({local_b.der});
   GCERT_Limits glim;
   std::memset(&glim, 0, sizeof glim);
   using Edit = std::function<void(Rx &)>;
@@ -1234,6 +1732,11 @@ TEST_P(RevResume, ASessionMadeUnderOneRevocationConfigurationDoesNotResumeUnderA
             x.checker().revocation_responders = resp_a;
             x.checker().revocation_responder_count = 1;
           }},
+      {"a CRL issuer certificate added", true, [&list_a](Rx & x) { list_a.give(x.checker()); }, false},
+      {"a CRL issuer certificate swapped", true, [&list_b](Rx & x) { list_b.give(x.checker()); }, false,
+          [&list_a](Rx & x) { list_a.give(x.checker()); }},
+      {"the same CRL issuer certificate", true, [](Rx &) {}, true,
+          [&list_a](Rx & x) { list_a.give(x.checker()); }},
       {"certificate limits given", true, [&glim](Rx & x) { x.checker().revocation_limits = &glim; }, false},
       {"another check budget", true,
           [](Rx & x) { x.checker_limits().max_revocation_checks = x.checker_limits().max_revocation_checks - 1; }, false},

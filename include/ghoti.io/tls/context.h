@@ -1009,8 +1009,8 @@ typedef struct GTLS_ContextConfig {
    * that check decided a certificate from one, and then holds the session
    * to them as any other. A client's session also holds the
    * earliest notAfter of the server's path. The ticket or session is bound
-   * to these settings too (mode, scope, policy, local responders, limits,
-   * fetching and ::revocation_recheck): one made under other settings, past
+   * to these settings too (mode, scope, policy, local responders, CRL issuer
+   * certificates, limits, fetching and ::revocation_recheck): one made under other settings, past
    * its bound or its notAfter, or with a certificate that ::revocation_store
    * now holds evidence of revocation for (::gcert_revstore_may_be_revoked),
    * is passed over quietly, and the handshake is a full one, which checks
@@ -1060,6 +1060,35 @@ typedef struct GTLS_ContextConfig {
    */
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count; ///< Length of @p revocation_responders; NULL with 0 for none.
+  /**
+   * Certificates, DER, for CRLs signed by something other than the CA that
+   * issued the certificate: a separate CRL-signing key of the same CA, or the
+   * issuer of an indirect CRL (RFC 5280 sections 5 and 6.3.3), and whatever
+   * certificates lie between it and the peer's trust anchor. The peer's own
+   * path is searched too, so what it holds need not be here.
+   *
+   * **They are untrusted candidates, never trust anchors**: a list counts
+   * only when its signer has a valid path, of these and the peer's path's
+   * certificates, to the anchor that the peer's own path ends at, and is not
+   * itself revoked. They never enter the building of the peer's path. Only
+   * the caller supplies them: extra certificates that a peer sends do not
+   * become candidates, and none is fetched. One that has expired is taken,
+   * since it can still show a permanent revocation signed while it was in force.
+   *
+   * Copied, and parsed, when the context is made: one that does not parse is
+   * ::GTLS_ERR_INVALID, as is a NULL among them. They share
+   * GCERT_Limits::max_chain_pool of ::revocation_limits with the longest path
+   * a peer can present here: ::GTLS_Limits::max_certificates, and never more
+   * than GCERT_X509_CHAIN_MAX intermediates and a leaf, 17. More than that
+   * leaves room for is ::GTLS_ERR_LIMIT: with every limit at its default,
+   * more than 22 (32 less 10). Raise max_chain_pool for more.
+   *
+   * certificate decides which may sign a CRL: one with a keyUsage needs
+   * cRLSign, and one with basicConstraints has to be a CA.
+   */
+  const void * const * revocation_crl_issuers;
+  const size_t * revocation_crl_issuer_lens; ///< Length of each of @p revocation_crl_issuers.
+  size_t revocation_crl_issuer_count; ///< Length of @p revocation_crl_issuers; NULL, NULL and 0 for none.
   /**
    * Whether a handshake waits for the caller to fetch what the local
    * evidence leaves undecided: ::GTLS_REVOCATION_FETCH_OFF (0, the default),

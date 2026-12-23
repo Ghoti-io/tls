@@ -251,6 +251,26 @@ inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
   return seq({tbs, alg, tlv(0x03, bits)});
 }
 
+/** A CRL as crl()'s, its issuingDistributionPoint saying it is about CA certificates only, each serial for keyCompromise. */
+inline Bytes cas_crl(const std::string & issuer_name, unsigned char signer_tag, const std::vector<Bytes> & serials,
+    int64_t this_update, int64_t next_update) {
+  const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
+  const Bytes critical{0x01, 0x01, 0xff};
+  Bytes list;
+  for (const Bytes & serial : serials) {
+    list = cat({list, seq({integer(serial), der_time(kNow - kDay),
+        seq({seq({oid(Bytes{0x55, 0x1d, 0x15}), tlv(0x04, tlv(0x0a, Bytes{0x01}))})})})});
+  }
+  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), critical, tlv(0x04, seq({tlv(0x82, Bytes{0xff})}))});
+  const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name(issuer_name), der_time(this_update),
+      der_time(next_update), serials.empty() ? Bytes() : tlv(0x30, list), tlv(0xa0, seq({idp}))});
+  Bytes sig(64);
+  EXPECT_EQ(gsec_ed25519_sign(seed_of(signer_tag).data(), tbs.data(), tbs.size(), sig.data()), GSEC_OK);
+  Bytes bits{0x00};
+  bits.insert(bits.end(), sig.begin(), sig.end());
+  return seq({tbs, alg, tlv(0x03, bits)});
+}
+
 /** The serial of @p cert, as its magnitude. */
 inline Bytes serial_of(const Bytes & cert_der) {
   Cert c(cert_der);

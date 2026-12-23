@@ -948,7 +948,12 @@ check reports no path, and so no check runs.
   ignored.
 - `revocation_store` is the caller's `GCERT_RevocationStore` of CRLs and OCSP
   responses, borrowed and shared by every handshake;
-  `revocation_responders` are its locally trusted OCSP responders.
+  `revocation_responders` are its locally trusted OCSP responders, borrowed
+  too.
+- `revocation_crl_issuers` are certificates, DER, for CRLs signed by something
+  other than the CA that issued the certificate: a separate CRL-signing key of
+  that CA, or the issuer of an indirect CRL, with whatever lies between it and
+  the anchor. The next paragraph has the rules.
 - `revocation_policy` sets the clock skew, the age limit for an answer
   without nextUpdate, whether one is required, and delta CRLs. Its
   `require_nonce` applies to an OCSP answer the caller fetched (below,
@@ -960,6 +965,48 @@ check reports no path, and so no check runs.
   is left unchecked, never read as checked; and when what was left unread says
   that it is revoked, the handshake is refused in both modes (`unread` on its
   outcome).
+
+**CRL issuers that are not on the peer's path.** RFC 5280 section 6.3.3 (f)
+has a CRL's signer validated by a path to the anchor of the certificate's own
+path. `certificate` looks for that signer and its path among the peer's path's
+certificates and the pool it is given, and `revocation_crl_issuers` is that
+pool. Without it a list signed by anything off the path is no evidence. The rules:
+
+- They are untrusted candidates. None is an anchor, whatever it is: a signer
+  counts only with a path to the anchor the peer's own path ends at (another
+  anchor of the same store does not do), with cRLSign, and with its own
+  revocation status established, one level deep. And none of them enters the
+  building of the peer's path: a peer that leaves out an intermediate is
+  refused though the intermediate is among them.
+- **Only the application supplies them.** Certificates that a peer sends beside its path
+  do not become candidates: a peer could otherwise choose the evidence it is
+  judged by, and spend this end's signature checks. **Nothing is fetched** for them
+  either: no caIssuers URL of an authority information access extension, of a
+  certificate or of a CRL (RFC 5280 sections 4.2.2.1 and 5.2.7), is followed or
+  reported as a want.
+- The context copies them, unlike the store and the responders, and parses
+  them when it is made. One that does not parse is `GTLS_ERR_INVALID` there,
+  because a handshake that passed over it would only report a certificate
+  unchecked. One that has expired is taken: a permanent revocation known while
+  its signer was in force outlives the signer's certificate (below), and that
+  is read through the expired certificate.
+- The check holds them and the peer's path, without its anchor, to one bound,
+  `max_chain_pool` of `revocation_limits`. The context keeps places for the
+  longest path a peer can present to it (`max_certificates`, and at most
+  `GCERT_X509_CHAIN_MAX` intermediates and the leaf, 17), and more certificates
+  than the rest is `GTLS_ERR_LIMIT` when the context is made: 22 fit when every
+  limit is its default. A count accepted there fits every handshake.
+- A signer's own status list is found in the store when it comes from the CA of
+  the certificate being checked, or the signer is named by a cRLIssuer of that
+  certificate. The list of a third CA, one that certified a separate key of the
+  first, is used when it is fetched and not looked for in the store: until then
+  what that key signed is no evidence, and the certificate is unchecked.
+- What may sign a CRL is `certificate`'s rule: a keyUsage extension has to have
+  cRLSign, and a basicConstraints extension has to say cA.
+- They serve every run of the check alike: in both roles and versions, after
+  a fetch, after a session was passed over, and in
+  `gtls_conn_revocation_keep`. A session is bound to them as to every other
+  setting; without any, the binding is what it was before they existed.
 
 **Two defaults, side by side.**
 
@@ -1007,9 +1054,10 @@ separate CRL issuer's, is treated as the end of the evidence, but only for what 
 check accepted before it, or the application loaded into the store itself:
 whoever holds the key of an expired signer can date an answer back, so one that
 comes by staple, by fetch or through `gtls_conn_revocation_keep` after that end
-revokes nothing, and the certificate is then judged on the rest. (A CRL issuer is
-looked for among the path's own certificates, so one that ends does so while the
-handshake waits for a fetch.) A stale staple is
+revokes nothing, and the certificate is then judged on the rest. (A CRL issuer on
+the path was in force when the path was validated, so its certificate can only
+end while the handshake waits for a fetch; one from `revocation_crl_issuers` may
+have ended long before.) A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
 No good answer takes it back, however late: a certificate revoked for good stays
@@ -1099,7 +1147,7 @@ failed connection the report says what the check found, for diagnosis.
 
 **A server's check of its client.** A server with a `client_auth` mode takes
 the same settings (`revocation_mode`, `revocation_scope`, `revocation_policy`,
-`revocation_store`, `revocation_responders`) and runs the same check on the
+`revocation_store`, `revocation_responders`, `revocation_crl_issuers`) and runs the same check on the
 client's validated path, in both versions and both interfaces, once the client
 has proven possession of its key: after its CertificateVerify and its Finished
 have verified, and before `peer_policy`, which sees the report through
@@ -1165,10 +1213,13 @@ whatever decided the certificate):
 - `position` in `GTLS_PeerChain::path`, `depth`, the certificate, and its
   issuer: at depth 0 the next certificate of the path. At depth 1, for a
   delegated responder, the next certificate above `position`, which issued
-  it; for an indirect CRL's issuer, which is found among the path's own
-  certificates (the check is given no pool of others) and can sit above or
+  it; for a CRL issuer on the path, which can sit above or
   below the certificate it speaks for, the path certificate next above that
-  issuer. The library finds the signer on the path by its bytes, so a
+  issuer. For a CRL issuer off the path (`revocation_crl_issuers`) it is the
+  certificate that issued it, which the check has found among the path's
+  certificates and those: the one of that name or, when several have the name (a
+  CA with two keys, a renewed certificate), the one whose key signed it, one in
+  force before one that is not. The library compares certificates by their bytes, so a
   self-issued signer is never named as its own issuer.
 - At depth 0 the DER OCSP request (RFC 6960 section 4.1). It carries a
   nonce of `GCERT_OCSP_NONCE_LEN` bytes (RFC 8954) under
@@ -3753,7 +3804,7 @@ self-test to fail. Line numbers are those of the commit measured.
 | `src/client/revocation.c` | `rev_seal` | 460, 461 | defensive, unreachable | a validated path is the leaf, at most GCERT_X509_CHAIN_MAX intermediates and an anchor, so rev_path makes it mid_count + 2 long, at least 2 and at most GTLS_REV_IDS_MAX + 1 (the comment above says so; the _Static_assert ties the two maxima) |
 | `src/client/revocation.c` | `rev_seal` | 465 | defensive, unreachable | gcert_revocation_id fails only on a NULL argument or a certificate without issuer, serial or key (every parsed certificate has them), a serial over 20 octets (the X.509 parser refuses one), or an issuer name that is not a well-formed Name (the path builder compared it with its issuer's subject by gcert_dn_equal, which refuses one); SHA-256 and SHA-1 over the key fail only on NULL |
 | `src/client/revocation.c` | `http_url` | 665, 674 | defensive, unreachable | called only for a URL certificate marked fetchable (the && short-circuits), and certificate sets fetchable by the same case-insensitive comparison with 'http:' (path.c http_scheme), so the URL is at least five bytes and its scheme matches |
-| `src/client/revocation.c` | `depth1_issuer` | 703 | defensive, unreachable | a depth-1 certificate that is not on the path is a delegated responder, which certificate chose only after delegated_ok compared its issuer name with the subject of the issuer of the certificate at position, the next path certificate, and after parsing the same bytes; so neither the parse nor the comparison fails (a CRL signer is always on the path: tls gives the check no pool) |
+| `src/client/revocation.c` | `depth1_issuer` | 703 | defensive, unreachable | a depth-1 certificate that is not on the path is a delegated responder, which certificate chose only after delegated_ok compared its issuer name with the subject of the issuer of the certificate at position, the next path certificate, and after parsing the same bytes; or, since `revocation_crl_issuers`, a CRL issuer that certificate parsed and found a path for among the path's certificates and those. So the parse does not fail, and some certificate has the issuer's name and, when several do, signed it: only the returns of NULL for want of one are out of reach |
 | `src/client/revocation.c` | `rev_wait_new` | 723, 759, 760 | defensive, unreachable | certificate names at most three targets for each certificate but the anchor (targets_for; add_target refuses past target_cap), each at depth 0 or 1 and at a position below the anchor's |
 | `src/client/revocation.c` | `budget_cut` | 843 | defensive, unreachable | certificate reports GCERT_REVOCATION_LIMIT only after its spend() refused a verification, which is when it has spent the whole budget, and a first run's budget is all of max_revocation_checks; so the r->checks < max_revocation_checks test the && puts first is false whenever an outcome carries LIMIT, and the loop runs only over results without one (staple_reason is a single-evidence reason, which is never LIMIT) |
 | `src/client/revocation.c` | `rev_continue` | 1014, 1015 | defensive, unreachable | cont is stored by rev_suspend from gtls_conn_check_revocation's argument, and every caller passes one of the five constants this switch names (client.c 1965 and 2184, clientauth.c 576 with SERVER13 or SERVER12, and 1457) |

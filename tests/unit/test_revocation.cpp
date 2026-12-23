@@ -1021,6 +1021,92 @@ TEST(RevocationConfig, WhatAClientContextAcceptsAndRefuses) {
   EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
 }
 
+/* The CRL issuer certificates are read when the context is made: a list that is
+ * not whole, or that holds something that is no certificate, is INVALID, and
+ * more than fit beside the longest path in max_chain_pool is LIMIT, whatever
+ * the limit is. An expired one is taken. */
+TEST(RevocationConfig, TheCrlIssuerCertificatesAreReadAndBoundedWhenTheContextIsMade) {
+  Pki k;
+  Trust trust({k.root});
+  CertSpec e;
+  e.not_after = kNow - 300 * kDay;
+  e.not_before = kNow - 400 * kDay;
+  const Bytes expired = make_cert(e);
+  Bytes cut = k.inter;
+  cut.pop_back();
+  Bytes longer = k.inter;
+  longer.push_back(0);
+  const Bytes junk{0x30, 0x03, 0x02, 0x01, 0x01};
+  std::vector<const void *> ptr(33, k.inter.data());
+  std::vector<size_t> len(33, k.inter.size());
+  GTLS_ContextConfig base;
+  gtls_context_config_default(&base);
+  base.trust = trust.store;
+  EXPECT_EQ(base.revocation_crl_issuers, nullptr);
+  EXPECT_EQ(base.revocation_crl_issuer_count, 0u);
+  GTLS_ContextConfig c = base;
+  c.revocation_crl_issuers = ptr.data();
+  c.revocation_crl_issuer_lens = len.data();
+  c.revocation_crl_issuer_count = 2;
+  EXPECT_EQ(make_context(c), GTLS_OK);
+  ptr[1] = expired.data();
+  len[1] = expired.size();
+  EXPECT_EQ(make_context(c), GTLS_OK);
+  for (const Bytes * bad : std::initializer_list<const Bytes *>{&cut, &longer, &junk}) {
+    ptr[1] = bad->data();
+    len[1] = bad->size();
+    EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  }
+  len[1] = 0;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  len[1] = static_cast<size_t>(-1);
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  len[1] = k.inter.size();
+  ptr[1] = nullptr;
+  EXPECT_EQ(make_context(c), GTLS_ERR_INVALID);
+  ptr[1] = k.inter.data();
+  EXPECT_EQ(make_context(c), GTLS_OK);
+  GTLS_ContextConfig part = c;
+  part.revocation_crl_issuers = nullptr;
+  EXPECT_EQ(make_context(part), GTLS_ERR_INVALID);
+  part = c;
+  part.revocation_crl_issuer_lens = nullptr;
+  EXPECT_EQ(make_context(part), GTLS_ERR_INVALID);
+  part = c;
+  part.revocation_crl_issuer_count = 0;
+  EXPECT_EQ(make_context(part), GTLS_ERR_INVALID);
+  GCERT_Limits limits;
+  std::memset(&limits, 0, sizeof limits);
+  GTLS_Limits tls;
+  gtls_limits_default(&tls);
+  c.limits = &tls;
+  struct {
+    uint32_t certificates;
+    int given;
+    uint32_t pool;
+    size_t most;
+  } const cases[] = {{10, 0, 0, 22}, {10, 1, 0, 22}, {10, 1, 13, 3}, {10, 1, 11, 1}, {10, 1, 10, 0}, {10, 1, 4, 0},
+      {10, 1, 50, 33}, {3, 0, 0, 29}, {16, 0, 0, 16}, {17, 0, 0, 15}, {32, 0, 0, 15}, {32, 1, 18, 1}, {32, 1, 17, 0}};
+  for (const auto & one : cases) {
+    SCOPED_TRACE(::testing::Message() << "certificates " << one.certificates << " limits " << one.given << " pool "
+                                      << one.pool);
+    tls.max_certificates = one.certificates;
+    limits.max_chain_pool = one.pool;
+    c.revocation_limits = one.given ? &limits : nullptr;
+    if (one.most != 0) {
+      c.revocation_crl_issuer_count = one.most;
+      EXPECT_EQ(make_context(c), GTLS_OK);
+    }
+    if (one.most < 33) {
+      c.revocation_crl_issuer_count = one.most + 1;
+      EXPECT_EQ(make_context(c), GTLS_ERR_LIMIT);
+    }
+    part = base;
+    part.revocation_limits = c.revocation_limits;
+    EXPECT_EQ(make_context(part), GTLS_OK) << "none, whatever the limit";
+  }
+}
+
 /* A server checks the chain its client presents, so it takes the settings
  * when it asks for one, in the handshake or after it, or both; without
  * asking they have nothing to apply to (INVALID, as every client-auth-only
@@ -1048,7 +1134,7 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
   soft.soft_fail = 1;
   Trust trust({cred->root});
   for (int asks = 0; asks < 3; asks++)
-  for (int which = 0; which < 13; which++) {
+  for (int which = 0; which < 17; which++) {
     GTLS_ContextConfig c = base;
     switch (which) {
       case 0: c.revocation_mode = GTLS_REVOCATION_HARD; break;
@@ -1066,9 +1152,17 @@ TEST(RevocationConfig, AServerContextTakesRevocationSettingsWhenItAsksForAClient
       case 9: c.revocation_responder_count = 1; break;
       case 10: c.revocation_recheck = GTLS_TICKET_LIFETIME_MAX + 1u; break;
       case 11: c.revocation_recheck = 0xffffffffu; break;
-      default: c.revocation_recheck = 1; break;
+      case 12: c.revocation_recheck = 1; break;
+      case 13:
+        c.revocation_crl_issuers = chain;
+        c.revocation_crl_issuer_lens = lens;
+        c.revocation_crl_issuer_count = 1;
+        break;
+      case 14: c.revocation_crl_issuers = chain; break;
+      case 15: c.revocation_crl_issuer_lens = lens; break;
+      default: c.revocation_crl_issuer_count = 1; break;
     }
-    const bool good = which < 5 || which == 12;
+    const bool good = which < 5 || which == 12 || which == 13;
     if (asks == 0) {
       EXPECT_EQ(make_context(c), GTLS_ERR_INVALID) << "no client certificate asked for: " << which;
       continue;
@@ -1117,6 +1211,11 @@ TEST(RevocationAllocation, FailingEachAllocationIsOomTheReportZeroedAndNothingLe
       w.cfg.trust = w.trust->store;
       w.cfg.limits = &w.limits;
       w.cfg.revocation_store = store.store;
+      const void * issuers[] = {w.pki.inter.data()};
+      const size_t issuer_lens[] = {w.pki.inter.size()};
+      w.cfg.revocation_crl_issuers = issuers;
+      w.cfg.revocation_crl_issuer_lens = issuer_lens;
+      w.cfg.revocation_crl_issuer_count = 1;
       w.cfg.peer_policy = Policy::fn;
       w.cfg.peer_policy_user = &policy;
       alloc.count = 0;

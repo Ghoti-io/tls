@@ -492,12 +492,77 @@ static GTLS_Result copy_policies(GTLS_Context * c, const GTLS_ContextConfig * co
   return GTLS_OK;
 }
 
+/**
+ * Copy and parse the caller's CRL issuer certificates. The check holds them
+ * and the peer's path, but its anchor, to one max_chain_pool, so what would
+ * not fit beside the longest path is refused here and never in a handshake.
+ */
+static GTLS_Result copy_crl_issuers(GTLS_Context * c, const GTLS_ContextConfig * config) {
+  /* The leaf and the intermediates, all of which the peer sent. */
+  const size_t most = GCERT_X509_CHAIN_MAX + 1u;
+  const size_t longest = c->limits.max_certificates < most ? c->limits.max_certificates : most;
+  const size_t count = config->revocation_crl_issuer_count;
+  GCERT_Limits defaults;
+  size_t room = c->has_revocation_limits ? c->revocation_limits.max_chain_pool : 0u;
+  size_t total = 0;
+  size_t off = 0;
+  size_t i;
+
+  if ((config->revocation_crl_issuers == NULL) != (count == 0) ||
+      (config->revocation_crl_issuer_lens == NULL) != (count == 0)) {
+    return GTLS_ERR_INVALID;
+  }
+  if (count == 0) {
+    return GTLS_OK;
+  }
+  if (room == 0) {
+    gcert_limits_default(&defaults);
+    room = defaults.max_chain_pool;
+  }
+  if (room < longest || count > room - longest) {
+    return GTLS_ERR_LIMIT;
+  }
+  for (i = 0; i < count; i++) {
+    const size_t len = config->revocation_crl_issuer_lens[i];
+
+    if (config->revocation_crl_issuers[i] == NULL || len == 0 || len > GCERT_X509_DER_MAX ||
+        len > SIZE_MAX - total) {
+      return GTLS_ERR_INVALID;
+    }
+    total += len;
+  }
+  c->crl_issuer_der = gcu_allocator_malloc(c->allocator, total);
+  c->crl_issuers = gcu_allocator_calloc(c->allocator, count, sizeof *c->crl_issuers);
+  c->crl_issuer_ptr = gcu_allocator_calloc(c->allocator, count, sizeof *c->crl_issuer_ptr);
+  c->crl_issuer_len = gcu_allocator_calloc(c->allocator, count, sizeof *c->crl_issuer_len);
+  if (c->crl_issuer_der == NULL || c->crl_issuers == NULL || c->crl_issuer_ptr == NULL ||
+      c->crl_issuer_len == NULL) {
+    return GTLS_ERR_OOM;
+  }
+  for (i = 0; i < count; i++) {
+    unsigned char * der = c->crl_issuer_der + off;
+    const size_t len = config->revocation_crl_issuer_lens[i];
+
+    memcpy(der, config->revocation_crl_issuers[i], len);
+    if (gcert_x509_parse(der, len, &c->crl_issuers[i]) != GCERT_OK) {
+      return GTLS_ERR_INVALID;
+    }
+    c->crl_issuer_ptr[i] = der;
+    c->crl_issuer_len[i] = len;
+    off += len;
+  }
+  c->crl_issuer_count = count;
+  return GTLS_OK;
+}
+
 /** 1 when any revocation setting is not its default. */
 static int revocation_set(const GTLS_ContextConfig * config) {
   return config->revocation_mode != GTLS_REVOCATION_SOFT ||
       config->revocation_scope != GTLS_REVOCATION_SCOPE_PATH ||
       config->revocation_policy != NULL || config->revocation_store != NULL ||
       config->revocation_responders != NULL || config->revocation_responder_count != 0 ||
+      config->revocation_crl_issuers != NULL || config->revocation_crl_issuer_lens != NULL ||
+      config->revocation_crl_issuer_count != 0 ||
       config->revocation_fetch != GTLS_REVOCATION_FETCH_OFF || config->revocation_limits != NULL ||
       config->revocation_recheck != 0;
 }
@@ -647,8 +712,9 @@ static GTLS_Result fp_cert(GSEC_Sha256 * h, const GCERT_X509 * cert) {
  * verdict), every field of the policy (soft_fail is the mode's), the
  * certificate limits given (each a u32, or none), the check budget, the
  * largest staple and the most fetched answers taken (each of which can
- * turn evidence into none), and each local responder by its certificate
- * and the CA it answers for. That is
+ * turn evidence into none), each local responder by its certificate
+ * and the CA it answers for, and, when there are any, the CRL issuer
+ * certificates. That is
  * everything a verdict depends on but the clock and what the store holds
  * (which a resumption asks of the store as it is then). A client's sessions
  * carry it and a server's identity fingerprint covers it, so nothing made
@@ -698,6 +764,13 @@ static GTLS_Result revocation_fingerprint(GTLS_Context * c) {
       if (result == GTLS_OK) {
         result = fp_cert(&h, c->revocation_responders[i].for_ca);
       }
+    }
+    /* Without any, nothing: such a context's fingerprint is what it was. */
+    if (result == GTLS_OK && c->crl_issuer_count != 0) {
+      result = fp_len(&h, c->crl_issuer_count);
+    }
+    for (i = 0; i < c->crl_issuer_count && result == GTLS_OK; i++) {
+      result = fp_cert(&h, &c->crl_issuers[i]);
     }
   }
   if (result == GTLS_OK) {
@@ -1304,8 +1377,11 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
   }
   {
-    GTLS_Result result = revocation_fingerprint(c);
+    GTLS_Result result = copy_crl_issuers(c, config);
 
+    if (result == GTLS_OK) {
+      result = revocation_fingerprint(c);
+    }
     if (result != GTLS_OK) {
       gtls_context_free(c);
       return result;
@@ -1343,6 +1419,10 @@ void gtls_context_free(GTLS_Context * context) {
     gcu_allocator_free(allocator, context->cr_msg);
     gcu_allocator_free(allocator, context->pha_cr_msg);
     gcu_allocator_free(allocator, context->cr12_msg);
+    gcu_allocator_free(allocator, context->crl_issuer_der);
+    gcu_allocator_free(allocator, context->crl_issuers);
+    gcu_allocator_free(allocator, (void *)context->crl_issuer_ptr);
+    gcu_allocator_free(allocator, context->crl_issuer_len);
     (void)gsec_wipe(context, sizeof *context);
     gcu_allocator_free(allocator, context);
   }

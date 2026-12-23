@@ -138,6 +138,7 @@ typedef struct RevPath {
   GCERT_RevocationAnswer staples[REV_PATH_MAX];
   int stapled[REV_PATH_MAX];
   size_t staple_count;
+  int64_t now;                    /* the time the check is for */
 } RevPath;
 
 static void rev_path_free(GTLS_Conn * c, RevPath * p) {
@@ -150,7 +151,7 @@ static void rev_path_free(GTLS_Conn * c, RevPath * p) {
 }
 
 /** Build the path, leaf first and the anchor last, and place the staples. */
-static GTLS_Result rev_path(GTLS_Conn * c, RevPath * p) {
+static GTLS_Result rev_path(GTLS_Conn * c, RevPath * p, int64_t now) {
   const GTLS_Context * x = c->context;
   size_t recv[REV_PATH_MAX];
   const unsigned char * der = NULL;
@@ -160,6 +161,7 @@ static GTLS_Result rev_path(GTLS_Conn * c, RevPath * p) {
   size_t j;
 
   memset(p, 0, sizeof *p);
+  p->now = now;
   if (c->peer_path.mid_count > GCERT_X509_CHAIN_MAX) {
     return GTLS_ERR_INTERNAL;
   }
@@ -246,6 +248,9 @@ static void rev_ask(const GTLS_Conn * c, const RevPath * p, const GCERT_Revocati
   in->store = x->revocation_store;
   in->local_responders = x->revocation_responders;
   in->local_count = x->revocation_responder_count;
+  in->pool = x->crl_issuer_ptr;
+  in->pool_lens = x->crl_issuer_len;
+  in->pool_count = x->crl_issuer_count;
   in->policy = policy;
   in->scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
   in->max_revocation_checks = budget;
@@ -691,31 +696,69 @@ static int http_url(const char * url, size_t len) {
 }
 
 /**
- * The certificate that issued @p cert at depth 1. An indirect CRL's signer
- * is itself on the path (the check finds a CRL issuer only among the path's
- * certificates), above or below the certificate it speaks for, and the
- * path, validated, has its issuer next above it. A delegated responder is
- * not on the path, and is issued by the CA that issued the certificate at
- * @p position: the next one, whose subject certificate compared with the
- * responder's issuer name when it chose the responder. The caller has
- * checked that @p position is below the anchor.
+ * The @p j th certificate to look for an issuer among: the path's from above
+ * @p position, round to its start, then the candidates.
  */
-static const GCERT_X509 * depth1_issuer(const RevPath * p, size_t position,
+static const GCERT_X509 * depth1_candidate(const GTLS_Context * x, const RevPath * p,
+    size_t position, size_t j) {
+  return j < p->n ? &p->path[(position + 1u + j) % p->n] : &x->crl_issuers[j - p->n];
+}
+
+/**
+ * 1 when the subject of @p x is the name of @p cert's issuer, and @p x is not
+ * @p cert, which has that name too when it is self-issued.
+ */
+static int names_issuer(const GCERT_X509 * cert, const GCERT_X509 * x) {
+  return !(x->der_len == cert->der_len && gsec_equal(x->der, cert->der, cert->der_len) == GSEC_OK) &&
+      gcert_x509_name_equal(cert->issuer, cert->issuer_len, x->subject, x->subject_len) == GCERT_OK;
+}
+
+/**
+ * The certificate that issued @p cert at depth 1: a delegated responder, issued
+ * by the CA that issued the certificate at @p position (the next one); a CRL
+ * issuer on the path, above or below the certificate it speaks for, whose
+ * issuer is the next one above it; or one from the context's candidates, which
+ * the check found a path for among those and the path's certificates. So its
+ * issuer is one of them: the one of that name, or, when several have it (a CA
+ * with two keys, a renewed certificate), one whose key signed it, in force now
+ * before one that is not. The path's come first, from above @p position up. The
+ * signature is checked only to tell several apart, at most once for each of
+ * the certificates the caller configured and the path holds. NULL when none is,
+ * which a depth-1 target of the check does not give.
+ */
+static const GCERT_X509 * depth1_issuer(const GTLS_Context * x, const RevPath * p, size_t position,
     const unsigned char * cert, size_t cert_len) {
   GCERT_X509 parsed;
+  const GCERT_X509 * named = NULL;
+  const GCERT_X509 * ended = NULL;
+  size_t names = 0;
   size_t j;
 
-  for (j = 0; j < p->n; j++) {
-    if (p->path[j].der_len == cert_len && gsec_equal(p->path[j].der, cert, cert_len) == GSEC_OK) {
-      return j + 1u < p->n ? &p->path[j + 1u] : NULL;
-    }
-  }
-  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK ||
-      gcert_x509_name_equal(parsed.issuer, parsed.issuer_len, p->path[position + 1u].subject,
-          p->path[position + 1u].subject_len) != GCERT_OK) {
+  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK) {
     return NULL;
   }
-  return &p->path[position + 1u];
+  for (j = 0; j < p->n + x->crl_issuer_count; j++) {
+    const GCERT_X509 * one = depth1_candidate(x, p, position, j);
+
+    if (names_issuer(&parsed, one)) {
+      named = named == NULL ? one : named;
+      names++;
+    }
+  }
+  if (names < 2u) {
+    return named;
+  }
+  for (j = 0; j < p->n + x->crl_issuer_count; j++) {
+    const GCERT_X509 * one = depth1_candidate(x, p, position, j);
+
+    if (names_issuer(&parsed, one) && gcert_x509_signed_by(&parsed, one) == GCERT_OK) {
+      if (p->now >= one->not_before && p->now <= one->not_after) {
+        return one;
+      }
+      ended = ended == NULL ? one : ended;
+    }
+  }
+  return ended;
 }
 
 /**
@@ -779,7 +822,7 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
     if (t->depth == 0) {
       issuer = &p->path[t->position + 1u];
     } else {
-      issuer = depth1_issuer(p, t->position, t->cert, t->cert_len);
+      issuer = depth1_issuer(c->context, p, t->position, t->cert, t->cert_len);
     }
     if (issuer != NULL) {
       want->issuer = issuer->der;
@@ -875,7 +918,7 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont
   if (c->revocation == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
   }
-  result = rev_path(c, &p);
+  result = rev_path(c, &p, now);
   if (result == GTLS_OK) {
     result = rev_run(c, &p, NULL, 0, c->limits.max_revocation_checks, now, &r);
   }
@@ -990,7 +1033,7 @@ GTLS_Result gtls_conn_revocation_keep(GTLS_Conn * c, size_t index, unsigned kind
   a.nonce = kind == GCERT_EVIDENCE_OCSP ? want->nonce : NULL;
   a.nonce_len = a.nonce != NULL ? want->nonce_len : 0;
   /* With the staples: a list about a responder is of use beside its answer. */
-  result = rev_path(c, &p);
+  result = rev_path(c, &p, now);
   if (result == GTLS_OK) {
     GCERT_Result gr;
 
@@ -1152,7 +1195,7 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
       a->nonce_len = a->nonce != NULL ? w->want[i].nonce_len : 0;
     }
   }
-  result = rev_path(c, &p);
+  result = rev_path(c, &p, now);
   if (result == GTLS_OK) {
     result = rev_run(c, &p, fetched, fetched_count,
         c->limits.max_revocation_checks - w->first_checks, now, &r);

@@ -187,6 +187,8 @@ struct Shared {
    * handshakes run are evicted. Nothing staples the intermediate, so its
    * outcome comes from the store. */
   GCERT_RevocationStore * evidence = nullptr;
+  const void * crl_issuer = nullptr;
+  size_t crl_issuer_len = 0;
 
   explicit Shared(bool v12) {
     EXPECT_EQ(gtls_status_store_new(nullptr, &store), GTLS_OK);
@@ -207,6 +209,14 @@ struct Shared {
         GCERT_OK);
     m.p.ccfg.revocation_store = evidence;
     m.p.scfg.revocation_store = evidence;
+    /* Every check reads the context's copy of these. */
+    crl_issuer = m.server_cred->chain[1].data();
+    crl_issuer_len = m.server_cred->chain[1].size();
+    for (GTLS_ContextConfig * cfg : {&m.p.ccfg, &m.p.scfg}) {
+      cfg->revocation_crl_issuers = &crl_issuer;
+      cfg->revocation_crl_issuer_lens = &crl_issuer_len;
+      cfg->revocation_crl_issuer_count = 1;
+    }
     if (v12) {
       m.p.ccfg.versions = GTLS_VERSION_TLS12;
       m.p.scfg.versions = GTLS_VERSION_TLS12;

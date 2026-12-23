@@ -189,6 +189,13 @@ struct GTLS_Context {
   GCERT_RevocationStore * revocation_store;
   const GCERT_OcspLocalResponder * revocation_responders;
   size_t revocation_responder_count;
+  /* GTLS_ContextConfig::revocation_crl_issuers, one copy: each certificate
+   * parsed, and the same bytes as the arrays the check takes. */
+  unsigned char * crl_issuer_der;
+  GCERT_X509 * crl_issuers;
+  const void ** crl_issuer_ptr;
+  size_t * crl_issuer_len;
+  size_t crl_issuer_count;
   /* Resumption (context.h): whether any revocation setting is not its
    * default, which makes tickets and sessions always carry a revocation
    * bound and the path's identifiers (one whose check decided anything from
