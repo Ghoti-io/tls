@@ -288,8 +288,10 @@ typedef enum GTLS_CaHints {
  * @brief What a client does when a certificate on the server's path has no
  * usable revocation evidence (::GTLS_ContextConfig::revocation_mode).
  *
- * There is no mode that skips the check: a revoked certificate and an
- * unsatisfactory staple refuse the handshake in both. The zero value is
+ * There is no mode that skips the check: a revoked certificate, an
+ * unsatisfactory staple, and a certificate that evidence too costly to read
+ * says is revoked (GTLS_RevocationOutcome::unread) refuse the handshake in
+ * both. The zero value is
  * soft. That is the opposite of `certificate`'s default, where a zeroed
  * ::GCERT_RevocationPolicy is hard fail: a caller of both should not assume
  * one's default from the other's.
@@ -418,9 +420,17 @@ typedef struct GTLS_RevocationOutcome {
   int64_t revoked_at;             ///< REVOKED: the revocation time, seconds since 1970; 0 otherwise or when unknown.
   int reason_code;                ///< REVOKED: the CRLReason, or ::GCERT_REVOCATION_NO_REASON.
   int64_t invalidity_date;        ///< REVOKED by a CRL entry with an invalidityDate: that date; 0 otherwise.
-  int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided. Past, when @p stale.
+  int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided. Never after the check's time when @p stale.
   int stale;                      ///< 1 when a REVOKED status rests on evidence that had expired: a CRL past its nextUpdate, or an OCSP answer past its own, that revokes the certificate for good (GCERT_RevocationOutcome::stale); 0 otherwise.
-  int delta_only;                 ///< 1 when a REVOKED status rests on a delta CRL that revokes the certificate for good, with no complete CRL beside it (GCERT_RevocationOutcome::delta_only); 0 otherwise. The store lacks a list it should have.
+  int delta_only;                 ///< 1 when a REVOKED status rests on a delta CRL that revokes the certificate for good, with no complete CRL in force beside it (GCERT_RevocationOutcome::delta_only); 0 otherwise. The store lacks a list it should have.
+  /**
+   * What ::GTLS_Limits::max_revocation_checks left unread about this
+   * certificate (GCERT_RevocationOutcome::unread). GCERT_UNREAD_REVOCATION
+   * refuses the handshake in every mode with ::GTLS_ERR_CERT_UNCHECKED, unless
+   * something more severe did: evidence at hand says the certificate is
+   * revoked, and nothing has shown that evidence to be false.
+   */
+  GCERT_Unread unread;
   int stapled;                    ///< 1 when the peer stapled an OCSP response for this certificate.
   int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
   GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple; for a staple waiting on its signer's status, which status (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED); ::GCERT_REVOCATION_NONE otherwise.
@@ -936,14 +946,19 @@ typedef struct GTLS_ContextConfig {
    * for it. A revoked certificate refuses the handshake
    * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, also
    * when what revokes it has expired and the revocation is permanent
-   * (GTLS_RevocationOutcome::stale: a CRL entry for any reason but
-   * certificateHold, or an OCSP answer that states such a reason) or is a
+   * (GTLS_RevocationOutcome::stale: a CRL entry that cannot be a
+   * certificateHold, or an OCSP answer that states a reason that is not one),
+   * unless a good answer in force and of a later date settles it, or is a
    * delta CRL without its complete list
-   * (GTLS_RevocationOutcome::delta_only), and so does an unsatisfactory staple, and a leaf whose TLS feature extension
+   * (GTLS_RevocationOutcome::delta_only); ::gtls_conn_revocation_refresh then
+   * says what to fetch. So does an unsatisfactory staple, and a leaf whose
+   * TLS feature extension
    * lists `status_request` (must-staple) that came without a satisfactory
    * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`; or
    * ::GTLS_ERR_CERT_UNCHECKED, `certificate_unknown`, when the staple waits
-   * on its delegated responder's status or the budget cut it short). A
+   * on its delegated responder's status or the budget cut it short), and so
+   * does a certificate that evidence the budget left unread says is revoked
+   * (GTLS_RevocationOutcome::unread; ::GTLS_ERR_CERT_UNCHECKED). A
    * certificate with no usable evidence is what ::revocation_mode decides.
    * ::gtls_conn_revocation reports the outcome. A resumed handshake receives
    * no chain, and is checked by what its session sealed (below).

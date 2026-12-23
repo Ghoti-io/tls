@@ -360,31 +360,36 @@ TEST_P(Revocation13Modes, AnExpiredCrlIsNeverAGoodAnswer) {
   EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
 }
 
-/* A fresh good staple does not outweigh the expired list that revokes the
- * leaf; beside a hold on one, it does. */
-TEST_P(Revocation13Modes, AnExpiredCrlThatRevokesBeatsAFreshGoodStaple) {
+/* A good staple settles an expired list that revokes the leaf when it is as of
+ * a later time than the list, and only then: the issuer said it knowing what
+ * the list says. A hold on such a list is no evidence either way. */
+TEST_P(Revocation13Modes, AGoodStapleIssuedLaterSettlesAnExpiredCrlThatRevokes) {
   for (int reason : {-1, 1, 6}) {
-    SCOPED_TRACE(reason);
-    Msg13 t;
-    t.w.cfg.revocation_mode = GetParam();
-    t.o.staples = {leaf_ocsp(t.w.pki)};
-    t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay, reason),
-        kNow - 5 * kDay);
-    t.store.crl(root_crl());
-    EXPECT_EQ(t.go(), reason == 6 ? GTLS_OK : GTLS_ERR_CERT_REVOKED);
-    GTLS_RevocationReport r = report_of(t.w.conn);
-    ASSERT_EQ(r.count, 3u);
-    EXPECT_EQ(r.outcome[0].status, reason == 6 ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_REVOKED);
-    EXPECT_EQ(r.outcome[0].stale, reason == 6 ? 0 : 1);
-    EXPECT_EQ(r.outcome[0].bad_staple, 0);
+    for (int later = 0; later < 2; later++) {
+      SCOPED_TRACE(::testing::Message() << reason << " later " << later);
+      const bool good = later || reason == 6;
+      Msg13 t;
+      t.w.cfg.revocation_mode = GetParam();
+      t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, t.w.pki.leaf, GCERT_OCSP_GOOD,
+          later ? kNow - 3600 : kNow - 9 * kDay)};
+      t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay, reason),
+          kNow - 5 * kDay);
+      t.store.crl(root_crl());
+      EXPECT_EQ(t.go(), good ? GTLS_OK : GTLS_ERR_CERT_REVOKED);
+      GTLS_RevocationReport r = report_of(t.w.conn);
+      ASSERT_EQ(r.count, 3u);
+      EXPECT_EQ(r.outcome[0].status, good ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_REVOKED);
+      EXPECT_EQ(r.outcome[0].stale, good ? 0 : 1);
+      EXPECT_EQ(r.outcome[0].bad_staple, 0);
+    }
   }
 }
 
 /* An expired OCSP answer that says revoked: a stated permanent reason still
- * refuses; without a reason it may be a hold, and leaves the leaf unchecked.
- * As a staple it ends the handshake whatever it says. */
+ * refuses; without a reason, or for unspecified, it may be a hold, and leaves
+ * the leaf unchecked. As a staple it ends the handshake whatever it says. */
 TEST_P(Revocation13Modes, AnExpiredOcspAnswerRevokesOnlyForAStatedPermanentReason) {
-  for (int reason : {-1, 1, 6}) {
+  for (int reason : {-1, 0, 1, 6}) {
     SCOPED_TRACE(reason);
     Msg13 t;
     t.w.cfg.revocation_mode = GetParam();

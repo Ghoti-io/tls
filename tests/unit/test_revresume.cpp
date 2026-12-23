@@ -499,6 +499,217 @@ TEST_P(RevResume, ADeltaThatRevokesPassesItOverAndRefuses) {
   }
 }
 
+/* ================================== what is read, and what is left unread */
+
+namespace {
+
+/** The wants a refused connection reports for refreshing old evidence. */
+std::vector<GTLS_RevocationWant> refresh_of(const GTLS_Conn * conn) {
+  const GTLS_RevocationWant * wants = nullptr;
+  size_t count = 99;
+  EXPECT_EQ(gtls_conn_revocation_refresh(conn, &wants, &count), GTLS_OK);
+  EXPECT_EQ(wants == nullptr, count == 0);
+  EXPECT_EQ(Fetcher::wanted(conn), 0u) << "never suspended";
+  return std::vector<GTLS_RevocationWant>(wants, wants + count);
+}
+
+}  // namespace
+
+/* However many expired lists the store holds, each of which would cost a
+ * signature check, the list in force is read: it revokes, and it finds good.
+ * In the default mode, in a full handshake and in the one that follows a
+ * session passed over. */
+TEST_P(RevResume, ExpiredListsNeverHideTheListInForce) {
+  const RevCase & k = GetParam();
+  for (int revoked = 0; revoked < 2; revoked++) {
+    for (int resumes = 0; resumes < 2; resumes++) {
+      SCOPED_TRACE(::testing::Message() << (revoked ? "revoked" : "good") << (resumes ? " resuming" : ""));
+      Rx x(k);
+      const Bytes serial = revb::serial_of(x.checked_leaf());
+      std::unique_ptr<SessionPtr> s;
+      if (resumes) {
+        ASSERT_EQ(x.go(), GTLS_OK);
+        ASSERT_TRUE(x.p->connected()) << x.why();
+        s.reset(new SessionPtr(x.session()));
+      }
+      for (int i = 0; i < 100; i++) {
+        const int64_t day = kNow - (200 - i) * kDay;
+        x.store.crl(revb::crl("inter", 2, {serial}, day, day + kDay, 1, static_cast<unsigned char>(1 + i)), day);
+      }
+      x.store.crl(revb::crl("inter", 2, revoked ? std::vector<Bytes>{serial} : std::vector<Bytes>{}, kNow - 60,
+          kNow + kDay, 4, 200));
+      ASSERT_EQ(resumes ? x.resume(s->s, kNow + 60) : x.go(), GTLS_OK);
+      EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
+      const GTLS_RevocationReport r = report_of(x.checking());
+      if (revoked) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        EXPECT_EQ(r.outcome[0].reason_code, 4);
+        EXPECT_EQ(r.outcome[0].stale, 0);
+        EXPECT_TRUE(refresh_of(x.checking()).empty()) << "nothing newer could settle it";
+      } else {
+        EXPECT_TRUE(x.p->connected()) << x.why();
+        EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+      }
+      EXPECT_EQ(r.outcome[0].unread, GCERT_UNREAD_NONE);
+      EXPECT_EQ(r.outcome[1].status, GCERT_OUTCOME_GOOD);
+      EXPECT_LE(r.checks, 4u);
+    }
+  }
+}
+
+/* A budget that runs out with evidence unread that says the leaf is revoked
+ * refuses in the default mode, and is not called a revocation. When nothing
+ * left unread names the leaf, that mode goes on, and says so. */
+TEST_P(RevResume, ARevocationTheBudgetLeftUnreadRefusesUnderSoft) {
+  const RevCase & k = GetParam();
+  for (int names = 0; names < 2; names++) {
+    for (int resumes = 0; resumes < 2; resumes++) {
+      SCOPED_TRACE(::testing::Message() << (names ? "naming the leaf" : "naming another")
+                                        << (resumes ? " resuming" : ""));
+      Rx x(k);
+      const Bytes serial = revb::serial_of(x.checked_leaf());
+      revb::Store only;
+      only.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      if (!resumes) {
+        x.checker().revocation_store = only.store;
+      }
+      std::unique_ptr<SessionPtr> s;
+      if (resumes) {
+        ASSERT_EQ(x.go(), GTLS_OK);
+        ASSERT_TRUE(x.p->connected()) << x.why();
+        s.reset(new SessionPtr(x.session()));
+      }
+      /* Signed by another key: each costs a check that fails. */
+      for (int i = 0; i < 100; i++) {
+        (resumes ? x.store : only).crl(revb::crl("inter", 9, {names ? serial : Bytes{0x66}}, kNow - 60, kNow + kDay,
+            1, static_cast<unsigned char>(100 + i)));
+      }
+      ASSERT_EQ(resumes ? x.resume(s->s, kNow + 60) : x.go(), GTLS_OK);
+      if (resumes && !names) {
+        EXPECT_EQ(gtls_conn_resumed(x.S()), 1) << "nothing says the peer is revoked";
+        continue;
+      }
+      const GTLS_RevocationReport r = report_of(x.checking());
+      if (names) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+        EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+        EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_LIMIT);
+        EXPECT_EQ(r.outcome[0].unread, GCERT_UNREAD_REVOCATION);
+        EXPECT_EQ(r.result, GTLS_ERR_CERT_UNCHECKED);
+        EXPECT_TRUE(refresh_of(x.checking()).empty());
+      } else {
+        EXPECT_TRUE(x.p->connected()) << x.why();
+        EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+        EXPECT_EQ(r.outcome[0].unread, GCERT_UNREAD_OTHER);
+      }
+    }
+  }
+}
+
+/* A later list that cannot decide (it lists one certificate twice, which makes
+ * it useless about that one) does not take the place of the list that revokes
+ * the leaf, however often the two are read. */
+TEST_P(RevResume, AListThatCannotDecideNeverHidesTheOneThatRevokes) {
+  const RevCase & k = GetParam();
+  for (int old = 0; old < 2; old++) {
+    SCOPED_TRACE(old ? "expired" : "in force");
+    Rx x(k);
+    const Bytes serial = revb::serial_of(x.checked_leaf());
+    revb::Store st;
+    st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+    st.crl(revb::crl("inter", 2, {serial}, kNow - 3 * kDay, old ? kNow - 2 * kDay : kNow + kDay, 1, 7),
+        kNow - 3 * kDay);
+    st.crl(revb::crl("inter", 2, {serial, serial}, kNow - 60, kNow + kDay, 1, 8));
+    x.checker().revocation_store = st.store;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    for (int again = 0; again < 3; again++) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(report_of(x.checking()).outcome[0].stale, old);
+      ASSERT_EQ(x.resume(nullptr, kNow + 1 + again), GTLS_OK);
+    }
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  }
+}
+
+/* A revocation on evidence that ought to be replaced refuses at once, with
+ * fetching on as with it off, and the connection says what to fetch. What it
+ * names, put in the store, lets the next handshake through when it no longer
+ * lists the leaf. In a full handshake, after a session passed over, and after
+ * the wait for a fetch that brought such evidence. */
+TEST_P(RevResume, ARefusalOnOldEvidenceSaysWhatToFetch) {
+  const RevCase & k = GetParam();
+  enum { kFull, kResuming, kFetched };
+  for (int how : {kFull, kResuming, kFetched}) {
+    for (int delta = 0; delta < 2; delta++) {
+      for (GTLS_RevocationFetch fetch : {GTLS_REVOCATION_FETCH_OFF, GTLS_REVOCATION_FETCH_ON}) {
+        if (how == kFetched && fetch == GTLS_REVOCATION_FETCH_OFF) {
+          continue;
+        }
+        SCOPED_TRACE(::testing::Message() << "how " << how << (delta ? " delta" : " expired list") << " fetch "
+                                          << fetch);
+        Rx x(k);
+        const Bytes serial = revb::serial_of(x.checked_leaf());
+        const Bytes old = delta ? revb::crl("inter", 2, {serial}, kNow - 60, kNow + kDay, 1, 7, 6)
+                                : revb::crl("inter", 2, {serial}, kNow - 1200, kNow - 600, 1, 7);
+        const int64_t when = delta ? kNow : kNow - 700;
+        x.checker().revocation_fetch = fetch;
+        std::unique_ptr<SessionPtr> s;
+        revb::Store st;
+        st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+        if (how == kResuming) {
+          ASSERT_EQ(x.go(), GTLS_OK);
+          ASSERT_TRUE(x.p->connected()) << x.why();
+          s.reset(new SessionPtr(x.session()));
+          x.store.crl(old, when);
+          ASSERT_EQ(x.resume(s->s, kNow + 60), GTLS_OK);
+        } else {
+          x.checker().revocation_store = st.store;
+          if (how == kFull) {
+            st.crl(old, when);
+          }
+          ASSERT_EQ(x.go(), GTLS_OK);
+        }
+        if (how == kFetched) {
+          Fetcher f;
+          f.crl[kInterCrl] = old;
+          ASSERT_EQ(f.fetch(x.checking()), 1u);
+          EXPECT_EQ(gtls_conn_revocation_resume(x.checking(), kNow), GTLS_ERR_CERT_REVOKED);
+        }
+        expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        const GTLS_RevocationReport r = report_of(x.checking());
+        EXPECT_EQ(r.outcome[0].stale, delta ? 0 : 1);
+        EXPECT_EQ(r.outcome[0].delta_only, delta);
+        const std::vector<GTLS_RevocationWant> wants = refresh_of(x.checking());
+        ASSERT_EQ(wants.size(), 1u);
+        EXPECT_EQ(wants[0].position, 0u);
+        EXPECT_EQ(wants[0].depth, 0);
+        EXPECT_EQ(Bytes(wants[0].cert, wants[0].cert + wants[0].cert_len), x.checked_leaf());
+        EXPECT_EQ(Bytes(wants[0].issuer, wants[0].issuer + wants[0].issuer_len), x.pki.inter);
+        EXPECT_NE(wants[0].request, nullptr);
+        ASSERT_EQ(wants[0].url_count, 2u);
+        EXPECT_EQ(std::string(wants[0].urls[1].url, wants[0].urls[1].len), kInterCrl);
+        EXPECT_EQ(wants[0].state, GTLS_FETCH_NONE);
+        /* A failed connection takes no answer. */
+        EXPECT_EQ(gtls_conn_revocation_answer(x.checking(), 0, GCERT_EVIDENCE_CRL, old.data(), old.size()),
+            GTLS_ERR_FAILED);
+        /* The unchecked end has nothing to say. */
+        EXPECT_TRUE(refresh_of(k.server_checks ? x.C() : x.S()).empty());
+        (how == kResuming ? x.store : st).crl(revb::crl("inter", 2, {}, kNow - 30, kNow + kDay, -1, 9));
+        ASSERT_EQ(x.resume(nullptr, kNow + 61), GTLS_OK);
+        EXPECT_TRUE(x.p->connected()) << x.why();
+        EXPECT_TRUE(refresh_of(x.checking()).empty());
+      }
+    }
+  }
+  const GTLS_RevocationWant * wants = nullptr;
+  size_t count = 0;
+  Rx x(k);
+  ASSERT_EQ(x.p->build(), GTLS_OK);
+  EXPECT_EQ(gtls_conn_revocation_refresh(nullptr, &wants, &count), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_refresh(x.C(), nullptr, &count), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_refresh(x.C(), &wants, nullptr), GTLS_ERR_INVALID);
+}
+
 /* ========================================== another configuration */
 
 /* A session made under one revocation configuration is passed over under

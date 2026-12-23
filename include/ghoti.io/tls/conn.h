@@ -554,7 +554,8 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  * on unchecked (soft) or refusing (hard). It is not suspended when the local
  * evidence settles it (a revoked certificate or an unsatisfactory staple
  * refuses at once, as does a must-staple leaf whose staple is absent or
- * unsatisfactory), when the check names nothing to fetch, or when the
+ * unsatisfactory; what to fetch when the revocation rests on expired evidence
+ * is ::gtls_conn_revocation_refresh's to say), when the check names nothing to fetch, or when the
  * budget (::GTLS_Limits::max_revocation_checks) is spent or cut a
  * certificate short; and at most once per handshake. A must-staple leaf
  * whose staple waits on its delegated responder's own status does suspend:
@@ -716,6 +717,32 @@ typedef struct GTLS_RevocationWant {
  *   and freed the wants.
  */
 GTLS_API GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * conn,
+    const GTLS_RevocationWant ** out, size_t * count);
+
+/**
+ * @brief What to fetch after a handshake was refused for a revocation that
+ * rests on old or partial evidence.
+ *
+ * A certificate revoked for good is refused also when the evidence has expired
+ * (::GTLS_RevocationOutcome::stale) or is a delta CRL alone
+ * (::GTLS_RevocationOutcome::delta_only), and at once: the handshake is never
+ * suspended to ask whether it still holds, with fetching on or off. Newer
+ * evidence may settle it, though (a CRL issued since that no longer lists the
+ * certificate, or a later good OCSP answer), and a caller that keeps a
+ * ::GTLS_ContextConfig::revocation_store should replace what it has. This names what to
+ * fetch, as a suspended handshake's wants do: the caller adds what it gets to
+ * the store (gcert_revstore_add_crl, gcert_revstore_add_ocsp) for the next
+ * handshake. This connection has failed, and takes no answers. An OCSP
+ * response goes in the store without its nonce having been compared.
+ *
+ * @param out Receives the wants, in state ::GTLS_FETCH_NONE, valid until the
+ *   connection is freed; NULL when there are none.
+ * @param count Receives how many: nonzero only on a connection that failed
+ *   with ::GTLS_ERR_CERT_REVOKED, no certificate of which is revoked by
+ *   evidence in force, and 0 too when there was no memory to keep them.
+ * @return ::GTLS_OK, or ::GTLS_ERR_INVALID (a NULL argument).
+ */
+GTLS_API GTLS_Result gtls_conn_revocation_refresh(const GTLS_Conn * conn,
     const GTLS_RevocationWant ** out, size_t * count);
 
 /**

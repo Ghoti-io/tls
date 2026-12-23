@@ -319,6 +319,7 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
     out->expires = o->expires;
     out->stale = o->stale;
     out->delta_only = o->delta_only;
+    out->unread = o->unread;
     out->stapled = i + 1u < n ? p->stapled[i] : 0;
     out->bad_staple = o->bad_staple;
     out->staple_reason = o->staple_reason;
@@ -352,7 +353,10 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
    * without a usable staple (RFC 7633 section 4.3.3: the client MUST treat
    * it as a hard failure; section 4.2.3.1's allowance of other means is not
    * taken), whatever else vouched for it, refused as a bad staple when the
-   * staple was absent or unsatisfactory. None of those can a fetch change.
+   * staple was absent or unsatisfactory; then, in every mode, a certificate
+   * that evidence the budget left unread says is revoked. The handshake does
+   * not wait for a fetch about any of those: a revocation that later evidence
+   * could settle stands until that evidence is there (rev_keep_refresh).
    * Then, when fetching is on and the check named something to fetch, the
    * suspension: for a certificate with no usable evidence, or a must-staple
    * staple that waits on its responder's status. Otherwise a must-staple
@@ -369,6 +373,11 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
   } else if (needs_staple && (staple == GCERT_STAPLE_NONE || staple == GCERT_STAPLE_BAD)) {
     *result = GTLS_ERR_CERT_STATUS;
     *alert = GTLS_ALERT_BAD_CERTIFICATE_STATUS_RESPONSE;
+  } else if (r->verdict == GCERT_PATH_UNREAD_REVOCATION) {
+    /* The budget ran out before evidence that says revoked was read: not
+     * shown revoked, and not to be let through for the amount of it. */
+    *result = GTLS_ERR_CERT_UNCHECKED;
+    *alert = GTLS_ALERT_CERTIFICATE_UNKNOWN;
   } else if (may_suspend && r->target_count != 0 &&
       (r->verdict == GCERT_PATH_UNCHECKED_SOFT || r->verdict == GCERT_PATH_UNCHECKED_HARD ||
           (needs_staple && staple == GCERT_STAPLE_PENDING))) {
@@ -552,6 +561,11 @@ static void rev_wait_free(GTLS_Conn * c, struct GTLS_RevWait * w) {
   gcu_allocator_free(c->allocator, w);
 }
 
+void gtls_conn_refresh_drop(GTLS_Conn * c) {
+  rev_wait_free(c, c->rev_refresh);
+  c->rev_refresh = NULL;
+}
+
 void gtls_conn_revocation_drop(GTLS_Conn * c) {
   rev_wait_free(c, c->rev_wait);
   c->rev_wait = NULL;
@@ -694,11 +708,11 @@ static const GCERT_X509 * depth1_issuer(const RevPath * p, size_t position,
 }
 
 /**
- * Suspend: the wants from @p r, which the suspension keeps. On failure
- * nothing is kept and @p r is still the caller's.
+ * The wants from @p r into @p *out, which then holds @p r. On failure nothing
+ * is kept and @p r is still the caller's.
  */
-static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
-    unsigned cont, const unsigned char * msg, size_t msg_len) {
+static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
+    unsigned cont, const unsigned char * msg, size_t msg_len, struct GTLS_RevWait ** out) {
   struct GTLS_RevWait * w;
   size_t urls = 0;
   size_t u = 0;
@@ -786,8 +800,39 @@ static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_Revocatio
   }
   w->first = r;
   w->first_checks = r->checks;
-  c->rev_wait = w;
+  *out = w;
   return GTLS_OK;
+}
+
+/** Suspend, with the wants from @p r; as rev_wait_new on failure. */
+static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
+    unsigned cont, const unsigned char * msg, size_t msg_len) {
+  return rev_wait_new(c, p, r, cont, msg, msg_len, &c->rev_wait);
+}
+
+/**
+ * The handshake was refused for a revocation, @p r: when all of them rest on
+ * evidence that ought to be replaced (stale, or a delta CRL alone), keep what
+ * the check says to fetch, for ::gtls_conn_revocation_refresh. Returns 1 when
+ * it then holds @p r. Out of memory, there is only nothing to report: the
+ * refusal stands either way.
+ */
+static int rev_keep_refresh(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r) {
+  size_t i;
+
+  if (r->verdict != GCERT_PATH_REVOKED || r->target_count == 0) {
+    return 0;
+  }
+  for (i = 0; i < r->outcome_count; i++) {
+    const GCERT_RevocationOutcome * o = &r->outcomes[i];
+
+    if (o->status == GCERT_OUTCOME_REVOKED && !o->stale && !o->delta_only) {
+      return 0;
+    }
+  }
+  rev_wait_free(c, c->rev_refresh);
+  c->rev_refresh = NULL;
+  return rev_wait_new(c, p, r, 0, NULL, 0, &c->rev_refresh) == GTLS_OK;
 }
 
 /** 1 when the budget left some certificate of @p r unchecked. */
@@ -850,6 +895,9 @@ GTLS_Result gtls_conn_check_revocation(GTLS_Conn * c, int64_t now, unsigned cont
   if (decided == REV_GO_ON) {
     rev_seal(c, &p, c->revocation, now);
   }
+  if (decided == REV_REFUSE && rev_keep_refresh(c, &p, r)) {
+    r = NULL;
+  }
   gcert_revocation_result_free(r);
   rev_path_free(c, &p);
   if (result != GTLS_OK) {
@@ -870,6 +918,20 @@ GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * c,
   if (c->rev_wait != NULL) {
     *out = c->rev_wait->want;
     *count = c->rev_wait->count;
+  }
+  return GTLS_OK;
+}
+
+GTLS_Result gtls_conn_revocation_refresh(const GTLS_Conn * c,
+    const GTLS_RevocationWant ** out, size_t * count) {
+  if (c == NULL || out == NULL || count == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  *out = NULL;
+  *count = 0;
+  if (c->rev_refresh != NULL && c->state == GTLS_STATE_FAILED) {
+    *out = c->rev_refresh->want;
+    *count = c->rev_refresh->count;
   }
   return GTLS_OK;
 }
@@ -1040,6 +1102,9 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
       } else {
         o->fetched_signer = w->want[i].state;
       }
+    }
+    if (result != GTLS_OK && rev_keep_refresh(c, &p, r)) {
+      r = NULL;
     }
   }
   gcert_revocation_result_free(r);

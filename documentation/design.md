@@ -953,8 +953,11 @@ check reports no path, and so no check runs.
   under "Fetching"), and makes every request carry a nonce; a staple or a
   stored answer was not asked for by this connection, so it is not held to
   one.
-- `max_revocation_checks` bounds the signature verifications. A certificate
-  its evidence cannot be paid for is left unchecked, never read as checked.
+- `max_revocation_checks` bounds the signature verifications, spent on what is
+  in force before what is stale. A certificate its evidence cannot be paid for
+  is left unchecked, never read as checked; and when what was left unread says
+  that it is revoked, the handshake is refused in both modes (`unread` on its
+  outcome).
 
 **Two defaults, side by side.**
 
@@ -978,34 +981,50 @@ default from the other's.
 
 | What the check found | Result | Alert |
 | --- | --- | --- |
-| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode; for good, also by evidence that has expired | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
+| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode; for good, also by evidence that has expired and that no later good answer settles | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
 | an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode, unless it is stale and states a permanent revocation, which is the row above | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple is absent or unsatisfactory, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple the budget left unjudged, or that waits on its delegated responder's status, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
+| a certificate in scope that evidence `max_revocation_checks` left unread says is revoked (`GCERT_PATH_UNREAD_REVOCATION`), in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` (`GCERT_PATH_UNCHECKED_HARD`) | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | the same under `GTLS_REVOCATION_SOFT` (`GCERT_PATH_UNCHECKED_SOFT`), or every certificate decided good (`GCERT_PATH_CHECKED`) | go on, to `peer_policy` | |
 
 **A revocation outlives the evidence that states it.** Evidence past its
 nextUpdate is no evidence, with one exception, `certificate`'s: a permanent
 revocation. A certificate named by an expired CRL for any reason but
-certificateHold (an entry with no reason is unspecified, which is permanent)
-or by an expired OCSP answer that states a permanent reason is
-`GTLS_ERR_CERT_REVOKED` in both modes, in both roles, and beside a fresh good
-answer, and its outcome has `stale` set, so that a caller can tell an old list
-from a current one. Under soft fail the certificate would otherwise be
+certificateHold (an entry with no reason is unspecified, which is permanent,
+unless its list covers holds and only some reasons) or by an expired OCSP answer
+that states a permanent reason is `GTLS_ERR_CERT_REVOKED` in both modes and in
+both roles, and its outcome has `stale` set, so that a caller can tell an old
+list from a current one. Under soft fail the certificate would otherwise be
 accepted, unchecked, from the moment the list that revokes it went out of
-date. A hold may have been lifted since, and an OCSP answer without a reason
-may hide one, so those leave the certificate unchecked. A stale staple is
+date. A hold may have been lifted since, and an OCSP answer without a reason,
+or for unspecified, may hide one, so those leave the certificate unchecked. A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
-A newer list of the same issuer and scope that no longer names the
-certificate settles it, as it does between two lists in force: newer by
-cRLNumber, or, when neither list has one, by thisUpdate. A delta CRL held
+A later answer of the issuer's settles it: a good staple or stored response,
+or lists that cover every reason and do not name the certificate, in force and
+as of a later time than the expired evidence. One as of the same time or an
+earlier one does not, and evidence in force that revokes is settled by nothing. A delta CRL held
 without its complete list revokes by the same rule, permanent reasons only,
 fresh or expired, since RFC 5280 6.3.3 looks for the certificate on the delta
 first; its outcome has `delta_only` set, and it never makes a certificate
-good. The status
-store takes no stale response to send, whatever it says.
+good. The status store takes no stale response to send, whatever it says.
+
+*What to refresh.* The handshake is refused at once, with fetching on or off: it
+does not wait to ask whether an old revocation still holds, and the peer gets
+the alert it would get for a current one. But the caller has to learn that its
+evidence needs replacing, and where from, or it would refuse that peer for as
+long as the old list stayed in its store. `gtls_conn_revocation_refresh` says so
+on the failed connection: the wants `gtls_conn_revocation_wanted` would list, for
+every certificate revoked by stale evidence or a lone delta and for those left
+unchecked beside it. It lists none when any certificate is revoked by evidence
+in force, since no fetch changes that refusal. The caller adds what it gets to
+the store, and the next handshake reads it. It is a call of its own, and not
+`gtls_conn_revocation_wanted` with other contents, because a nonzero count there
+means that the handshake waits and `gtls_conn_revocation_resume` goes on, and a
+caller's fetch loop rests on that. The wants point into the peer's chain, which
+a failed connection keeps until it is freed.
 
 **Must-staple** (RFC 7633). When the leaf's TLS feature extension lists
 `status_request`, the handshake needs a satisfactory staple for the leaf, in
@@ -1079,6 +1098,7 @@ and not enforced, because RFC 7633 asks it of a client checking a server.
 | --- | --- | --- |
 | a certificate in scope revoked, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
 | an unsatisfactory client staple, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate` (42) |
+| a certificate in scope that evidence left unread says is revoked, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | no usable evidence for a certificate in scope, under `GTLS_REVOCATION_HARD` | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
 | the same under `GTLS_REVOCATION_SOFT`, or every certificate decided good | go on, to `peer_policy` | |
 
@@ -1108,8 +1128,10 @@ status, even when the store vouches for the leaf), the path check names
 something to fetch, fetching is on, and `max_revocation_checks` is neither
 spent nor cut any certificate short, the handshake suspends instead of
 deciding. A revocation or an unsatisfactory staple the local evidence
-already shows refuses at once, since no fetched answer could undo it, and
-so does a must-staple leaf with no staple at all. A handshake suspends at
+already shows refuses at once. No fetched answer could undo either, but for a
+revocation on stale evidence, which stands until the evidence that settles it is
+there (above, under "What to refresh"). So does a revocation the budget left
+unread, and a must-staple leaf with no staple at all. A handshake suspends at
 most once: the rerun decides, and what it would want fetched next is left
 unchecked.
 
@@ -1664,7 +1686,7 @@ header as additional data, and the outer type says application data
 | (client, TLS 1.2) a CertificateStatus without an acknowledgement, a second one, or one anywhere but right after the Certificate (before it, or after the ServerKeyExchange) | `GTLS_ERR_PROTOCOL` | `unexpected_message` |
 | (client, either version) a certificate on the server's validated path shown revoked, by a staple or the store, in either mode | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` |
 | (client, either version) an unsatisfactory staple (unparseable, a bad signature, about another certificate, stale and stating no permanent revocation, not yet valid, unknown), beside a good answer from the store too, in either mode; a must-staple leaf whose staple is absent or judged unusable, whatever the store says | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` |
-| (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence; (either mode) a must-staple leaf whose staple `max_revocation_checks` left unjudged or that waits on its delegated responder's status | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
+| (client, either version, `GTLS_REVOCATION_HARD`) a certificate in scope with no usable evidence; (either mode) a must-staple leaf whose staple `max_revocation_checks` left unjudged or that waits on its delegated responder's status, or a certificate in scope that evidence it left unread says is revoked | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` |
 | (client, either version) the revocation check could not be made (the allocator failed, a path past the check's own bounds) | `GTLS_ERR_OOM`; `GTLS_ERR_LIMIT`; `GTLS_ERR_INTERNAL` | `internal_error` |
 | (server, TLS 1.3, asking) a CertificateVerify under a scheme its `sig_algs` does not list, that TLS 1.3 does not allow there (PKCS#1, SHA-1), or that the leaf's key cannot make | `GTLS_ERR_PROTOCOL` | `illegal_parameter` |
 | (server, TLS 1.3, asking) a CertificateVerify that does not verify over the transcript through the client's Certificate under the client's context string | `GTLS_ERR_SIGNATURE` | `decrypt_error` |
@@ -3653,33 +3675,33 @@ self-test to fail. Line numbers are those of the commit measured.
 
 | File | Function | Lines | Kind | Why not executed |
 | --- | --- | --- | --- | --- |
-| `src/client/client.c` | `hello_view` | 347 | defensive, unreachable | the stored ClientHello is at least a header long: gtls_conn_start and gtls_conn_start_raw both refuse a shorter one |
-| `src/client/client.c` | `offered_suite` | 358 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_u16` | 376 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_ext` | 401 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_alpn` | 461 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
-| `src/client/client.c` | `offered_alpn` | 465 | defensive, unreachable | both callers check offered_ext for ALPN first (the 1.2 ServerHello's flag check, and EncryptedExtensions' loop, which refuses any type not offered) over the same stored hello, and refuse an answer to an extension not offered before asking which protocol |
-| `src/client/client.c` | `gtls_conn_gen_share` | 565 | defensive, unreachable | a scalar the generator drew always gives a public key on P-256 and P-384 (security rejects only zero and the order, which it never returns from its own scalar reduction) |
-| `src/client/client.c` | `patch_binder` | 664 | defensive, unreachable | the hello was built with room for the binders it patches; the length check guards the arithmetic |
-| `src/client/client.c` | `begin_early` | 699 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_hrr` | 943 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `accept_resumption12` | 1075 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/client/client.c` | `on_server_hello12` | 1221 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_server_hello_inner` | 1372 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); the shared secret was checked before |
-| `src/client/client.c` | `on_encrypted_extensions` | 1464 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_certificate` | 1506 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_certificate_verify` | 1540, 1550 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `client13_after_check` | 1605 | defensive, unreachable | gtls_stream_pin_early installs the early write key from schedule.c_e, which begin_early derived when early data was offered and which is wiped only after this call (has_e = 0 below); install_keys fails otherwise only as KEYS says: key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
-| `src/client/client.c` | `on_server_key_exchange` | 1828 | defensive, unreachable | the ServerKeyExchange parser bounds the parameters to an uncompressed point of at most 97 bytes |
-| `src/client/client.c` | `session_identity` | 2056 | defensive, unreachable | SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
-| `src/client/client.c` | `gtls_client_resumed_revocation` | 2106 | defensive, unreachable | both callers run it only on a resumption of the session on offer: accept_resumption12 is called with c->offer after offer12(c) was checked non-NULL, and the 1.3 PSK arm is reached only when the suite's hash equals offered_hash(c), which is GTLS_HASH_NONE (equal to no suite's) when no 1.3 session is on offer |
-| `src/client/client.c` | `session12` | 2149, 2150 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
-| `src/client/client.c` | `on_new_session_ticket12` | 2176 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `queue_finished12` | 2212 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `on_finished12_inner` | 2242 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `keep_ticket` | 2401, 2402 | defensive, unreachable | the resumption PSK is HKDF-Expand-Label over the schedule's resumption secret: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
-| `src/client/client.c` | `keep_ticket` | 2415, 2416 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
-| `src/client/client.c` | `on_message` | 2514, 2528, 2530 | defensive, unreachable | the 1.2 states are dispatched by version before this switch, NEW and FAILED connections are refused by every caller, and COUNT is not a state |
+| `src/client/client.c` | `hello_view` | 348 | defensive, unreachable | the stored ClientHello is at least a header long: gtls_conn_start and gtls_conn_start_raw both refuse a shorter one |
+| `src/client/client.c` | `offered_suite` | 359 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_u16` | 377 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_ext` | 402 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_alpn` | 462 | defensive, unreachable | hello_view fails only on a stored hello that does not parse, and gtls_conn_start and gtls_conn_start_raw both parse the hello before they store it |
+| `src/client/client.c` | `offered_alpn` | 466 | defensive, unreachable | both callers check offered_ext for ALPN first (the 1.2 ServerHello's flag check, and EncryptedExtensions' loop, which refuses any type not offered) over the same stored hello, and refuse an answer to an extension not offered before asking which protocol |
+| `src/client/client.c` | `gtls_conn_gen_share` | 566 | defensive, unreachable | a scalar the generator drew always gives a public key on P-256 and P-384 (security rejects only zero and the order, which it never returns from its own scalar reduction) |
+| `src/client/client.c` | `patch_binder` | 665 | defensive, unreachable | the hello was built with room for the binders it patches; the length check guards the arithmetic |
+| `src/client/client.c` | `begin_early` | 700 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_hrr` | 944 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `accept_resumption12` | 1076 | defensive, unreachable | key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/client/client.c` | `on_server_hello12` | 1222 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_server_hello_inner` | 1373 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range); the shared secret was checked before |
+| `src/client/client.c` | `on_encrypted_extensions` | 1465 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_certificate` | 1507 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_certificate_verify` | 1541, 1551 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `client13_after_check` | 1606 | defensive, unreachable | gtls_stream_pin_early installs the early write key from schedule.c_e, which begin_early derived when early data was offered and which is wiped only after this call (has_e = 0 below); install_keys fails otherwise only as KEYS says: key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |
+| `src/client/client.c` | `on_server_key_exchange` | 1829 | defensive, unreachable | the ServerKeyExchange parser bounds the parameters to an uncompressed point of at most 97 bytes |
+| `src/client/client.c` | `session_identity` | 2057 | defensive, unreachable | SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `gtls_client_resumed_revocation` | 2107 | defensive, unreachable | both callers run it only on a resumption of the session on offer: accept_resumption12 is called with c->offer after offer12(c) was checked non-NULL, and the 1.3 PSK arm is reached only when the suite's hash equals offered_hash(c), which is GTLS_HASH_NONE (equal to no suite's) when no 1.3 session is on offer |
+| `src/client/client.c` | `session12` | 2150, 2151 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `on_new_session_ticket12` | 2177 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `queue_finished12` | 2213 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `on_finished12_inner` | 2243 | defensive, unreachable | security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `keep_ticket` | 2402, 2403 | defensive, unreachable | the resumption PSK is HKDF-Expand-Label over the schedule's resumption secret: security's SHA-256/384 update, snapshot and HKDF fail only on arguments these callers never pass (hash contexts that are live, lengths in range) |
+| `src/client/client.c` | `keep_ticket` | 2416, 2417 | defensive, unreachable | session_identity fails only as above: SHA-256 over the chain of an identity the context holds fails only on a NULL argument, and the context refuses an identity without a chain |
+| `src/client/client.c` | `on_message` | 2515, 2529, 2531 | defensive, unreachable | the 1.2 states are dispatched by version before this switch, NEW and FAILED connections are refused by every caller, and COUNT is not a state |
 | `src/client/clientauth.c` | `path_not_after` | 108, 115, 123 | defensive, unreachable | the path was validated a moment before from the same kept chain, pool and trust store, so every certificate on it parses and its anchor is in the store |
 | `src/client/clientauth.c` | `gtls_conn_check_peer_chain` | 142 | defensive, unreachable | callers handle an empty Certificate before asking, the parser caps the count at GTLS_CERT_MAX, and an end checks one peer chain: a handshake's, or a post-handshake one, which is refused once the client is authenticated |
 | `src/client/clientauth.c` | `gtls_server_resume_identity` | 355 | defensive, unreachable | ticket decoding sets the identity flag together with the identity block and the leaf in it, and nothing is held from a peer at the ClientHello that resumes |
@@ -3705,15 +3727,15 @@ self-test to fail. Line numbers are those of the commit measured.
 | `src/client/revocation.c` | `rev_path` | 188 | defensive, unreachable | the anchor index came from the context's trust store when the path was validated, a store only takes anchors it parsed, and certificate has no call that removes one, so the index still names an anchor that parses |
 | `src/client/revocation.c` | `rev_run` | 264, 265, 266 | defensive, unreachable | gcert_revocation_check_path sets outcome_count to the check's path_len (revocation.h: GCERT_RevocationResult::outcome_count), which is p->n |
 | `src/client/revocation.c` | `rev_judge` | 297, 298 | defensive, unreachable | the leaf was parsed by rev_path, and certificate's parser checks the TLS feature extension whole (gcert_ext_parse_tls_feature), so gtls_cert_must_staple never sees CORRUPT |
-| `src/client/revocation.c` | `rev_judge` | 382 | defensive, unreachable | GCERT_PathVerdict has five values: REVOKED, BAD_STAPLE and UNCHECKED_HARD are handled above, and CHECKED and UNCHECKED_SOFT are the two this test excludes |
-| `src/client/revocation.c` | `rev_seal` | 451, 452 | defensive, unreachable | a validated path is the leaf, at most GCERT_X509_CHAIN_MAX intermediates and an anchor, so rev_path makes it mid_count + 2 long, at least 2 and at most GTLS_REV_IDS_MAX + 1 (the comment above says so; the _Static_assert ties the two maxima) |
-| `src/client/revocation.c` | `rev_seal` | 456 | defensive, unreachable | gcert_revocation_id fails only on a NULL argument or a certificate without issuer, serial or key (every parsed certificate has them), a serial over 20 octets (the X.509 parser refuses one), or an issuer name that is not a well-formed Name (the path builder compared it with its issuer's subject by gcert_dn_equal, which refuses one); SHA-256 and SHA-1 over the key fail only on NULL |
-| `src/client/revocation.c` | `http_url` | 651, 660 | defensive, unreachable | called only for a URL certificate marked fetchable (the && short-circuits), and certificate sets fetchable by the same case-insensitive comparison with 'http:' (path.c http_scheme), so the URL is at least five bytes and its scheme matches |
-| `src/client/revocation.c` | `depth1_issuer` | 689 | defensive, unreachable | a depth-1 certificate that is not on the path is a delegated responder, which certificate chose only after delegated_ok compared its issuer name with the subject of the issuer of the certificate at position, the next path certificate, and after parsing the same bytes; so neither the parse nor the comparison fails (a CRL signer is always on the path: tls gives the check no pool) |
-| `src/client/revocation.c` | `rev_suspend` | 709, 745, 746 | defensive, unreachable | certificate names at most three targets for each certificate but the anchor (targets_for; add_target refuses past target_cap), each at depth 0 or 1 and at a position below the anchor's |
-| `src/client/revocation.c` | `budget_cut` | 798 | defensive, unreachable | certificate reports GCERT_REVOCATION_LIMIT only after its spend() refused a verification, which is when it has spent the whole budget, and a first run's budget is all of max_revocation_checks; so the r->checks < max_revocation_checks test the && puts first is false whenever an outcome carries LIMIT, and the loop runs only over results without one (staple_reason is a single-evidence reason, which is never LIMIT) |
-| `src/client/revocation.c` | `rev_continue` | 952, 953 | defensive, unreachable | cont is stored by rev_suspend from gtls_conn_check_revocation's argument, and every caller passes one of the five constants this switch names (client.c 1682 and 1894, clientauth.c 576 with SERVER13 or SERVER12, and 1457) |
-| `src/client/revocation.c` | `replay_held_msg` | 967 | defensive, unreachable | gtls_conn_hold writes each entry as its five-byte header and then all of its bytes, and fails the connection if either append fails (which frees what was held), so a held buffer that is replayed holds whole entries |
+| `src/client/revocation.c` | `rev_judge` | 391 | defensive, unreachable | GCERT_PathVerdict has six values: REVOKED, BAD_STAPLE, UNREAD_REVOCATION and UNCHECKED_HARD are handled above, and CHECKED and UNCHECKED_SOFT are the two this test excludes |
+| `src/client/revocation.c` | `rev_seal` | 460, 461 | defensive, unreachable | a validated path is the leaf, at most GCERT_X509_CHAIN_MAX intermediates and an anchor, so rev_path makes it mid_count + 2 long, at least 2 and at most GTLS_REV_IDS_MAX + 1 (the comment above says so; the _Static_assert ties the two maxima) |
+| `src/client/revocation.c` | `rev_seal` | 465 | defensive, unreachable | gcert_revocation_id fails only on a NULL argument or a certificate without issuer, serial or key (every parsed certificate has them), a serial over 20 octets (the X.509 parser refuses one), or an issuer name that is not a well-formed Name (the path builder compared it with its issuer's subject by gcert_dn_equal, which refuses one); SHA-256 and SHA-1 over the key fail only on NULL |
+| `src/client/revocation.c` | `http_url` | 665, 674 | defensive, unreachable | called only for a URL certificate marked fetchable (the && short-circuits), and certificate sets fetchable by the same case-insensitive comparison with 'http:' (path.c http_scheme), so the URL is at least five bytes and its scheme matches |
+| `src/client/revocation.c` | `depth1_issuer` | 703 | defensive, unreachable | a depth-1 certificate that is not on the path is a delegated responder, which certificate chose only after delegated_ok compared its issuer name with the subject of the issuer of the certificate at position, the next path certificate, and after parsing the same bytes; so neither the parse nor the comparison fails (a CRL signer is always on the path: tls gives the check no pool) |
+| `src/client/revocation.c` | `rev_wait_new` | 723, 759, 760 | defensive, unreachable | certificate names at most three targets for each certificate but the anchor (targets_for; add_target refuses past target_cap), each at depth 0 or 1 and at a position below the anchor's |
+| `src/client/revocation.c` | `budget_cut` | 843 | defensive, unreachable | certificate reports GCERT_REVOCATION_LIMIT only after its spend() refused a verification, which is when it has spent the whole budget, and a first run's budget is all of max_revocation_checks; so the r->checks < max_revocation_checks test the && puts first is false whenever an outcome carries LIMIT, and the loop runs only over results without one (staple_reason is a single-evidence reason, which is never LIMIT) |
+| `src/client/revocation.c` | `rev_continue` | 1014, 1015 | defensive, unreachable | cont is stored by rev_suspend from gtls_conn_check_revocation's argument, and every caller passes one of the five constants this switch names (client.c 1965 and 2184, clientauth.c 576 with SERVER13 or SERVER12, and 1457) |
+| `src/client/revocation.c` | `replay_held_msg` | 1029 | defensive, unreachable | gtls_conn_hold writes each entry as its five-byte header and then all of its bytes, and fails the connection if either append fails (which frees what was held), so a held buffer that is replayed holds whole entries |
 | `src/client/stream.c` | `traffic_secret` | 93 | defensive, unreachable | every epoch a connection installs keys for has its secret derived first; the stream layer installs only those |
 | `src/client/stream.c` | `derive_keys` | 111 | defensive, unreachable | every epoch a connection derives keys for has its secret derived first (traffic_secret answers for it), and the schedule's hlen is set with the first secret |
 | `src/client/stream.c` | `rotate` | 150 | defensive, unreachable | the next secret is HKDF-Expand-Label over the current one: key derivation and AEAD key setup from a secret the schedule holds fail only on a bad suite or key length, which the negotiated suite never gives |

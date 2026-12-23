@@ -325,6 +325,7 @@ void gtls_conn_free(GTLS_Conn * c) {
   }
   gcu_allocator_free(allocator, c->staples);
   gtls_conn_revocation_drop(c);
+  gtls_conn_refresh_drop(c);
   gcu_allocator_free(allocator, c->revocation);
   gcu_allocator_free(allocator, c->client_sni);
   drop_mlkem_dk(c);

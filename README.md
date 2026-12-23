@@ -267,7 +267,8 @@ for QUIC.
 
 - **An unknown revocation status is accepted by default.** A certificate known to
   be revoked is always refused, and so is one that an out-of-date revocation
-  list says was revoked for good. When there is no usable evidence either way,
+  list says was revoked for good, unless its issuer has said since that it is
+  good. When there is no usable evidence either way,
   the connection goes on. `gtls_conn_revocation()` tells you which it was and
   what the answer rested on. Set `revocation_mode` to `GTLS_REVOCATION_HARD` to
   refuse the unknown ones too. (The Certificate library's own

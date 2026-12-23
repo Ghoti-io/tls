@@ -582,6 +582,11 @@ struct GTLS_Conn {
    * what is held as gtls_conn_hold counts it, and @p held_mark the offset in
    * @p held_rec of the next record header it has not yet counted. */
   struct GTLS_RevWait * rev_wait;
+  /* After a refusal for a revocation that rests on evidence that ought to be
+   * replaced, what to fetch (gtls_conn_revocation_refresh), kept until the
+   * connection is freed; NULL otherwise. Its wants point into the kept chain
+   * as a suspension's do. */
+  struct GTLS_RevWait * rev_refresh;
   GTLS_Buf held_msg;
   GTLS_Buf held_rec;
   size_t held_charge;
@@ -891,6 +896,8 @@ GTLS_Result gtls_conn_feed_held(GTLS_Conn * c, GTLS_Epoch epoch, const unsigned 
 
 /** Free the suspension and what was held, wiped. Nothing when there is none. */
 void gtls_conn_revocation_drop(GTLS_Conn * c);
+/** Free what GTLS_Conn::rev_refresh holds, the same way. */
+void gtls_conn_refresh_drop(GTLS_Conn * c);
 
 /**
  * Must-staple (RFC 7633): 1 when @p cert's TLS feature extension lists
