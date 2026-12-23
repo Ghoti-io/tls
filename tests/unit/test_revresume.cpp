@@ -1315,6 +1315,42 @@ TEST_P(RevResume, AListOfACrlIssuerOffThePathDecides) {
   }
 }
 
+/* A separate key of the leaf's CA that the CA above it certified: how that one
+ * stands is on the upper CA's list, which the store holds. */
+TEST_P(RevResume, ACrlKeyCertifiedAboveTheLeafsIssuerIsAskedAboutFromTheStore) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 8; which++) {
+    const bool hard = (which & 1) != 0;
+    const bool listed = (which & 2) != 0;
+    const bool key_revoked = (which & 4) != 0;
+    SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (listed ? " leaf listed" : "")
+                                      << (key_revoked ? " key revoked" : ""));
+    const Separate off{false};
+    Rx x(k, true, off.pki());
+    CertSpec s = off.spec();
+    s.issuer = "root";
+    s.signer_tag = 1;
+    const Bytes signer = make_cert(s);
+    const CrlIssuers issuers({signer});
+    issuers.give(x.checker());
+    revb::Store st;
+    st.crl(root_list(key_revoked ? std::vector<Bytes>{revb::serial_of(signer)} : std::vector<Bytes>{}));
+    st.crl(off.list(listed ? revb::serial_of(x.checked_leaf()) : kOtherSerial));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, key_revoked ? GCERT_OUTCOME_UNCHECKED
+                                                         : listed ? GCERT_OUTCOME_REVOKED : GCERT_OUTCOME_GOOD);
+    if (key_revoked && hard) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    } else if (!key_revoked && listed) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    } else {
+      EXPECT_TRUE(x.p->connected()) << x.why();
+    }
+  }
+}
+
 /* A list says nothing, neither good nor revoked, when its signer is revoked, or
  * has no path to the anchor the peer's path ends at, whatever else is among the
  * candidates: they are not anchors, and another anchor of the store's is not

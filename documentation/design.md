@@ -996,11 +996,9 @@ pool. Without it a list signed by anything off the path is no evidence. The rule
   `GCERT_X509_CHAIN_MAX` intermediates and the leaf, 17), and more certificates
   than the rest is `GTLS_ERR_LIMIT` when the context is made: 22 fit when every
   limit is its default. A count accepted there fits every handshake.
-- A signer's own status list is found in the store when it comes from the CA of
-  the certificate being checked, or the signer is named by a cRLIssuer of that
-  certificate. The list of a third CA, one that certified a separate key of the
-  first, is used when it is fetched and not looked for in the store: until then
-  what that key signed is no evidence, and the certificate is unchecked.
+- The list that says how a signer stands is looked for in the store under the
+  name of whoever certified it: the CA of the certificate being checked, or the CA
+  above it when that one certified a separate key of the first.
 - What may sign a CRL is `certificate`'s rule: with a keyUsage extension,
   cRLSign is required and is enough, so a dedicated signer with cA false will do;
   without one, a basicConstraints extension has to say cA. And a peer's certificate that
