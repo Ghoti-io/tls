@@ -161,27 +161,45 @@ CC := cc
 # Hardening. A crypto library is worth the exploit-mitigation flags the
 # distributions have compiled everything else with for a decade, and this one
 # shipped without them: no stack protector, lazy binding, no fortified string
-# functions. They are *probed* rather than assumed, because this tree builds
-# with GCC 14 and GCC 16 on Linux, clang on macOS and mingw on
-# Windows, and `-fcf-protection` is an error on a compiler targeting anything
-# but x86 - with -Werror in play an unknown flag would break the build rather
-# than degrade it. `-U_FORTIFY_SOURCE` first because a distribution compiler
-# may define it already, and a redefinition is a diagnostic.
-#
-# check-harden asserts the result is not empty on this platform, so a probe
-# that silently stops matching does not quietly disarm all of this.
-gtls_flag_ok = $(shell printf 'int gtls_flag_probe(void);\n' | \
-	$(CC) $(1) -O2 -x c -c -o /dev/null - >/dev/null 2>&1 && printf '%s' '$(1)')
+# functions. They are probed rather than assumed, because this tree builds with
+# GCC and clang on several systems, and each lacks some of them. -U_FORTIFY_SOURCE
+# comes first because a distribution compiler may define it already, and a
+# redefinition is a diagnostic.
+BASE_CFLAGS := -pedantic-errors -Wall -Wextra -Werror -Wfloat-conversion -fstrict-aliasing -Wstrict-aliasing=1 -Wno-error=unused-function -Wfatal-errors -std=c17 $(OPT_CFLAGS) -g
+
+# gtls_flag_ok answers with the flags it was given if this compiler takes them, and
+# with nothing if not. It asks the way the library is compiled, because an
+# easier question gets a yes that the build then takes back:
+#   - with the library's own flags, -Werror among them. Clang takes
+#     -fstack-clash-protection for macOS and Windows with only a warning that it
+#     did nothing, and that warning would stop the build at its first object;
+#   - on a source that includes a C library header. Only those read
+#     _FORTIFY_SOURCE, and glibc warns of level 3 under a compiler older than
+#     GCC 12, where the answer has to be no for level 2 to be asked about.
+# --coverage is left out, since it would write its notes file beside /dev/null.
+# The source shows its array to another function, or clang does without it.
+# \043 is a number sign: make versions differ on how one is quoted here.
+HARDEN_PROBE_CFLAGS := $(BASE_CFLAGS) $(filter-out --coverage -fprofile%,$(EXTRA_CFLAGS))
+HARDEN_PROBE_SOURCE := \043include <string.h>\n\
+void gtls_harden_seen(char * copy);\n\
+void gtls_harden_probe(char * into, const char * from, size_t n);\n\
+void gtls_harden_probe(char * into, const char * from, size_t n) {\n\
+  char copy[1 << 18];\n  memcpy(copy, from, n);\n  gtls_harden_seen(copy);\n\
+  memcpy(into, copy, n);\n}\n
+gtls_flag_ok = $(shell printf '$(HARDEN_PROBE_SOURCE)' | \
+	$(CC) $(HARDEN_PROBE_CFLAGS) $(1) -x c -c -o /dev/null - >/dev/null 2>&1 && printf '%s' '$(1)')
 HARDEN_CFLAGS := $(call gtls_flag_ok,-fstack-protector-strong) \
 	$(call gtls_flag_ok,-fstack-clash-protection) \
 	$(call gtls_flag_ok,-fcf-protection=full)
-ifneq ($(BUILD),debug)
+# _FORTIFY_SOURCE does nothing at -O0, whatever asked for that (a debug build,
+# coverage), and some C libraries warn of it there.
+ifneq ($(lastword $(filter -O%,$(HARDEN_PROBE_CFLAGS))),-O0)
 HARDEN_CFLAGS += $(or \
 	$(call gtls_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3), \
 	$(call gtls_flag_ok,-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2))
 endif
 
-CFLAGS := -pedantic-errors -Wall -Wextra -Werror -Wfloat-conversion -fstrict-aliasing -Wstrict-aliasing=1 -Wno-error=unused-function -Wfatal-errors -std=c17 $(OPT_CFLAGS) -g $(HARDEN_CFLAGS) $(EXTRA_CFLAGS)
+CFLAGS := $(BASE_CFLAGS) $(HARDEN_CFLAGS) $(EXTRA_CFLAGS)
 ifeq ($(OS_NAME), Windows)
 CFLAGS += -DGTLS_STATIC -DGCERT_STATIC
 CXXFLAGS += -DGTLS_STATIC -DGCERT_STATIC
@@ -191,7 +209,8 @@ LDFLAGS := -L /usr/lib -lstdc++ -lm $(EXTRA_LDFLAGS)
 ifeq ($(OS_NAME), Linux)
 # Full RELRO. Partial is what a bare link gives: the GOT stays writable for
 # lazy binding, which is a write target in a process that holds keys.
-LDFLAGS += -Wl,-z,relro,-z,now
+HARDEN_LDFLAGS := -Wl,-z,relro,-z,now
+LDFLAGS += $(HARDEN_LDFLAGS)
 endif
 ifdef PREFIX
 LDFLAGS += -Wl,-rpath,$(LIB_INSTALL_PATH)/$(SUITE)
@@ -442,13 +461,24 @@ check-aliasing: ## Fail if -Wstrict-aliasing is not armed at level 1
 check-stamps: ## Fail if a compile rule names no flags stamp, or a stamp omits a variable
 	@python3 tools/check-stamps.py
 
-# The hardening flags are probed, so the failure mode is silence: a probe
-# that stops matching disarms every one of them and the build still succeeds.
-# This asserts three things - that the probe can still say no, that it said
-# yes to something, and that the property reached the artifact rather than
-# just the command line.
-check-harden: $(APP_DIR)/$(TARGET) ## Fail if the hardening flags were probed away
-	@if [ -n '$(call gtls_flag_ok,-fgsec-not-a-real-flag)' ]; then \
+# The hardening flags, read back: a probe that stops matching, a flag lost from a
+# variable, or one a tool took and did nothing with, all look like flags that
+# worked. On Linux:
+#
+#   what to ask for   is what this compiler and C library can do, found out here
+#                     and not taken from HARDEN_CFLAGS, which is what is being
+#                     judged: a flag is asked for if, with the library's own
+#                     flags, it is accepted and changes the code of one function;
+#   the compiler      has to make different code of that function when the flag
+#                     is turned off after LIB_CFLAGS, so it was on in them. The
+#                     same flags twice have to make the same code;
+#   the library       has to have RELRO and BIND_NOW, the canary's failure call,
+#                     and a checked copy. The control is that function built with
+#                     none of them, where each has to be found missing.
+HARDEN_DIR := $(BUILD_DIR)/harden
+check-harden: ## Fail if the library was not built and linked with the hardening flags
+check-harden: $(APP_DIR)/$(TARGET)
+	@if [ -n '$(call gtls_flag_ok,-fgtls-not-a-real-flag)' ]; then \
 		printf 'check-harden: the probe accepted a flag that does not exist, so it certifies nothing\n' >&2; \
 		exit 1; \
 	fi
@@ -457,20 +487,49 @@ check-harden: $(APP_DIR)/$(TARGET) ## Fail if the hardening flags were probed aw
 		exit 1; \
 	fi
 ifeq ($(OS_NAME), Linux)
-	@if ! command -v readelf >/dev/null 2>&1; then \
-		printf 'check-harden: no readelf, so only the flags were checked\n' >&2; \
-		exit 0; \
-	fi
-	@if ! nm -D $(APP_DIR)/$(TARGET) 2>/dev/null | grep -q stack_chk; then \
-		printf 'check-harden: %s has no stack-protector reference\n' '$(TARGET)' >&2; \
-		exit 1; \
-	fi
-	@if ! readelf -dW $(APP_DIR)/$(TARGET) | grep -q BIND_NOW; then \
-		printf 'check-harden: %s is not linked with full RELRO\n' '$(TARGET)' >&2; \
-		exit 1; \
-	fi
+	@fail() { printf '\033[0;31mcheck-harden: %s\033[0m\n' "$$*" >&2; exit 1; }; \
+	command -v readelf >/dev/null 2>&1 || fail 'readelf is required'; \
+	mkdir -p $(HARDEN_DIR) && printf '$(HARDEN_PROBE_SOURCE)' > $(HARDEN_DIR)/probe.c || exit 1; \
+	base() { $(CC) $(HARDEN_PROBE_CFLAGS) "$$@" -g0 -S -o - $(HARDEN_DIR)/probe.c 2>/dev/null; }; \
+	built() { $(CC) $(LIB_CFLAGS) "$$@" -g0 -S -o - $(HARDEN_DIR)/probe.c; }; \
+	with=$$(built) && again=$$(built) || fail 'the probe did not compile with LIB_CFLAGS'; \
+	[ "$$with" = "$$again" ] || fail 'the same flags made different code, so this certifies nothing'; \
+	offs=; wanted='relro now'; \
+	judge() { \
+		off=$$1; mark=$$2; shift 2; \
+		on=$$(base "$$@") && none=$$(base "$$off") && [ "$$on" != "$$none" ] || return 0; \
+		offs="$$offs $$off"; wanted="$$wanted$$mark"; \
+		without=$$(built "$$off") || fail "the probe did not compile with $$off"; \
+		[ "$$with" != "$$without" ] || fail "$$off changes nothing, so what it turns off is not on in LIB_CFLAGS"; \
+	}; \
+	judge -fno-stack-protector ' canary' -fstack-protector-strong; \
+	judge -fno-stack-clash-protection '' -fstack-clash-protection; \
+	judge -fcf-protection=none '' -fcf-protection=full; \
+	judge -U_FORTIFY_SOURCE ' checked-copies' -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2; \
+	missing() { \
+		dynamic=$$(readelf -dW "$$1") && segments=$$(readelf -lW "$$1") && \
+			symbols=$$(readelf --dyn-syms -W "$$1") || { echo unreadable; return; }; \
+		found=; \
+		case $$segments in *GNU_RELRO*) found="$$found relro" ;; esac; \
+		case $$dynamic in *BIND_NOW*) found="$$found now" ;; esac; \
+		case $$symbols in *__stack_chk_fail*) found="$$found canary" ;; esac; \
+		case $$symbols in *_chk@*|*"_chk "*) found="$$found checked-copies" ;; esac; \
+		lacks=; \
+		for property in $$wanted; do \
+			case " $$found " in *" $$property "*) ;; *) lacks="$$lacks $$property" ;; esac; \
+		done; \
+		echo $$lacks; \
+	}; \
+	$(CC) $(LIB_CFLAGS) $$offs -shared -Wl,-z,norelro,-z,lazy \
+		-o $(HARDEN_DIR)/control.so $(HARDEN_DIR)/probe.c || fail 'the control did not build'; \
+	control=$$(missing $(HARDEN_DIR)/control.so); \
+	[ "$$control" = "$$wanted" ] || \
+		fail "built without any of it, the control was found missing only \"$$control\" of \"$$wanted\", so this certifies nothing"; \
+	library=$$(missing $(APP_DIR)/$(TARGET)); \
+	[ -z "$$library" ] || fail "$(TARGET) is missing: $$library"; \
+	printf 'check-harden: the library has %s; each of%s changes the code\n' "$$wanted" "$$offs"
 endif
-	@printf 'check-harden: %s\n' '$(strip $(HARDEN_CFLAGS))'
+	@printf 'check-harden: %s\n' '$(strip $(HARDEN_CFLAGS) $(HARDEN_LDFLAGS))'
 
 # The fuzz flags must turn undefined behaviour into a failing run. They did
 # not: UBSan's default is to print and continue, libFuzzer only fails on a
@@ -909,7 +968,8 @@ ASAN_DEPFILES := $(ASAN_LIBOBJECTS:.o=.d) \
 -include $(ASAN_DEPFILES)
 ASAN_ARCHIVE := $(ASAN_APP_DIR)/$(STATIC_TARGET)
 ASAN_TLSLIBRARY := -Wl,--whole-archive $(ASAN_ARCHIVE) -Wl,--no-whole-archive $(DEP_LIBS)
-ASAN_CFLAGS := $(CFLAGS) $(ASAN_UBSAN_FLAGS) -DGTLS_BUILD
+# A checked copy goes around the interceptor that would report the overflow.
+ASAN_CFLAGS := $(CFLAGS) -U_FORTIFY_SOURCE $(ASAN_UBSAN_FLAGS) -DGTLS_BUILD
 ASAN_CXXFLAGS := $(CXXFLAGS) $(ASAN_UBSAN_FLAGS)
 ASAN_LDFLAGS := $(LDFLAGS) $(ASAN_UBSAN_FLAGS)
 ifeq ($(UNAME_S), Linux)
@@ -992,7 +1052,7 @@ TSAN_DEPFILES := $(TSAN_LIBOBJECTS:.o=.d) \
 -include $(TSAN_DEPFILES)
 TSAN_ARCHIVE := $(TSAN_APP_DIR)/$(STATIC_TARGET)
 TSAN_TLSLIBRARY := -Wl,--whole-archive $(TSAN_ARCHIVE) -Wl,--no-whole-archive $(DEP_LIBS)
-TSAN_CFLAGS := $(CFLAGS) $(TSAN_FLAGS) -DGTLS_BUILD -fPIC
+TSAN_CFLAGS := $(CFLAGS) -U_FORTIFY_SOURCE $(TSAN_FLAGS) -DGTLS_BUILD -fPIC
 TSAN_CXXFLAGS := $(CXXFLAGS) $(TSAN_FLAGS)
 TSAN_LDFLAGS := $(LDFLAGS) $(TSAN_FLAGS)
 
