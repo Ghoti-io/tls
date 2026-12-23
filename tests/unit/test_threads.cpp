@@ -288,11 +288,29 @@ TEST_P(Threads, ConnectionsFromSharedContextsHandshakeAndResumeOnSeveralThreadsA
   std::thread fetcher([&] {
     const Bytes & leaf = sh.m.server_cred->chain[0];
     const Bytes & inter = sh.m.server_cred->chain[1];
+    GCERT_X509 path[2];
+    if (gcert_x509_parse(leaf.data(), leaf.size(), &path[0]) != GCERT_OK ||
+        gcert_x509_parse(inter.data(), inter.size(), &path[1]) != GCERT_OK) {
+      evidence_error = "parse";
+      return;
+    }
     const unsigned kMinAdds = 16;   /* each distinct, two loaded entries in four: evictions */
     for (unsigned r = 0; (!done.load() || r < kMinAdds) && evidence_error.empty(); r++) {
       const Bytes answer = revb::ocsp(inter, "inter", 2, leaf, GCERT_OCSP_GOOD, kNow - 3600 - (int64_t)(r % 64u));
-      if (gcert_revstore_add_ocsp(sh.evidence, answer.data(), answer.size(), GCERT_STORE_FETCHED, now, nullptr) !=
-          GCERT_OK) {
+      GCERT_RevocationAnswer fetched;
+      std::memset(&fetched, 0, sizeof fetched);
+      fetched.kind = GCERT_EVIDENCE_OCSP;
+      fetched.der = answer.data();
+      fetched.len = answer.size();
+      GCERT_RevocationCheck in;
+      std::memset(&in, 0, sizeof in);
+      in.path = path;
+      in.path_len = 2;
+      in.store = sh.evidence;
+      in.fetched = &fetched;
+      in.fetched_count = 1;
+      size_t held = 0;
+      if (gcert_revstore_add_fetched(&in, now, &held) != GCERT_OK || held != 1) {
         evidence_error = "add";
       }
       if (r % 8u == 7u) {

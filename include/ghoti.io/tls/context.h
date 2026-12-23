@@ -948,7 +948,7 @@ typedef struct GTLS_ContextConfig {
    * when what revokes it has expired and the revocation is permanent
    * (GTLS_RevocationOutcome::stale: a CRL entry that cannot be a
    * certificateHold, or an OCSP answer that states a reason that is not one),
-   * unless a good answer in force and of a later date settles it, or is a
+   * whatever else says that the certificate is good, or is a
    * delta CRL without its complete list
    * (GTLS_RevocationOutcome::delta_only); ::gtls_conn_revocation_refresh then
    * says what to fetch. So does an unsatisfactory staple, and a leaf whose
@@ -1030,8 +1030,11 @@ typedef struct GTLS_ContextConfig {
    */
   const GCERT_RevocationPolicy * revocation_policy;
   /**
-   * CRLs and OCSP responses the caller loaded (::gcert_revstore_new), read
-   * by every handshake. Borrowed: it must outlive the context. One that has
+   * CRLs and OCSP responses the caller loaded (::gcert_revstore_new), and
+   * those that were fetched and passed a check, read
+   * by every handshake. Borrowed: it must outlive the context. The context
+   * tells it ::revocation_policy (::gcert_revstore_serve), so that it keeps
+   * whatever that policy could still use. One that has
    * expired is evidence of nothing but a permanent revocation, which still
    * refuses (GTLS_RevocationOutcome::stale). The store is
    * safe to share between contexts and threads. NULL, the default: none,

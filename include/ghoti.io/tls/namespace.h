@@ -203,6 +203,7 @@
 #define gtls_conn_revocation_drop GHOTIIO_TLS(gtls_conn_revocation_drop)
 #define gtls_conn_revocation_resume GHOTIIO_TLS(gtls_conn_revocation_resume)
 #define gtls_conn_revocation_unavailable GHOTIIO_TLS(gtls_conn_revocation_unavailable)
+#define gtls_conn_revocation_keep GHOTIIO_TLS(gtls_conn_revocation_keep)
 #define gtls_conn_revocation_refresh GHOTIIO_TLS(gtls_conn_revocation_refresh)
 #define gtls_conn_revocation_wanted GHOTIIO_TLS(gtls_conn_revocation_wanted)
 #define gtls_conn_run_peer_policy GHOTIIO_TLS(gtls_conn_run_peer_policy)

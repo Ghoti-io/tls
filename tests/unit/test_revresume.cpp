@@ -513,6 +513,20 @@ std::vector<GTLS_RevocationWant> refresh_of(const GTLS_Conn * conn) {
   return std::vector<GTLS_RevocationWant>(wants, wants + count);
 }
 
+/** Hand @p der to want @p index of a refused connection: 1 when it was kept, 0 when not, -1 on an error. */
+int keep(GTLS_Conn * conn, size_t index, unsigned kind, const Bytes & der, int64_t now = kNow) {
+  int kept = 9;
+  const GTLS_Result r = gtls_conn_revocation_keep(conn, index, kind, der.data(), der.size(), now, &kept);
+  EXPECT_EQ(r, GTLS_OK) << result_name(r);
+  return r == GTLS_OK ? kept : -1;
+}
+
+GCERT_RevocationStoreStats stats_of(const revb::Store & s) {
+  GCERT_RevocationStoreStats st;
+  EXPECT_EQ(gcert_revstore_stats(s.store, &st), GCERT_OK);
+  return st;
+}
+
 }  // namespace
 
 /* However many expired lists the store holds, each of which would cost a
@@ -545,7 +559,7 @@ TEST_P(RevResume, ExpiredListsNeverHideTheListInForce) {
         expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
         EXPECT_EQ(r.outcome[0].reason_code, 4);
         EXPECT_EQ(r.outcome[0].stale, 0);
-        EXPECT_TRUE(refresh_of(x.checking()).empty()) << "nothing newer could settle it";
+        EXPECT_TRUE(refresh_of(x.checking()).empty()) << "there is nothing to replace";
       } else {
         EXPECT_TRUE(x.p->connected()) << x.why();
         EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
@@ -633,7 +647,7 @@ TEST_P(RevResume, AListThatCannotDecideNeverHidesTheOneThatRevokes) {
 
 /* A revocation on evidence that ought to be replaced refuses at once, with
  * fetching on as with it off, and the connection says what to fetch. What it
- * names, put in the store, lets the next handshake through when it no longer
+ * names, kept in the store, lets the next handshake through when it no longer
  * lists the leaf. In a full handshake, after a session passed over, and after
  * the wait for a fetch that brought such evidence. */
 TEST_P(RevResume, ARefusalOnOldEvidenceSaysWhatToFetch) {
@@ -694,7 +708,8 @@ TEST_P(RevResume, ARefusalOnOldEvidenceSaysWhatToFetch) {
             GTLS_ERR_FAILED);
         /* The unchecked end has nothing to say. */
         EXPECT_TRUE(refresh_of(k.server_checks ? x.C() : x.S()).empty());
-        (how == kResuming ? x.store : st).crl(revb::crl("inter", 2, {}, kNow - 30, kNow + kDay, -1, 9));
+        EXPECT_EQ(keep(x.checking(), 0, GCERT_EVIDENCE_CRL, revb::crl("inter", 2, {}, kNow - 30, kNow + kDay, -1, 9)),
+            1);
         ASSERT_EQ(x.resume(nullptr, kNow + 61), GTLS_OK);
         EXPECT_TRUE(x.p->connected()) << x.why();
         EXPECT_TRUE(refresh_of(x.checking()).empty());
@@ -708,6 +723,199 @@ TEST_P(RevResume, ARefusalOnOldEvidenceSaysWhatToFetch) {
   EXPECT_EQ(gtls_conn_revocation_refresh(nullptr, &wants, &count), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_revocation_refresh(x.C(), nullptr, &count), GTLS_ERR_INVALID);
   EXPECT_EQ(gtls_conn_revocation_refresh(x.C(), &wants, nullptr), GTLS_ERR_INVALID);
+}
+
+/* Two expired lists that revoke the peer, a good answer issued between them and
+ * still in force, and a forged delta that could bring only the earlier list
+ * forward: refused in every mode, whatever is read first. */
+TEST_P(RevResume, NoOrderOfTheEvidenceLetsARevokedPeerThrough) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int delta = 0; delta < 3; delta++) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << " delta " << delta);
+      Rx x(k);
+      const Bytes serial = revb::serial_of(x.checked_leaf());
+      revb::Store st;
+      st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      st.crl(revb::crl("inter", 2, {serial}, kNow - 30 * kDay, kNow - 29 * kDay, 1, 7), kNow - 30 * kDay);
+      st.crl(revb::crl("inter", 2, {serial}, kNow - 10 * kDay, kNow - 9 * kDay, 1, 9), kNow - 10 * kDay);
+      st.ocsp(revb::ocsp(x.pki.inter, "inter", 2, x.checked_leaf(), GCERT_OCSP_GOOD, kNow - 20 * kDay,
+          kNow + 20 * kDay));
+      if (delta != 0) {   /* forged, then genuine */
+        st.crl(revb::crl("inter", delta == 1 ? 9 : 2, {}, kNow - 60, kNow + kDay, -1, 8, 7));
+      }
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+    }
+  }
+}
+
+/* The same evidence in a store with little room, and an attacker who answers
+ * every fetch: forged lists, large ones among them, and the forged delta. Handed
+ * to the connection that was refused, none is kept; added to the store as they
+ * came, they push out nothing that has verified. Either way the peer stays
+ * refused, until the issuer's own current list is kept. */
+TEST_P(RevResume, ForgedAnswersToARefreshLetNobodyThrough) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int raw = 0; raw < 2; raw++) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (raw ? " added as they came" : " kept"));
+      GCERT_Limits small;
+      gcert_limits_default(&small);
+      small.max_store_bytes = 80000;
+      revb::Store st(&small);
+      Rx x(k);
+      const Bytes serial = revb::serial_of(x.checked_leaf());
+      st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      st.crl(revb::crl("inter", 2, {serial}, kNow - 30 * kDay, kNow - 29 * kDay, 1, 7), kNow - 30 * kDay);
+      st.crl(revb::crl("inter", 2, {serial}, kNow - 10 * kDay, kNow - 9 * kDay, 1, 9), kNow - 10 * kDay);
+      st.ocsp(revb::ocsp(x.pki.inter, "inter", 2, x.checked_leaf(), GCERT_OCSP_GOOD, kNow - 20 * kDay,
+          kNow + 20 * kDay));
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      std::vector<Bytes> many;
+      for (int i = 0; i < 800; i++) {
+        many.push_back(Bytes{0x55, static_cast<unsigned char>(i >> 8), static_cast<unsigned char>(i)});
+      }
+      std::vector<Bytes> forged = {revb::crl("inter", 9, {}, kNow - 60, kNow + kDay, -1, 8, 7)};
+      for (int i = 0; i < 4; i++) {
+        forged.push_back(revb::crl("inter", 9, many, kNow - 60 - i, kNow + kDay, 1, static_cast<unsigned char>(20 + i)));
+        forged.push_back(revb::crl("inter", 9, {}, kNow - 60 - i, kNow + kDay, 1, static_cast<unsigned char>(30 + i)));
+      }
+      const size_t before = stats_of(st).entries;
+      for (int round = 0; round < 3; round++) {
+        ASSERT_EQ(refresh_of(x.checking()).size(), 1u);
+        for (const Bytes & der : forged) {
+          if (raw) {
+            (void)gcert_revstore_add_crl(st.store, der.data(), der.size(), GCERT_STORE_FETCHED, kNow, nullptr);
+          } else {
+            EXPECT_EQ(keep(x.checking(), 0, GCERT_EVIDENCE_CRL, der), 0);
+          }
+        }
+        if (!raw) {
+          EXPECT_EQ(stats_of(st).entries, before);
+        }
+        EXPECT_EQ(stats_of(st).lost, 0u);
+        ASSERT_EQ(x.resume(nullptr, kNow + 1 + round), GTLS_OK);
+        expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+        EXPECT_EQ(report_of(x.checking()).outcome[1].status, GCERT_OUTCOME_GOOD);
+      }
+      EXPECT_EQ(keep(x.checking(), 0, GCERT_EVIDENCE_CRL, revb::crl("inter", 2, {}, kNow - 30, kNow + kDay, -1, 11)),
+          1);
+      ASSERT_EQ(x.resume(nullptr, kNow + 60), GTLS_OK);
+      EXPECT_TRUE(x.p->connected()) << x.why();
+    }
+  }
+}
+
+/* What gtls_conn_revocation_keep takes and refuses, and that an answer is held
+ * to the nonce of the request it answers. */
+TEST_P(RevResume, WhatARefusedConnectionKeeps) {
+  const RevCase & k = GetParam();
+  Rx x(k);
+  const Bytes serial = revb::serial_of(x.checked_leaf());
+  revb::Store st;
+  st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+  st.crl(revb::crl("inter", 2, {serial}, kNow - 1200, kNow - 600, 1, 7), kNow - 700);
+  x.checker().revocation_store = st.store;
+  x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_NONCE;
+  ASSERT_EQ(x.go(), GTLS_OK);
+  expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  const std::vector<GTLS_RevocationWant> wants = refresh_of(x.checking());
+  ASSERT_EQ(wants.size(), 1u);
+  ASSERT_NE(wants[0].nonce, nullptr);
+  const Bytes nonce(wants[0].nonce, wants[0].nonce + wants[0].nonce_len);
+  auto answer = [&](const Bytes & n) {
+    return revb::ocsp(x.pki.inter, "inter", 2, x.checked_leaf(), GCERT_OCSP_REVOKED, kNow - 60, kNow + kDay, n, 4);
+  };
+  GTLS_Conn * c = x.checking();
+  const Bytes list = revb::crl("inter", 2, {serial}, kNow - 30, kNow + kDay, 1, 9);
+  int kept = 9;
+  EXPECT_EQ(gtls_conn_revocation_keep(nullptr, 0, GCERT_EVIDENCE_CRL, list.data(), list.size(), kNow, &kept),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(kept, 0);
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 1, GCERT_EVIDENCE_CRL, list.data(), list.size(), kNow, &kept),
+      GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 0, 99, list.data(), list.size(), kNow, &kept), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 0, GCERT_EVIDENCE_CRL, nullptr, 0, kNow, &kept), GTLS_ERR_INVALID);
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 0, GCERT_EVIDENCE_CRL, list.data(), 0, kNow, &kept), GTLS_ERR_INVALID);
+  /* The other end was not refused for old evidence of its own. */
+  EXPECT_EQ(gtls_conn_revocation_keep(k.server_checks ? x.C() : x.S(), 0, GCERT_EVIDENCE_CRL, list.data(),
+                list.size(), kNow, &kept),
+      GTLS_ERR_INVALID);
+  const Bytes huge(wants[0].max_ocsp_bytes + 1, 0x30);
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 0, GCERT_EVIDENCE_OCSP, huge.data(), huge.size(), kNow, &kept),
+      GTLS_ERR_LIMIT);
+  const size_t before = stats_of(st).entries;
+  EXPECT_EQ(keep(c, 0, GCERT_EVIDENCE_OCSP, answer(Bytes(nonce.size(), 0x11))), 0) << "another nonce";
+  EXPECT_EQ(stats_of(st).entries, before);
+  EXPECT_EQ(keep(c, 0, GCERT_EVIDENCE_OCSP, answer(nonce)), 1);
+  EXPECT_EQ(keep(c, 0, GCERT_EVIDENCE_OCSP, answer(nonce)), 1) << "held already";
+  EXPECT_EQ(stats_of(st).entries, before + 1);
+  EXPECT_EQ(keep(c, 0, GCERT_EVIDENCE_OCSP, answer(Bytes())), 1) << "none, which require_nonce would refuse";
+  EXPECT_EQ(gtls_conn_revocation_keep(c, 0, GCERT_EVIDENCE_CRL, list.data(), list.size(), kNow, nullptr), GTLS_OK);
+  /* It is evidence in force now. */
+  ASSERT_EQ(x.resume(nullptr, kNow + 1), GTLS_OK);
+  expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 0);
+  EXPECT_TRUE(refresh_of(x.checking()).empty());
+  EXPECT_EQ(gtls_conn_revocation_keep(x.checking(), 0, GCERT_EVIDENCE_CRL, list.data(), list.size(), kNow, &kept),
+      GTLS_ERR_INVALID)
+      << "no want";
+}
+
+/* A policy that takes evidence for longer than the default does gets it from the
+ * store too, added before the context was made or after. */
+TEST_P(RevResume, TheStoreKeepsWhatTheContextsPolicyTakes) {
+  const RevCase & k = GetParam();
+  for (int after = 0; after < 2; after++) {
+    for (int aged = 0; aged < 2; aged++) {
+      for (int longer = 0; longer < 2; longer++) {
+        SCOPED_TRACE(::testing::Message() << (after ? "after" : "before") << (aged ? " no nextUpdate" : " skew")
+                                          << (longer ? " longer" : " default"));
+        Rx x(k);
+        revb::Store st;
+        st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+        GCERT_RevocationPolicy policy;
+        gcert_revocation_policy_default(&policy);
+        if (longer) {
+          policy.clock_skew = 2 * kDay;
+          policy.max_age = 30 * kDay;
+        }
+        x.checker().revocation_policy = &policy;
+        x.checker().revocation_store = st.store;
+        auto add = [&] {
+          const int64_t next = aged ? 0 : kNow - 3600;
+          const Bytes der = revb::ocsp(x.pki.inter, "inter", 2, x.checked_leaf(), GCERT_OCSP_REVOKED,
+              kNow - (aged ? 20 : 2) * kDay, next, Bytes(), 6);
+          EXPECT_EQ(gcert_revstore_add_ocsp(st.store, der.data(), der.size(), GCERT_STORE_LOADED, kNow, nullptr),
+              GCERT_OK);
+        };
+        if (!after) {
+          add();
+        }
+        ASSERT_EQ(x.p->build(), GTLS_OK);
+        if (after) {
+          add();
+          (void)gcert_revstore_expire(st.store, kNow);
+        }
+        x.run();
+        if (longer) {
+          expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+          EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 0);
+        } else {
+          EXPECT_TRUE(x.p->connected()) << x.why();
+          EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+        }
+      }
+    }
+  }
 }
 
 /* ========================================== another configuration */

@@ -27,7 +27,9 @@
  * 4.3.3, enforced on a server's leaf only), the verdict's result and alert,
  * the report ::gtls_conn_revocation gives, and the suspension for evidence
  * the caller fetches (conn.h): the wants, the answers, and the resume that
- * runs the check again with them and goes on. Nothing is fetched here.
+ * runs the check again with them and goes on; and, after a refusal on old
+ * evidence, what to fetch and the store's taking of it. Nothing is fetched
+ * here.
  */
 
 #include <ghoti.io/tls/macros.h>
@@ -223,38 +225,47 @@ static GTLS_Result rev_path(GTLS_Conn * c, RevPath * p) {
 }
 
 /**
- * One run of the path check over @p p, with @p fetched answers, spending at
- * most @p budget verifications (nonzero).
+ * What the path check is asked over @p p, with @p fetched answers, spending
+ * at most @p budget verifications (nonzero). @p policy is what @p in points
+ * to for the context's policy.
  */
+static void rev_ask(const GTLS_Conn * c, const RevPath * p, const GCERT_RevocationAnswer * fetched,
+    size_t fetched_count, uint32_t budget, GCERT_RevocationPolicy * policy,
+    GCERT_RevocationCheck * in) {
+  const GTLS_Context * x = c->context;
+
+  *policy = x->revocation_policy;
+  policy->soft_fail = x->revocation_mode == GTLS_REVOCATION_SOFT;
+  memset(in, 0, sizeof *in);
+  in->path = p->path;
+  in->path_len = p->n;
+  in->staples = p->staple_count != 0 ? p->staples : NULL;
+  in->staple_count = p->staple_count;
+  in->fetched = fetched_count != 0 ? fetched : NULL;
+  in->fetched_count = fetched_count;
+  in->store = x->revocation_store;
+  in->local_responders = x->revocation_responders;
+  in->local_count = x->revocation_responder_count;
+  in->policy = policy;
+  in->scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
+  in->max_revocation_checks = budget;
+  in->limits = x->has_revocation_limits ? &x->revocation_limits : NULL;
+  in->nonce = x->revocation_fetch == GTLS_REVOCATION_FETCH_NONCE;
+  /* certificate wipes the result and the memory it keeps when it frees
+   * them; the tests that scan freed blocks hold it to that. */
+  in->alloc = c->allocator;
+}
+
+/** One run of the path check; the arguments are ::rev_ask's. */
 static GTLS_Result rev_run(GTLS_Conn * c, const RevPath * p,
     const GCERT_RevocationAnswer * fetched, size_t fetched_count, uint32_t budget,
     int64_t now, GCERT_RevocationResult ** out) {
-  const GTLS_Context * x = c->context;
   GCERT_RevocationCheck in;
   GCERT_RevocationPolicy policy;
   GCERT_Result gr;
 
   *out = NULL;
-  policy = x->revocation_policy;
-  policy.soft_fail = x->revocation_mode == GTLS_REVOCATION_SOFT;
-  memset(&in, 0, sizeof in);
-  in.path = p->path;
-  in.path_len = p->n;
-  in.staples = p->staple_count != 0 ? p->staples : NULL;
-  in.staple_count = p->staple_count;
-  in.fetched = fetched_count != 0 ? fetched : NULL;
-  in.fetched_count = fetched_count;
-  in.store = x->revocation_store;
-  in.local_responders = x->revocation_responders;
-  in.local_count = x->revocation_responder_count;
-  in.policy = &policy;
-  in.scope = x->revocation_scope == GTLS_REVOCATION_SCOPE_LEAF ? GCERT_SCOPE_LEAF : GCERT_SCOPE_PATH;
-  in.max_revocation_checks = budget;
-  in.limits = x->has_revocation_limits ? &x->revocation_limits : NULL;
-  in.nonce = x->revocation_fetch == GTLS_REVOCATION_FETCH_NONCE;
-  /* certificate wipes the result and the memory it keeps when it frees
-   * them; the tests that scan freed blocks hold it to that. */
-  in.alloc = c->allocator;
+  rev_ask(c, p, fetched, fetched_count, budget, &policy, &in);
   gr = gcert_revocation_check_path(&in, now, out);
   if (gr != GCERT_OK) {
     *out = NULL;
@@ -355,8 +366,8 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
    * taken), whatever else vouched for it, refused as a bad staple when the
    * staple was absent or unsatisfactory; then, in every mode, a certificate
    * that evidence the budget left unread says is revoked. The handshake does
-   * not wait for a fetch about any of those: a revocation that later evidence
-   * could settle stands until that evidence is there (rev_keep_refresh).
+   * not wait for a fetch about any of those: a revocation on evidence that ought
+   * to be replaced stands until it has been (rev_keep_refresh).
    * Then, when fetching is on and the check named something to fetch, the
    * suspension: for a certificate with no usable evidence, or a must-staple
    * staple that waits on its responder's status. Otherwise a must-staple
@@ -936,6 +947,66 @@ GTLS_Result gtls_conn_revocation_refresh(const GTLS_Conn * c,
   return GTLS_OK;
 }
 
+/** Is @p der, of @p kind, something @p want could have for an answer? */
+static int may_answer(const GTLS_RevocationWant * want, unsigned kind, const void * der, size_t len) {
+  return (kind == GCERT_EVIDENCE_CRL || (kind == GCERT_EVIDENCE_OCSP && want->depth == 0)) &&
+      der != NULL && len != 0;
+}
+
+/** The most bytes @p want takes of @p kind. */
+static size_t want_bound(const GTLS_RevocationWant * want, unsigned kind) {
+  return kind == GCERT_EVIDENCE_OCSP ? want->max_ocsp_bytes : want->max_crl_bytes;
+}
+
+GTLS_Result gtls_conn_revocation_keep(GTLS_Conn * c, size_t index, unsigned kind,
+    const void * der, size_t len, int64_t now, int * kept) {
+  const GTLS_RevocationWant * want;
+  GCERT_RevocationAnswer a;
+  GCERT_RevocationCheck in;
+  GCERT_RevocationPolicy policy;
+  RevPath p;
+  size_t held = 0;
+  GTLS_Result result;
+
+  if (kept != NULL) {
+    *kept = 0;
+  }
+  if (c == NULL || c->state != GTLS_STATE_FAILED || c->rev_refresh == NULL ||
+      index >= c->rev_refresh->count || c->context->revocation_store == NULL) {
+    return GTLS_ERR_INVALID;
+  }
+  want = &c->rev_refresh->want[index];
+  if (!may_answer(want, kind, der, len)) {
+    return GTLS_ERR_INVALID;
+  }
+  if (len > want_bound(want, kind)) {
+    return GTLS_ERR_LIMIT;
+  }
+  memset(&a, 0, sizeof a);
+  a.position = want->position;
+  a.kind = kind;
+  a.der = der;
+  a.len = len;
+  a.nonce = kind == GCERT_EVIDENCE_OCSP ? want->nonce : NULL;
+  a.nonce_len = a.nonce != NULL ? want->nonce_len : 0;
+  /* With the staples: a list about a responder is of use beside its answer. */
+  result = rev_path(c, &p);
+  if (result == GTLS_OK) {
+    GCERT_Result gr;
+
+    rev_ask(c, &p, &a, 1, c->limits.max_revocation_checks, &policy, &in);
+    gr = gcert_revstore_add_fetched(&in, now, &held);
+    if (gr != GCERT_OK) {
+      result = from_gcert(gr);
+    }
+  }
+  rev_path_free(c, &p);
+  if (kept != NULL) {
+    *kept = held != 0;
+  }
+  return result;
+}
+
 /** The want at @p index, open, or the reason there is none. */
 static GTLS_Result open_want(GTLS_Conn * c, size_t index, GTLS_RevocationWant ** out) {
   if (c == NULL) {
@@ -962,11 +1033,10 @@ GTLS_Result gtls_conn_revocation_answer(GTLS_Conn * c, size_t index, unsigned ki
   if (result != GTLS_OK) {
     return result;
   }
-  if ((kind != GCERT_EVIDENCE_OCSP && kind != GCERT_EVIDENCE_CRL) || der == NULL ||
-      len == 0 || (kind == GCERT_EVIDENCE_OCSP && want->depth != 0)) {
+  if (!may_answer(want, kind, der, len)) {
     return GTLS_ERR_INVALID;
   }
-  bound = kind == GCERT_EVIDENCE_OCSP ? want->max_ocsp_bytes : want->max_crl_bytes;
+  bound = want_bound(want, kind);
   if (len > bound || c->rev_wait->answer_bytes > c->limits.max_revocation_answer_bytes ||
       len > c->limits.max_revocation_answer_bytes - c->rev_wait->answer_bytes) {
     /* A fetcher that skipped the bound, or one whose answers together pass

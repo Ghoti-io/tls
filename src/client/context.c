@@ -1077,6 +1077,11 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     c->revocation_policy = *config->revocation_policy;
   }
   c->revocation_store = config->revocation_store;
+  if (c->revocation_store != NULL) {
+    /* So that the store keeps from now on whatever a check under this policy
+     * could use. Each check tells it again; it fails only without a store. */
+    (void)gcert_revstore_serve(c->revocation_store, config->revocation_policy);
+  }
   c->revocation_responders = config->revocation_responders;
   c->revocation_responder_count = config->revocation_responder_count;
   c->rev_configured = revocation_set(config);

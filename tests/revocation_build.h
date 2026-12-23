@@ -200,6 +200,7 @@ inline Bytes ocsp(const Bytes & issuer, const std::string & issuer_name, unsigne
   Single s = single_for(issuer, cert);
   s.status = status;
   s.this_update = this_update;
+  s.has_next = next_update != 0; /* 0: none */
   s.next_update = next_update;
   if (status == GCERT_OCSP_REVOKED) {
     s.reason = reason; /* keyCompromise unless asked; -1 for none */
@@ -290,7 +291,9 @@ inline Bytes cdp_ext(const std::vector<std::string> & urls) {
 /** A revocation store that frees itself. */
 struct Store {
   GCERT_RevocationStore * store = nullptr;
-  Store() { EXPECT_EQ(gcert_revstore_new(nullptr, nullptr, &store), GCERT_OK); }
+  explicit Store(const GCERT_Limits * limits = nullptr) {
+    EXPECT_EQ(gcert_revstore_new(limits, nullptr, &store), GCERT_OK);
+  }
   ~Store() { gcert_revstore_free(store); }
   Store(const Store &) = delete;
   Store & operator=(const Store &) = delete;

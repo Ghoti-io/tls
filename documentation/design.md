@@ -983,7 +983,7 @@ default from the other's.
 
 | What the check found | Result | Alert |
 | --- | --- | --- |
-| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode; for good, also by evidence that has expired and that no later good answer settles | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
+| a certificate in scope revoked (`GCERT_PATH_REVOKED`), in either mode; for good, also by evidence that has expired, and whatever else says that it is good | `GTLS_ERR_CERT_REVOKED` | `certificate_revoked` (44) |
 | an unsatisfactory staple (`GCERT_PATH_BAD_STAPLE`), beside a good answer from elsewhere too, in either mode, unless it is stale and states a permanent revocation, which is the row above | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple is absent or unsatisfactory, in either mode | `GTLS_ERR_CERT_STATUS` | `bad_certificate_status_response` (113) |
 | a must-staple leaf whose staple the budget left unjudged, or that waits on its delegated responder's status, in either mode | `GTLS_ERR_CERT_UNCHECKED` | `certificate_unknown` (46) |
@@ -1004,10 +1004,12 @@ date. A hold may have been lifted since, and an OCSP answer without a reason,
 or for unspecified, may hide one, so those leave the certificate unchecked. A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
-A later answer of the issuer's settles it: a good staple or stored response,
-or lists that cover every reason and do not name the certificate, in force and
-as of a later time than the expired evidence. One as of the same time or an
-earlier one does not, and evidence in force that revokes is settled by nothing. A delta CRL held
+No good answer takes it back, however late: a certificate revoked for good stays
+on every CRL until it has expired (RFC 5280 3.3), and no responder may call it
+good (RFC 6960 2.2), so the answer that does is wrong, forged, or another
+authority's. Only the issuer's current CRL counts, though: a newer complete one of
+the same scope and key, verified and in force, takes the place of an older one.
+A delta CRL held
 without its complete list revokes by the same rule, permanent reasons only,
 fresh or expired, since RFC 5280 6.3.3 looks for the certificate on the delta
 first; its outcome has `delta_only` set, and it never makes a certificate
@@ -1021,8 +1023,16 @@ long as the old list stayed in its store. `gtls_conn_revocation_refresh` says so
 on the failed connection: the wants `gtls_conn_revocation_wanted` would list, for
 every certificate revoked by stale evidence or a lone delta and for those left
 unchecked beside it. It lists none when any certificate is revoked by evidence
-in force, since no fetch changes that refusal. The caller adds what it gets to
-the store, and the next handshake reads it. It is a call of its own, and not
+in force, since no fetch changes that refusal. The caller hands what it gets to
+`gtls_conn_revocation_keep`, and the next handshake reads it from the store.
+That call runs the check over this peer's path with the answer as fetched
+evidence (`gcert_revstore_add_fetched`), bound to the want's nonce, and stores
+only what passes: CRLs and OCSP responses come over plain HTTP, and one added to
+the store as it came would be the word of whoever is on the way. The store reads
+nothing unverified as a revocation or as a good answer either, but such entries
+cost verifications and room.
+
+It is a call of its own, and not
 `gtls_conn_revocation_wanted` with other contents, because a nonzero count there
 means that the handshake waits and `gtls_conn_revocation_resume` goes on, and a
 caller's fetch loop rests on that. The wants point into the peer's chain, which
@@ -1131,8 +1141,8 @@ something to fetch, fetching is on, and `max_revocation_checks` is neither
 spent nor cut any certificate short, the handshake suspends instead of
 deciding. A revocation or an unsatisfactory staple the local evidence
 already shows refuses at once. No fetched answer could undo either, but for a
-revocation on stale evidence, which stands until the evidence that settles it is
-there (above, under "What to refresh"). So does a revocation the budget left
+revocation on stale evidence, which stands until that evidence has been
+replaced (above, under "What to refresh"). So does a revocation the budget left
 unread, and a must-staple leaf with no staple at all. A handshake suspends at
 most once: the rerun decides, and what it would want fetched next is left
 unchecked.

@@ -360,14 +360,13 @@ TEST_P(Revocation13Modes, AnExpiredCrlIsNeverAGoodAnswer) {
   EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
 }
 
-/* A good staple settles an expired list that revokes the leaf when it is as of
- * a later time than the list, and only then: the issuer said it knowing what
- * the list says. A hold on such a list is no evidence either way. */
-TEST_P(Revocation13Modes, AGoodStapleIssuedLaterSettlesAnExpiredCrlThatRevokes) {
+/* A good staple does not take back what an expired list says for good, issued
+ * after the list or with it. A hold on such a list is no evidence. */
+TEST_P(Revocation13Modes, AGoodStapleNeverOutweighsAnExpiredCrlThatRevokes) {
   for (int reason : {-1, 1, 6}) {
     for (int later = 0; later < 2; later++) {
       SCOPED_TRACE(::testing::Message() << reason << " later " << later);
-      const bool good = later || reason == 6;
+      const bool good = reason == 6;
       Msg13 t;
       t.w.cfg.revocation_mode = GetParam();
       t.o.staples = {revb::ocsp(t.w.pki.inter, "inter", 2, t.w.pki.leaf, GCERT_OCSP_GOOD,

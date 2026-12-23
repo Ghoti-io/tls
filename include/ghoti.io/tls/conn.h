@@ -726,14 +726,16 @@ GTLS_API GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * conn,
  * A certificate revoked for good is refused also when the evidence has expired
  * (::GTLS_RevocationOutcome::stale) or is a delta CRL alone
  * (::GTLS_RevocationOutcome::delta_only), and at once: the handshake is never
- * suspended to ask whether it still holds, with fetching on or off. Newer
- * evidence may settle it, though (a CRL issued since that no longer lists the
- * certificate, or a later good OCSP answer), and a caller that keeps a
- * ::GTLS_ContextConfig::revocation_store should replace what it has. This names what to
- * fetch, as a suspended handshake's wants do: the caller adds what it gets to
- * the store (gcert_revstore_add_crl, gcert_revstore_add_ocsp) for the next
- * handshake. This connection has failed, and takes no answers. An OCSP
- * response goes in the store without its nonce having been compared.
+ * suspended to ask whether it still holds, with fetching on or off. No later
+ * good answer takes such a revocation back. But a caller that keeps a
+ * ::GTLS_ContextConfig::revocation_store should replace the old evidence, by
+ * evidence in force that confirms it, or by the issuer's current CRL, which
+ * takes the place of its older ones. This names what to
+ * fetch, as a suspended handshake's wants do. **Hand what was fetched to
+ * ::gtls_conn_revocation_keep**, which verifies it and stores it for the next
+ * handshake; this connection has failed, and takes no answers. Do not add it
+ * with gcert_revstore_add_crl or gcert_revstore_add_ocsp: it came over plain
+ * HTTP, and those believe their caller.
  *
  * @param out Receives the wants, in state ::GTLS_FETCH_NONE, valid until the
  *   connection is freed; NULL when there are none.
@@ -744,6 +746,32 @@ GTLS_API GTLS_Result gtls_conn_revocation_wanted(const GTLS_Conn * conn,
  */
 GTLS_API GTLS_Result gtls_conn_revocation_refresh(const GTLS_Conn * conn,
     const GTLS_RevocationWant ** out, size_t * count);
+
+/**
+ * @brief Verify what was fetched for a want of ::gtls_conn_revocation_refresh,
+ * and keep it in the context's store only if it passes.
+ *
+ * It is judged as an answer to a suspended handshake is: for this peer's
+ * path, by the context's policy, against the want's nonce, and within
+ * ::GTLS_Limits::max_revocation_checks verifications, which each call has
+ * afresh. What does not pass is dropped, and is not an error. A want may be given several
+ * answers, one a call: a complete CRL before the delta CRL that updates it,
+ * since a delta alone passes only for a permanent revocation. The bytes are
+ * not kept on the connection, whose failure stands.
+ *
+ * @param index Into what ::gtls_conn_revocation_refresh reports.
+ * @param kind GCERT_EVIDENCE_OCSP (depth 0 only) or GCERT_EVIDENCE_CRL.
+ * @param now The caller's clock, in seconds since 1970-01-01 UTC.
+ * @param kept NULL, or receives 1 when it passed and the store holds it, held
+ *   before or not, and 0 otherwise.
+ * @return ::GTLS_OK, kept or not; ::GTLS_ERR_LIMIT for more bytes than the
+ *   want's bound for @p kind, or when it passed and the store had no room
+ *   (GCERT_RevocationStoreStats::lost); ::GTLS_ERR_OOM; or ::GTLS_ERR_INVALID
+ *   (a NULL @p conn, no such want, a context without a store, an unknown
+ *   kind, an OCSP response at depth 1, or no bytes).
+ */
+GTLS_API GTLS_Result gtls_conn_revocation_keep(GTLS_Conn * conn, size_t index, unsigned kind,
+    const void * der, size_t len, int64_t now, int * kept);
 
 /**
  * @brief Hand in what was fetched for want @p index.
