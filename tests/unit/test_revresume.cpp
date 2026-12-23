@@ -814,6 +814,140 @@ TEST_P(RevResume, ForgedAnswersToARefreshLetNobodyThrough) {
   }
 }
 
+/* A store with room for the issuers' two lists and no more, one of which it may
+ * not forget: the next list of that issuer takes its place, larger or not. */
+TEST_P(RevResume, AFullStoreTakesTheNextListOfItsIssuer) {
+  const RevCase & k = GetParam();
+  std::vector<Bytes> many = {Bytes{0x55}};
+  for (int i = 0; i < 200; i++) {
+    many.push_back(Bytes{0x55, 0x01, static_cast<unsigned char>(i)});
+  }
+  for (int hard = 0; hard < 2; hard++) {
+    for (int larger = 0; larger < 2; larger++) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << " larger " << larger);
+      Rx x(k);
+      const Bytes serial = revb::serial_of(x.checked_leaf());
+      GCERT_Limits two;
+      gcert_limits_default(&two);
+      two.max_store_entries = 2;
+      revb::Store st(&two);
+      st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+      st.crl(revb::crl("inter", 2, {serial}, kNow - 1200, kNow - 600, 1, 7), kNow - 700);
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      ASSERT_EQ(refresh_of(x.checking()).size(), 1u);
+      EXPECT_EQ(keep(x.checking(), 0, GCERT_EVIDENCE_CRL,
+                    revb::crl("inter", 2, larger ? many : std::vector<Bytes>{Bytes{0x55}}, kNow - 30, kNow + kDay, 1, 8)),
+          1);
+      EXPECT_EQ(stats_of(st).entries, 2u);
+      EXPECT_EQ(stats_of(st).lost, 0u);
+      ASSERT_EQ(x.resume(nullptr, kNow + 60), GTLS_OK);
+      EXPECT_TRUE(x.p->connected()) << x.why();
+      EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+    }
+  }
+}
+
+/* A list in force and loaded, and the issuer's next one, fetched ahead of time
+ * for the same path, that revokes the peer and finds no room: the older list
+ * lets nobody through as good. With fetching on, the handshake that fetches the
+ * next list refuses, and says that the store did not take it. */
+TEST_P(RevResume, AListKnownToBeOutdatedLetsNobodyThroughAsGood) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    SCOPED_TRACE(hard ? "hard" : "soft");
+    Rx x(k);
+    const Bytes serial = revb::serial_of(x.checked_leaf());
+    const Bytes next = revb::crl("inter", 2, {serial}, kNow - 30, kNow + kDay, 6, 8);
+    GCERT_Limits two;
+    gcert_limits_default(&two);
+    two.max_store_entries = 2;
+    revb::Store st(&two);
+    st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+    st.crl(revb::crl("inter", 2, {}, kNow - 3600, kNow + kDay, 1, 7));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    ASSERT_TRUE(x.p->connected()) << x.why();
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+    revb::Cert leaf(x.checked_leaf());
+    revb::Cert inter(x.pki.inter);
+    const GCERT_X509 path[2] = {leaf.x, inter.x};
+    GCERT_RevocationAnswer a;
+    std::memset(&a, 0, sizeof a);
+    a.kind = GCERT_EVIDENCE_CRL;
+    a.der = next.data();
+    a.len = next.size();
+    GCERT_RevocationCheck in;
+    std::memset(&in, 0, sizeof in);
+    in.path = path;
+    in.path_len = 2;
+    in.fetched = &a;
+    in.fetched_count = 1;
+    in.store = st.store;
+    EXPECT_EQ(gcert_revstore_add_fetched(&in, kNow, nullptr), GCERT_ERR_LIMIT);
+    EXPECT_EQ(stats_of(st).lost, 1u);
+    ASSERT_EQ(x.resume(nullptr, kNow + 60), GTLS_OK);
+    EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+    if (hard) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    } else {
+      EXPECT_TRUE(x.p->connected()) << x.why();
+    }
+    Rx y(k);
+    y.checker().revocation_store = st.store;
+    y.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    y.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+    ASSERT_EQ(y.go(), GTLS_OK);
+    Fetcher f;
+    f.crl[kInterCrl] = next;
+    ASSERT_EQ(f.fetch(y.checking()), 1u);
+    EXPECT_EQ(gtls_conn_revocation_resume(y.checking(), kNow), GTLS_ERR_CERT_REVOKED);
+    const GTLS_RevocationReport r = report_of(y.checking());
+    EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_ANSWERED);
+    EXPECT_EQ(r.not_stored, 1u);
+    EXPECT_EQ(stats_of(st).lost, 2u);
+  }
+}
+
+/* An answer that revokes for good, signed by a delegated responder whose own
+ * certificate has expired since: the peer stays refused. */
+TEST_P(RevResume, ARevocationOutlivesItsRespondersCertificate) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    SCOPED_TRACE(hard ? "hard" : "soft");
+    Rx x(k);
+    CertSpec s;
+    s.subject = "responder";
+    s.key_tag = 8;
+    s.serial = 9;
+    s.not_after = kNow - 2 * kDay;
+    s.extra_exts = {revb::ocsp_signing_ext()};
+    revb::Response a;
+    a.responder_name = "responder";
+    a.signer_tag = 8;
+    a.certs = {make_cert(s)};
+    revb::Single one = revb::single_for(x.pki.inter, x.checked_leaf());
+    one.status = GCERT_OCSP_REVOKED;
+    one.reason = 1;
+    one.this_update = kNow - 3 * kDay;
+    one.has_next = true;
+    one.next_update = kNow + 4 * kDay;
+    a.singles.push_back(one);
+    a.produced_at = one.this_update + 60;
+    revb::Store st;
+    st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+    st.ocsp(revb::build(a));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    EXPECT_EQ(report_of(x.checking()).outcome[0].stale, 1);
+  }
+}
+
 /* What gtls_conn_revocation_keep takes and refuses, and that an answer is held
  * to the nonce of the request it answers. */
 TEST_P(RevResume, WhatARefusedConnectionKeeps) {

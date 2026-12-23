@@ -476,6 +476,13 @@ typedef struct GTLS_RevocationReport {
   size_t count;
   GTLS_RevocationOutcome outcome[GTLS_REVOCATION_OUTCOMES_MAX]; ///< One per path certificate.
   uint32_t checks;                ///< Signature verifications the check spent, of ::GTLS_Limits::max_revocation_checks: both runs, when the handshake suspended for a fetch.
+  /**
+   * Fetched answers that passed and counted in this check, and that the store
+   * (::GTLS_ContextConfig::revocation_store) did not take, for want of room or
+   * of memory: the next handshake will not have them. Nonzero says that the
+   * store's bounds are too small (GCERT_RevocationStoreStats::lost).
+   */
+  size_t not_stored;
 } GTLS_RevocationReport;
 
 /**
@@ -1034,7 +1041,10 @@ typedef struct GTLS_ContextConfig {
    * those that were fetched and passed a check, read
    * by every handshake. Borrowed: it must outlive the context. The context
    * tells it ::revocation_policy (::gcert_revstore_serve), so that it keeps
-   * whatever that policy could still use. One that has
+   * whatever that policy could still use. **Make every context that shares the
+   * store before loading evidence into it**: a store told of one context's
+   * policy drops what only a longer one, told of later, could have used (told
+   * of none, it drops nothing for its age). One that has
    * expired is evidence of nothing but a permanent revocation, which still
    * refuses (GTLS_RevocationOutcome::stale). The store is
    * safe to share between contexts and threads. NULL, the default: none,

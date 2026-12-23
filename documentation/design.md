@@ -1230,7 +1230,9 @@ after the resume finds the closure. Should the rerun or the policy refuse
 a server's client, the client's authentication is refused as it is when
 the check refuses without suspending.
 The report gives each certificate's `fetched` and `fetched_signer` (none,
-answered, unavailable), and `checks` counts both runs.
+answered, unavailable), and `checks` counts both runs. `not_stored` counts
+the answers that passed and that the store had no room for: they decided this
+handshake, and the next will not have them.
 
 *The adapter contract.* What fetches is the caller's, or a separate
 adapter's; this library does no I/O, never blocks and keeps no timer. The

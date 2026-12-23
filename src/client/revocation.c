@@ -1164,6 +1164,7 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
       rev_seal(c, &p, report, now);
     }
     report->checks = w->first_checks + r->checks;
+    report->not_stored = r->not_stored;
     for (i = 0; i < w->count; i++) {
       GTLS_RevocationOutcome * o = &report->outcome[w->want[i].position];
 
