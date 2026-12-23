@@ -1207,6 +1207,7 @@ struct CrlIssuers {
  */
 struct Separate {
   bool indirect;
+  bool ca = false;   /* cRLSign is enough */
 
   std::string name() const { return indirect ? "crls" : "inter"; }
   FetchPki pki() const {
@@ -1219,7 +1220,7 @@ struct Separate {
     c.key_tag = 0x51;
     c.signer_tag = indirect ? 1 : 2;
     c.serial = 31;
-    c.ca = true;   /* a signer that has basicConstraints has to be one */
+    c.ca = ca;
     c.key_usage = Bytes{0x01, 0x02};   /* cRLSign */
     c.extra_exts = {revb::cdp_ext({kSignerCrl})};
     return c;
@@ -1232,11 +1233,11 @@ struct Separate {
   }
   /**
    * The list that says how that signer stands, naming @p serials: the root's, or
-   * the one "inter" signs with its own key, which is about CAs only and so says
-   * nothing of the leaves.
+   * the one "inter" signs with its own key for the signer's distribution point,
+   * which says nothing of the leaves.
    */
   Bytes status(const std::vector<Bytes> & serials, int64_t from = kNow - 7200, int64_t to = kNow + kDay) const {
-    return indirect ? revb::crl("root", 1, serials, from, to, 1) : revb::cas_crl("inter", 2, serials, from, to);
+    return indirect ? revb::crl("root", 1, serials, from, to, 1) : revb::point_crl(kSignerCrl, "inter", 2, serials, from, to);
   }
 };
 
@@ -1263,12 +1264,12 @@ Bytes copied(const unsigned char * p, size_t n) { return p != nullptr ? Bytes(p,
  * made on it resumes until the store holds a list that revokes the leaf. */
 TEST_P(RevResume, AListOfACrlIssuerOffThePathDecides) {
   const RevCase & k = GetParam();
-  for (int which = 0; which < 16; which++) {
-    const Separate off{(which & 1) != 0};
+  for (int which = 0; which < 32; which++) {
+    const Separate off{(which & 1) != 0, (which & 16) != 0};
     const bool hard = (which & 2) != 0;
     const bool revoked = (which & 4) != 0;
     const bool given = (which & 8) != 0;
-    SCOPED_TRACE(::testing::Message() << off.name() << (hard ? " hard" : " soft") << (revoked ? " revoked" : " good")
+    SCOPED_TRACE(::testing::Message() << off.name() << (off.ca ? " a CA" : "") << (hard ? " hard" : " soft") << (revoked ? " revoked" : " good")
                                       << (given ? " given" : " not given"));
     Rx x(k, true, off.pki());
     revb::Store st;
@@ -1317,7 +1318,8 @@ TEST_P(RevResume, AListOfACrlIssuerOffThePathDecides) {
 /* A list says nothing, neither good nor revoked, when its signer is revoked, or
  * has no path to the anchor the peer's path ends at, whatever else is among the
  * candidates: they are not anchors, and another anchor of the store's is not
- * this peer's. */
+ * this peer's. Nor when its signer may not sign lists: a keyUsage without
+ * cRLSign, even a CA's, or no keyUsage and no CA. */
 TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
   const RevCase & k = GetParam();
   CertSpec o;
@@ -1327,7 +1329,8 @@ TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
   o.serial = 41;
   for (int indirect = 0; indirect < 2; indirect++) {
     const Separate off{indirect != 0};
-    for (int why = 0; why < 4; why++) {   /* revoked; no path; "root" with another key; another anchor */
+    /* revoked; no path; "root" with another key; another anchor; no cRLSign; the same of a CA; no keyUsage */
+    for (int why = 0; why < 7; why++) {
       for (int revoked = 0; revoked < 2; revoked++) {
         SCOPED_TRACE(::testing::Message() << off.name() << " why " << why << (revoked ? " revoked" : " good"));
         Rx x(k, true, off.pki());
@@ -1335,12 +1338,15 @@ TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
         const Bytes other = make_cert(o);
         CertSpec s = off.spec();
         std::vector<Bytes> give;
-        if (why != 0) {
+        if (why > 3) {
+          s.key_usage = why == 6 ? Bytes{} : Bytes{0x07, 0x80};   /* digitalSignature */
+          s.ca = why == 5;
+        } else if (why != 0) {
           s.issuer = o.subject;
           s.signer_tag = o.key_tag;
         }
         give.push_back(make_cert(s));
-        if (why > 1) {
+        if (why == 2 || why == 3) {
           give.push_back(other);
         }
         if (why == 3) {
@@ -1363,6 +1369,59 @@ TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
         EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
         EXPECT_EQ(report_of(x.checking()).outcome[1].status, GCERT_OUTCOME_GOOD);
       }
+    }
+  }
+}
+
+/* A peer whose certificate may sign lists, and names itself as the issuer of its
+ * own, is not good by the one it signs; one that names it has a revoked signer,
+ * and is no evidence either. The same key speaks for another certificate whose
+ * distribution point names it: the intermediate's. */
+TEST_P(RevResume, APeersOwnListDoesNotMakeItGood) {
+  const RevCase & k = GetParam();
+  const std::string name = k.server_checks ? "client" : "leaf";
+  const unsigned char tag = k.server_checks ? 4 : 3;
+  const Bytes usage = seq({oid(Bytes{0x55, 0x1d, 0x0f}), Bytes{0x01, 0x01, 0xff},
+      tlv(0x04, tlv(0x03, Bytes{0x01, 0x82}))});   /* digitalSignature, cRLSign */
+  for (int which = 0; which < 8; which++) {
+    const bool hard = (which & 1) != 0;
+    const bool revokes = (which & 2) != 0;
+    const bool about_inter = (which & 4) != 0;
+    SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (revokes ? " revokes" : "")
+                                      << (about_inter ? " the intermediate" : " itself"));
+    FetchPki f(about_inter ? std::vector<Bytes>{revb::cdp_ext({kInterCrl}), usage}
+                           : std::vector<Bytes>{revb::indirect_cdp_ext(kInterCrl, name), usage});
+    if (about_inter) {
+      CertSpec i;
+      i.subject = "inter";
+      i.issuer = "root";
+      i.key_tag = 2;
+      i.signer_tag = 1;
+      i.ca = true;
+      i.serial = 21;
+      i.extra_exts = {revb::indirect_cdp_ext(kRootCrl, name)};
+      f.inter = make_cert(i);
+      f.server_cred->chain[1] = f.client_cred->chain[1] = f.inter;
+    }
+    const Bytes about = about_inter ? f.inter : k.server_checks ? f.client : f.leaf;
+    Rx x(k, true, std::move(f));
+    revb::Store st;
+    st.crl(about_inter ? revb::crl("inter", 2, {}) : root_list({}));
+    st.crl(revb::indirect_crl(about_inter ? kRootCrl : kInterCrl, name, tag, about_inter ? "root" : "inter",
+        revokes ? revb::serial_of(about) : kOtherSerial, 1, kNow - 3600, kNow + kDay));
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    const GTLS_RevocationReport r = report_of(x.checking());
+    EXPECT_EQ(r.outcome[about_inter ? 0 : 1].status, GCERT_OUTCOME_GOOD);
+    EXPECT_EQ(r.outcome[about_inter ? 1 : 0].status, !about_inter ? GCERT_OUTCOME_UNCHECKED
+                                                     : revokes ? GCERT_OUTCOME_REVOKED : GCERT_OUTCOME_GOOD);
+    if (revokes && about_inter) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    } else if (hard && !about_inter) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+    } else {
+      EXPECT_TRUE(x.p->connected()) << x.why();
     }
   }
 }

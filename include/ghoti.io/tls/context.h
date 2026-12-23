@@ -1083,8 +1083,9 @@ typedef struct GTLS_ContextConfig {
    * leaves room for is ::GTLS_ERR_LIMIT: with every limit at its default,
    * more than 22 (32 less 10). Raise max_chain_pool for more.
    *
-   * certificate decides which may sign a CRL: one with a keyUsage needs
-   * cRLSign, and one with basicConstraints has to be a CA.
+   * certificate decides which may sign a CRL (::gcert_crl_check): one with a
+   * keyUsage needs cRLSign and nothing else, so it need not be a CA; one
+   * without a keyUsage may not say, by basicConstraints, that it is no CA.
    */
   const void * const * revocation_crl_issuers;
   const size_t * revocation_crl_issuer_lens; ///< Length of each of @p revocation_crl_issuers.

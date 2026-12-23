@@ -1001,8 +1001,10 @@ pool. Without it a list signed by anything off the path is no evidence. The rule
   certificate. The list of a third CA, one that certified a separate key of the
   first, is used when it is fetched and not looked for in the store: until then
   what that key signed is no evidence, and the certificate is unchecked.
-- What may sign a CRL is `certificate`'s rule: a keyUsage extension has to have
-  cRLSign, and a basicConstraints extension has to say cA.
+- What may sign a CRL is `certificate`'s rule: with a keyUsage extension,
+  cRLSign is required and is enough, so a dedicated signer with cA false will do;
+  without one, a basicConstraints extension has to say cA. And a peer's certificate that
+  has cRLSign is never good by a list its own key signed.
 - They serve every run of the check alike: in both roles and versions, after
   a fetch, after a session was passed over, and in
   `gtls_conn_revocation_keep`. A session is bound to them as to every other

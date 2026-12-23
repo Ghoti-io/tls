@@ -251,9 +251,9 @@ inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
   return seq({tbs, alg, tlv(0x03, bits)});
 }
 
-/** A CRL as crl()'s, its issuingDistributionPoint saying it is about CA certificates only, each serial for keyCompromise. */
-inline Bytes cas_crl(const std::string & issuer_name, unsigned char signer_tag, const std::vector<Bytes> & serials,
-    int64_t this_update, int64_t next_update) {
+/** A CRL as crl()'s, its issuingDistributionPoint naming @p url, each serial for keyCompromise. */
+inline Bytes point_crl(const std::string & url, const std::string & issuer_name, unsigned char signer_tag,
+    const std::vector<Bytes> & serials, int64_t this_update, int64_t next_update) {
   const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
   const Bytes critical{0x01, 0x01, 0xff};
   Bytes list;
@@ -261,7 +261,8 @@ inline Bytes cas_crl(const std::string & issuer_name, unsigned char signer_tag, 
     list = cat({list, seq({integer(serial), der_time(kNow - kDay),
         seq({seq({oid(Bytes{0x55, 0x1d, 0x15}), tlv(0x04, tlv(0x0a, Bytes{0x01}))})})})});
   }
-  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), critical, tlv(0x04, seq({tlv(0x82, Bytes{0xff})}))});
+  const Bytes name = tlv(0xa0, tlv(0xa0, tlv(0x86, Bytes(url.begin(), url.end()))));
+  const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), critical, tlv(0x04, seq({name}))});
   const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name(issuer_name), der_time(this_update),
       der_time(next_update), serials.empty() ? Bytes() : tlv(0x30, list), tlv(0xa0, seq({idp}))});
   Bytes sig(64);
