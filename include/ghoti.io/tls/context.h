@@ -1085,7 +1085,8 @@ typedef struct GTLS_ContextConfig {
    * above the signer. So a revoked CA under the same anchor can certify a key
    * under another CA's name, and with that certificate and its own among these
    * a list signed with the key makes a revoked leaf of the other CA good, under
-   * ::GTLS_REVOCATION_HARD too.
+   * ::GTLS_REVOCATION_HARD too. (What the peer sends makes no certificate of its
+   * path good but those below it: GCERT_RevocationCheck::path.)
    *
    * Copied, and parsed, when the context is made: one that does not parse is
    * ::GTLS_ERR_INVALID, as is a NULL among them. They share

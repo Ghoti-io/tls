@@ -696,72 +696,6 @@ static int http_url(const char * url, size_t len) {
 }
 
 /**
- * The @p j th certificate to look for an issuer among: the path's from above
- * @p position, round to its start, then the candidates.
- */
-static const GCERT_X509 * depth1_candidate(const GTLS_Context * x, const RevPath * p,
-    size_t position, size_t j) {
-  return j < p->n ? &p->path[(position + 1u + j) % p->n] : &x->crl_issuers[j - p->n];
-}
-
-/**
- * 1 when the subject of @p x is the name of @p cert's issuer, and @p x is not
- * @p cert, which has that name too when it is self-issued.
- */
-static int names_issuer(const GCERT_X509 * cert, const GCERT_X509 * x) {
-  return !(x->der_len == cert->der_len && gsec_equal(x->der, cert->der, cert->der_len) == GSEC_OK) &&
-      gcert_x509_name_equal(cert->issuer, cert->issuer_len, x->subject, x->subject_len) == GCERT_OK;
-}
-
-/**
- * The certificate that issued @p cert at depth 1: a delegated responder, issued
- * by the CA that issued the certificate at @p position (the next one); a CRL
- * issuer on the path, above or below the certificate it speaks for, whose
- * issuer is the next one above it; or one from the context's candidates, which
- * the check found a path for among those and the path's certificates. So its
- * issuer is one of them: the one of that name, or, when several have it (a CA
- * with two keys, a renewed certificate), one whose key signed it, in force now
- * before one that is not. The path's come first, from above @p position up. The
- * signature is checked only to tell several apart, at most once for each of
- * the certificates the caller configured and the path holds. NULL when none is,
- * which a depth-1 target of the check does not give.
- */
-static const GCERT_X509 * depth1_issuer(const GTLS_Context * x, const RevPath * p, size_t position,
-    const unsigned char * cert, size_t cert_len) {
-  GCERT_X509 parsed;
-  const GCERT_X509 * named = NULL;
-  const GCERT_X509 * ended = NULL;
-  size_t names = 0;
-  size_t j;
-
-  if (gcert_x509_parse(cert, cert_len, &parsed) != GCERT_OK) {
-    return NULL;
-  }
-  for (j = 0; j < p->n + x->crl_issuer_count; j++) {
-    const GCERT_X509 * one = depth1_candidate(x, p, position, j);
-
-    if (names_issuer(&parsed, one)) {
-      named = named == NULL ? one : named;
-      names++;
-    }
-  }
-  if (names < 2u) {
-    return named;
-  }
-  for (j = 0; j < p->n + x->crl_issuer_count; j++) {
-    const GCERT_X509 * one = depth1_candidate(x, p, position, j);
-
-    if (names_issuer(&parsed, one) && gcert_x509_signed_by(&parsed, one) == GCERT_OK) {
-      if (p->now >= one->not_before && p->now <= one->not_after) {
-        return one;
-      }
-      ended = ended == NULL ? one : ended;
-    }
-  }
-  return ended;
-}
-
-/**
  * The wants from @p r into @p *out, which then holds @p r. On failure nothing
  * is kept and @p r is still the caller's.
  */
@@ -808,7 +742,6 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
   for (i = 0; i < r->target_count; i++) {
     const GCERT_RevocationTarget * t = &r->targets[i];
     GTLS_RevocationWant * want = &w->want[i];
-    const GCERT_X509 * issuer = NULL;
 
     /* The check names nothing about the anchor, and nothing past it. */
     if (t->position + 1u >= p->n || (t->depth != 0 && t->depth != 1)) {
@@ -819,15 +752,8 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
     want->depth = t->depth;
     want->cert = t->cert;
     want->cert_len = t->cert_len;
-    if (t->depth == 0) {
-      issuer = &p->path[t->position + 1u];
-    } else {
-      issuer = depth1_issuer(c->context, p, t->position, t->cert, t->cert_len);
-    }
-    if (issuer != NULL) {
-      want->issuer = issuer->der;
-      want->issuer_len = issuer->der_len;
-    }
+    want->issuer = t->issuer;
+    want->issuer_len = t->issuer_len;
     want->request = t->depth == 0 ? t->request : NULL;
     want->request_len = want->request != NULL ? t->request_len : 0;
     want->nonce = t->nonce;

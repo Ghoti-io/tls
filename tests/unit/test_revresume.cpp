@@ -1411,8 +1411,9 @@ TEST_P(RevResume, AListOfACrlIssuerThatDoesNotStandSaysNothing) {
 
 /* A peer whose certificate may sign lists, and names itself as the issuer of its
  * own, is not good by the one it signs; one that names it has a revoked signer,
- * and is no evidence either. The same key speaks for another certificate whose
- * distribution point names it: the intermediate's. */
+ * and is no evidence either. Where the intermediate's distribution point names
+ * it, its list may revoke the intermediate, which issued it, and does not call it
+ * good. */
 TEST_P(RevResume, APeersOwnListDoesNotMakeItGood) {
   const RevCase & k = GetParam();
   const std::string name = k.server_checks ? "client" : "leaf";
@@ -1450,11 +1451,11 @@ TEST_P(RevResume, APeersOwnListDoesNotMakeItGood) {
     ASSERT_EQ(x.go(), GTLS_OK);
     const GTLS_RevocationReport r = report_of(x.checking());
     EXPECT_EQ(r.outcome[about_inter ? 0 : 1].status, GCERT_OUTCOME_GOOD);
-    EXPECT_EQ(r.outcome[about_inter ? 1 : 0].status, !about_inter ? GCERT_OUTCOME_UNCHECKED
-                                                     : revokes ? GCERT_OUTCOME_REVOKED : GCERT_OUTCOME_GOOD);
+    EXPECT_EQ(r.outcome[about_inter ? 1 : 0].status, about_inter && revokes ? GCERT_OUTCOME_REVOKED
+                                                                              : GCERT_OUTCOME_UNCHECKED);
     if (revokes && about_inter) {
       expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
-    } else if (hard && !about_inter) {
+    } else if (hard) {
       expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
     } else {
       EXPECT_TRUE(x.p->connected()) << x.why();
@@ -1514,6 +1515,172 @@ TEST_P(RevResume, ARevokedCaOnThePathIsRefusedThoughItsRogueCrlIssuerCallsTheLea
     EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
     EXPECT_EQ(r.outcome[3].status, GCERT_OUTCOME_REVOKED);
     expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+  }
+}
+
+/* A revoked CA certifies the public key of the CA above it, under its name, and
+ * puts that on its path, so that the path of the CRL issuer that revokes it can be
+ * drawn through it. It is refused all the same, with an older answer that calls it
+ * good in the store too, and so is a session made before it was revoked. */
+TEST_P(RevResume, ACaCannotPutItselfOnThePathOfTheListThatRevokesIt) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 16; which++) {
+    const bool hard = (which & 1) != 0;
+    const bool older_good = (which & 2) != 0;
+    const bool loop = (which & 4) != 0;        /* on its path; otherwise among the candidates */
+    const bool resumed = (which & 8) != 0;
+    SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (older_good ? " answer" : "")
+                                      << (loop ? " loop" : " candidate") << (resumed ? " resumed" : ""));
+    const unsigned char pol_tag = 0x54, t_tag = 0x51;
+    FetchPki f(std::vector<Bytes>{revb::cdp_ext({kInterCrl})});
+    CertSpec c;
+    c.ca = true;
+    c.subject = "pol";
+    c.issuer = "root";
+    c.key_tag = pol_tag;
+    c.signer_tag = 1;
+    c.serial = 41;
+    const Bytes pol = make_cert(c);
+    c.issuer = "inter";
+    c.signer_tag = 2;
+    c.serial = 42;
+    const Bytes back = make_cert(c);
+    c.subject = "inter";
+    c.issuer = "pol";
+    c.key_tag = 2;
+    c.signer_tag = pol_tag;
+    c.serial = 43;
+    f.inter = make_cert(c);
+    const Bytes inter = f.inter;
+    CertSpec s;
+    s.subject = "pol";
+    s.issuer = "pol";
+    s.key_tag = t_tag;
+    s.signer_tag = pol_tag;
+    s.serial = 44;
+    s.key_usage = Bytes{0x01, 0x02};   /* cRLSign */
+    s.extra_exts = {revb::cdp_ext({kSignerCrl})};
+    const Bytes t = make_cert(s);
+    for (Cred * cred : {f.server_cred.get(), f.client_cred.get()}) {
+      cred->chain = loop ? std::vector<Bytes>{cred->chain[0], inter, back, inter, pol}
+                         : std::vector<Bytes>{cred->chain[0], inter, pol};
+    }
+    Rx x(k, true, std::move(f));
+    const CrlIssuers issuers(loop ? std::vector<Bytes>{t} : std::vector<Bytes>{back, t});
+    issuers.give(x.checker());
+    revb::Store st;
+    st.crl(root_list({}));
+    st.crl(revb::crl("inter", 2, {}));
+    st.crl(revb::point_crl(kSignerCrl, "pol", pol_tag, {}, kNow - 7200, kNow + kDay));
+    if (older_good) {
+      st.ocsp(revb::ocsp(pol, "pol", pol_tag, inter));
+    }
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    const Bytes revoking = revb::crl("pol", t_tag, {revb::serial_of(inter)}, kNow - 60, kNow + kDay, 1);
+    if (!resumed) {
+      st.crl(revoking);
+      ASSERT_EQ(x.go(), GTLS_OK);
+    } else {
+      st.crl(revb::crl("pol", t_tag, {}, kNow - 3600));
+      ASSERT_EQ(x.go(), GTLS_OK);
+      ASSERT_TRUE(x.p->connected()) << x.why();
+      EXPECT_EQ(report_of(x.checking()).summary, GTLS_REVOCATION_CHECKED);
+      SessionPtr held(x.session());
+      st.crl(revoking);
+      ASSERT_EQ(x.resume(held.s, kNow + 60), GTLS_OK);
+      EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
+    }
+    expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+    EXPECT_EQ(report_of(x.checking()).outcome[1].status, GCERT_OUTCOME_REVOKED);
+  }
+}
+
+/* A revoked CA whose point names a CRL issuer certifies a key under that name and
+ * answers the fetch with a list by it. The leaf below is good by that list, and the
+ * CA is not. */
+TEST_P(RevResume, ACaIsNotGoodByTheListOfACrlIssuerItCertified) {
+  const RevCase & k = GetParam();
+  for (int which = 0; which < 12; which++) {
+    const bool hard = (which & 1) != 0;
+    const bool fetched = (which & 2) != 0;
+    const int genuine = which / 4;             /* no list; its signer unknown; a candidate */
+    SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << (fetched ? " fetched" : "") << " genuine " << genuine);
+    const unsigned char rogue_tag = 0x52, x_tag = 0x53;
+    const Separate off{true};
+    FetchPki f(std::vector<Bytes>{revb::indirect_cdp_ext(kInterCrl, "crls")});
+    CertSpec c;
+    c.ca = true;
+    c.subject = "x";
+    c.issuer = "root";
+    c.key_tag = x_tag;
+    c.signer_tag = 1;
+    c.serial = 33;
+    c.extra_exts = {revb::indirect_cdp_ext(kInterCrl, "crls")};
+    const Bytes x_cert = make_cert(c);
+    c.extra_exts.clear();
+    c.subject = "crls";
+    c.issuer = "x";
+    c.key_tag = rogue_tag;
+    c.signer_tag = x_tag;
+    c.serial = 32;
+    const Bytes rogue = make_cert(c);
+    c.subject = "inter";
+    c.issuer = "crls";
+    c.key_tag = 2;
+    c.signer_tag = rogue_tag;
+    c.serial = 35;
+    f.inter = make_cert(c);
+    for (Cred * cred : {f.server_cred.get(), f.client_cred.get()}) {
+      cred->chain = {cred->chain[0], f.inter, rogue, x_cert};
+    }
+    Rx x(k, true, std::move(f));
+    const CrlIssuers issuers({off.cert()});
+    if (genuine == 2) {
+      issuers.give(x.checker());
+    }
+    revb::Store st;
+    st.crl(root_list({}));
+    st.crl(revb::crl("x", x_tag, {}));
+    st.crl(revb::crl("crls", rogue_tag, {}));
+    if (genuine != 0) {
+      st.crl(revb::indirect_crl(kInterCrl, "crls", 0x51, "root", revb::serial_of(x_cert), 1, kNow - 3600, kNow + kDay));
+    }
+    const Bytes own = revb::indirect_crl(kInterCrl, "crls", rogue_tag, "root", kOtherSerial, 1, kNow - 60, kNow + kDay);
+    if (!fetched) {
+      st.crl(own);
+    }
+    x.checker().revocation_store = st.store;
+    x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+    x.checker().revocation_fetch = fetched && genuine != 2 ? GTLS_REVOCATION_FETCH_ON : GTLS_REVOCATION_FETCH_OFF;
+    ASSERT_EQ(x.go(), GTLS_OK);
+    if (genuine == 2) {
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      EXPECT_EQ(report_of(x.checking()).outcome[3].status, GCERT_OUTCOME_REVOKED);
+      continue;
+    }
+    if (fetched) {
+      Fetcher get;
+      get.crl[kInterCrl] = own;
+      EXPECT_GE(get.fetch(x.checking()), 1u) << x.why();
+      EXPECT_EQ(gtls_conn_revocation_resume(x.checking(), kNow), hard ? GTLS_ERR_CERT_UNCHECKED : GTLS_OK);
+      x.run();
+    }
+    for (int again = 0; again < 2; again++) {
+      const GTLS_RevocationReport r = report_of(x.checking());
+      ASSERT_EQ(r.count, 5u);
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_GOOD);
+      EXPECT_EQ(r.outcome[3].status, GCERT_OUTCOME_UNCHECKED);
+      if (hard) {
+        expect_failed(x.checking(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+      } else {
+        EXPECT_TRUE(x.p->connected()) << x.why();
+      }
+      if (again || x.checker().revocation_fetch == GTLS_REVOCATION_FETCH_ON) {
+        break;
+      }
+      ASSERT_EQ(x.resume(nullptr, kNow + 1), GTLS_OK);
+    }
   }
 }
 

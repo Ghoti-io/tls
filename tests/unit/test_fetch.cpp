@@ -1258,10 +1258,10 @@ TEST(ClientFetchScripted, AnIndirectCrlSignerOnThePathIsADepthOneWantWithItsIssu
 /* An indirect CRL whose issuer is on the path below the certificate it
  * speaks for: leaf <- inter1 <- inter2 <- root, inter2's distribution
  * point naming inter1 as its cRLIssuer, and the store holding inter1's
- * indirect CRL, which does not list inter2. inter1 signs the list that
- * decides inter2, and inter1's own status is a depth-1 want about inter2
- * whose issuer is inter2 itself, at the want's own position: the search
- * looked only above that position and gave NULL. */
+ * indirect CRL, which lists inter2. What a list of a CRL issuer that the
+ * certificate issued revokes counts, and nothing else it says; inter1's own
+ * status is a depth-1 want about inter2 whose issuer is inter2 itself, at the
+ * want's own position. */
 TEST(ClientFetchScripted, AnIndirectCrlSignerBelowItsCertificateIsADepthOneWantWithItsIssuer) {
   auto ca = [](const std::string & subject, const std::string & issuer, unsigned char tag,
                 unsigned char signer, unsigned serial, std::vector<Bytes> exts) {
@@ -1292,12 +1292,16 @@ TEST(ClientFetchScripted, AnIndirectCrlSignerBelowItsCertificateIsADepthOneWantW
   l.serial = 23;
   const Bytes leaf = make_cert(l);
   /* inter1's CRL, marked indirect by its issuingDistributionPoint (critical,
-   * indirectCRL [4] TRUE), listing nothing. */
+   * indirectCRL [4] TRUE), listing inter2. One that did not list it would say
+   * nothing: inter2 issued its signer. */
   const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
   const Bytes idp = seq({oid(Bytes{0x55, 0x1d, 0x1c}), Bytes{0x01, 0x01, 0xff},
       tlv(0x04, seq({tlv(0x84, Bytes{0xff})}))});
+  const Bytes entry = seq({tlv(0x02, revb::serial_of(inter2)), der_time(kNow - kDay),
+      seq({seq({oid(Bytes{0x55, 0x1d, 0x1d}), Bytes{0x01, 0x01, 0xff},
+          tlv(0x04, seq({tlv(0xa4, cn_name("root"))}))})})});
   const Bytes tbs = seq({Bytes{0x02, 0x01, 0x01}, alg, cn_name("inter1"), der_time(kNow - 3600),
-      der_time(kNow + kDay), tlv(0xa0, seq({idp}))});
+      der_time(kNow + kDay), seq({entry}), tlv(0xa0, seq({idp}))});
   Bytes sig(64);
   ASSERT_EQ(gsec_ed25519_sign(seed_of(5).data(), tbs.data(), tbs.size(), sig.data()), GSEC_OK);
   Bytes bits{0x00};

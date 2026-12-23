@@ -1003,6 +1003,13 @@ pool. Without it a list signed by anything off the path is no evidence. The rule
   `GCERT_X509_CHAIN_MAX` intermediates and the leaf, 17), and more certificates
   than the rest is `GTLS_ERR_LIMIT` when the context is made: 22 fit when every
   limit is its default. A count accepted there fits every handshake.
+- What says that a certificate of the peer's path is good comes from above it:
+  the anchor, the path's certificates nearer the anchor, and these candidates, for
+  the signer of a CRL and for each step of the signer's path. Whoever holds a
+  CA's key can certify any name and send what is below that CA, so a list whose
+  signer needs the CA itself or anything below it may revoke, and says nothing
+  else. `certificate` keeps this rule (its design document says why it is one
+  about places); a fetched list, and one in the store, is held to it alike.
 - The list that says how a signer stands is looked for in the store under the
   name of whoever certified it: the CA of the certificate being checked, or the CA
   above it when that one certified a separate key of the first.
@@ -3811,7 +3818,6 @@ self-test to fail. Line numbers are those of the commit measured.
 | `src/client/revocation.c` | `rev_seal` | 460, 461 | defensive, unreachable | a validated path is the leaf, at most GCERT_X509_CHAIN_MAX intermediates and an anchor, so rev_path makes it mid_count + 2 long, at least 2 and at most GTLS_REV_IDS_MAX + 1 (the comment above says so; the _Static_assert ties the two maxima) |
 | `src/client/revocation.c` | `rev_seal` | 465 | defensive, unreachable | gcert_revocation_id fails only on a NULL argument or a certificate without issuer, serial or key (every parsed certificate has them), a serial over 20 octets (the X.509 parser refuses one), or an issuer name that is not a well-formed Name (the path builder compared it with its issuer's subject by gcert_dn_equal, which refuses one); SHA-256 and SHA-1 over the key fail only on NULL |
 | `src/client/revocation.c` | `http_url` | 665, 674 | defensive, unreachable | called only for a URL certificate marked fetchable (the && short-circuits), and certificate sets fetchable by the same case-insensitive comparison with 'http:' (path.c http_scheme), so the URL is at least five bytes and its scheme matches |
-| `src/client/revocation.c` | `depth1_issuer` | 703 | defensive, unreachable | a depth-1 certificate that is not on the path is a delegated responder, which certificate chose only after delegated_ok compared its issuer name with the subject of the issuer of the certificate at position, the next path certificate, and after parsing the same bytes; or, since `revocation_crl_issuers`, a CRL issuer that certificate parsed and found a path for among the path's certificates and those. So the parse does not fail, and some certificate has the issuer's name and, when several do, signed it: only the returns of NULL for want of one are out of reach |
 | `src/client/revocation.c` | `rev_wait_new` | 723, 759, 760 | defensive, unreachable | certificate names at most three targets for each certificate but the anchor (targets_for; add_target refuses past target_cap), each at depth 0 or 1 and at a position below the anchor's |
 | `src/client/revocation.c` | `budget_cut` | 843 | defensive, unreachable | certificate reports GCERT_REVOCATION_LIMIT only after its spend() refused a verification, which is when it has spent the whole budget, and a first run's budget is all of max_revocation_checks; so the r->checks < max_revocation_checks test the && puts first is false whenever an outcome carries LIMIT, and the loop runs only over results without one (staple_reason is a single-evidence reason, which is never LIMIT) |
 | `src/client/revocation.c` | `rev_continue` | 1014, 1015 | defensive, unreachable | cont is stored by rev_suspend from gtls_conn_check_revocation's argument, and every caller passes one of the five constants this switch names (client.c 1965 and 2184, clientauth.c 576 with SERVER13 or SERVER12, and 1457) |

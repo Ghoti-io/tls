@@ -670,11 +670,10 @@ typedef struct GTLS_RevocationWant {
   size_t cert_len;
   /**
    * Its issuer, DER. At depth 0 the next certificate on the path. At depth
-   * 1, for a delegated responder, the next certificate above @p position,
-   * which issued it; for a CRL's issuer that is on the path, above or below
-   * @p position, the path certificate next above that one; and for one that
-   * is not (::GTLS_ContextConfig::revocation_crl_issuers), the certificate
-   * that issued it, of the path's and of those. NULL otherwise, which the
+   * 1, the certificate that issued it on the path that it was judged by
+   * (GCERT_RevocationTarget::issuer): for a delegated responder, the next
+   * certificate above @p position; for a CRL's issuer, one of the path's or
+   * of ::GTLS_ContextConfig::revocation_crl_issuers. NULL otherwise, which the
    * check's wants do not give.
    */
   const unsigned char * issuer;
