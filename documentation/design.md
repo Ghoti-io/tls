@@ -999,7 +999,12 @@ may hide one, so those leave the certificate unchecked. A stale staple is
 unsatisfactory whatever it says; one that states a permanent revocation is
 reported as that, the more severe of the two, with `bad_staple` set beside it.
 A newer list of the same issuer and scope that no longer names the
-certificate settles it, as it does between two lists in force. The status
+certificate settles it, as it does between two lists in force: newer by
+cRLNumber, or, when neither list has one, by thisUpdate. A delta CRL held
+without its complete list revokes by the same rule, permanent reasons only,
+fresh or expired, since RFC 5280 6.3.3 looks for the certificate on the delta
+first; its outcome has `delta_only` set, and it never makes a certificate
+good. The status
 store takes no stale response to send, whatever it says.
 
 **Must-staple** (RFC 7633). When the leaf's TLS feature extension lists
@@ -1037,8 +1042,8 @@ completed, an outcome for each certificate of the path in the order of
 unchecked, bad staple, not checked), the reason when unusable, the source of
 the deciding evidence, the revocation time, reason code and invalidity date,
 when the evidence stops being fresh and whether a revocation rests on evidence
-that had (`stale`), whether a staple came for it and why it
-was unsatisfactory. Then the summary (`GTLS_REVOCATION_CHECKED`;
+that had (`stale`) or on a delta CRL alone (`delta_only`), whether a staple
+came for it and why it was unsatisfactory. Then the summary (`GTLS_REVOCATION_CHECKED`;
 `GTLS_REVOCATION_PARTLY` when something in scope was left unchecked;
 `GTLS_REVOCATION_BAD_STAPLE` when any staple was unsatisfactory, which
 refused the handshake, never `CHECKED` even beside a good answer from the

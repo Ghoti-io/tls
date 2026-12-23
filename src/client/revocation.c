@@ -318,6 +318,7 @@ static int rev_judge(GTLS_Conn * c, const RevPath * p, const GCERT_RevocationRes
     out->invalidity_date = o->invalidity_date;
     out->expires = o->expires;
     out->stale = o->stale;
+    out->delta_only = o->delta_only;
     out->stapled = i + 1u < n ? p->stapled[i] : 0;
     out->bad_staple = o->bad_staple;
     out->staple_reason = o->staple_reason;

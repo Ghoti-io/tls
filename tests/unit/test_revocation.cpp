@@ -288,6 +288,63 @@ TEST_P(Revocation13Modes, AnExpiredCrlThatListsTheLeafRefusesItUnlessItIsAHold) 
   }
 }
 
+/* A delta CRL with no complete list: the certificate is looked for on the
+ * delta first (RFC 5280 6.3.3 (i)), so a permanent revocation there refuses in
+ * either mode, in force or expired. A hold, or not naming the leaf, is no
+ * evidence. */
+TEST_P(Revocation13Modes, ADeltaCrlAloneRefusesALeafItRevokesForGood) {
+  for (int old = 0; old < 2; old++) {
+    for (int reason : {-1, 1, 6, 99}) {
+      SCOPED_TRACE(::testing::Message() << (old ? "expired " : "in force ") << reason);
+      const bool revoked = reason < 6;
+      if (old && reason == 99) {
+        continue;  /* nothing the store keeps */
+      }
+      Msg13 t;
+      t.w.cfg.revocation_mode = GetParam();
+      const Bytes serial = reason == 99 ? Bytes{0x77} : revb::serial_of(t.w.pki.leaf);
+      t.store.crl(revb::crl("inter", 2, {serial}, old ? kNow - 9 * kDay : kNow - 3600,
+                      old ? kNow - 2 * kDay : kNow + kDay, reason == 99 ? 1 : reason, 7, 6),
+          old ? kNow - 5 * kDay : kNow);
+      t.store.crl(root_crl());
+      const GTLS_Result none =
+          GetParam() == GTLS_REVOCATION_SOFT ? GTLS_OK : GTLS_ERR_CERT_UNCHECKED;
+      EXPECT_EQ(t.go(), revoked ? GTLS_ERR_CERT_REVOKED : none);
+      GTLS_RevocationReport r = report_of(t.w.conn);
+      ASSERT_EQ(r.count, 3u);
+      EXPECT_EQ(r.outcome[0].status, revoked ? GCERT_OUTCOME_REVOKED : GCERT_OUTCOME_UNCHECKED);
+      EXPECT_EQ(r.outcome[0].delta_only, revoked ? 1 : 0);
+      EXPECT_EQ(r.outcome[0].stale, revoked && old ? 1 : 0);
+      EXPECT_EQ(r.outcome[1].delta_only, 0);
+      if (revoked) {
+        expect_failed(t.w.conn, GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+        EXPECT_EQ(r.outcome[0].reason_code, reason);
+      } else {
+        /* An expired hold is not kept, so there is nothing to give a reason. */
+        EXPECT_EQ(r.outcome[0].reason, old ? GCERT_REVOCATION_NONE : GCERT_REVOCATION_SCOPE);
+      }
+    }
+  }
+}
+
+/* Two lists without cRLNumbers: the one issued later is the current one. */
+TEST_P(Revocation13Modes, WithoutNumbersTheListIssuedLaterDecides) {
+  for (int gone = 0; gone < 2; gone++) {
+    SCOPED_TRACE(gone);
+    Msg13 t;
+    t.w.cfg.revocation_mode = GetParam();
+    t.store.crl(revb::crl("inter", 2, {revb::serial_of(t.w.pki.leaf)}, kNow - 9 * kDay, kNow - 2 * kDay, 1),
+        kNow - 5 * kDay);
+    t.store.crl(revb::crl("inter", 2, {}, gone ? kNow - 3600 : kNow - 20 * kDay, kNow + kDay));
+    t.store.crl(root_crl());
+    EXPECT_EQ(t.go(), gone ? GTLS_OK : GTLS_ERR_CERT_REVOKED);
+    GTLS_RevocationReport r = report_of(t.w.conn);
+    ASSERT_EQ(r.count, 3u);
+    EXPECT_EQ(r.outcome[0].status, gone ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_REVOKED);
+    EXPECT_EQ(r.outcome[0].stale, gone ? 0 : 1);
+  }
+}
+
 /* An expired list that does not name the leaf vouches for nothing. */
 TEST_P(Revocation13Modes, AnExpiredCrlIsNeverAGoodAnswer) {
   Msg13 t;

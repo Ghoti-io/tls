@@ -420,6 +420,7 @@ typedef struct GTLS_RevocationOutcome {
   int64_t invalidity_date;        ///< REVOKED by a CRL entry with an invalidityDate: that date; 0 otherwise.
   int64_t expires;                ///< When the deciding evidence stops being fresh; 0 when none decided. Past, when @p stale.
   int stale;                      ///< 1 when a REVOKED status rests on evidence that had expired: a CRL past its nextUpdate, or an OCSP answer past its own, that revokes the certificate for good (GCERT_RevocationOutcome::stale); 0 otherwise.
+  int delta_only;                 ///< 1 when a REVOKED status rests on a delta CRL that revokes the certificate for good, with no complete CRL beside it (GCERT_RevocationOutcome::delta_only); 0 otherwise. The store lacks a list it should have.
   int stapled;                    ///< 1 when the peer stapled an OCSP response for this certificate.
   int bad_staple;                 ///< 1 when that staple is unsatisfactory (which refuses the handshake), whatever the status.
   GCERT_RevocationReason staple_reason; ///< Why, when @p bad_staple; for a staple waiting on its signer's status, which status (::GCERT_REVOCATION_RESPONDER_UNCHECKED or ::GCERT_REVOCATION_SIGNER_UNCHECKED); ::GCERT_REVOCATION_NONE otherwise.
@@ -936,8 +937,9 @@ typedef struct GTLS_ContextConfig {
    * (::GTLS_ERR_CERT_REVOKED, `certificate_revoked`) in every mode, also
    * when what revokes it has expired and the revocation is permanent
    * (GTLS_RevocationOutcome::stale: a CRL entry for any reason but
-   * certificateHold, or an OCSP answer that states such a reason), and so
-   * does an unsatisfactory staple, and a leaf whose TLS feature extension
+   * certificateHold, or an OCSP answer that states such a reason) or is a
+   * delta CRL without its complete list
+   * (GTLS_RevocationOutcome::delta_only), and so does an unsatisfactory staple, and a leaf whose TLS feature extension
    * lists `status_request` (must-staple) that came without a satisfactory
    * staple (::GTLS_ERR_CERT_STATUS, `bad_certificate_status_response`; or
    * ::GTLS_ERR_CERT_UNCHECKED, `certificate_unknown`, when the staple waits

@@ -423,8 +423,9 @@ TEST_P(RevResume, AStaleListThatRevokesPassesItOverAndRefuses) {
         ASSERT_EQ(x.go(), GTLS_OK);
         ASSERT_TRUE(x.p->connected()) << x.why();
         SessionPtr s(x.session());
-        const int64_t next = aged ? kNow + 600 : kNow - 2 * kDay;
-        x.store.crl(revb::crl("inter", 2, {revb::serial_of(x.checked_leaf())}, next - kDay, next, reason),
+        /* Issued after the list in the store, which it does not replace. */
+        const int64_t next = aged ? kNow + 600 : kNow - 600;
+        x.store.crl(revb::crl("inter", 2, {revb::serial_of(x.checked_leaf())}, next - 1200, next, reason),
             next - 60);
         ASSERT_EQ(x.resume(s.s, kNow + 2000), GTLS_OK);
         EXPECT_EQ(gtls_conn_resumed(x.S()), reason == 6 ? 1 : 0);
@@ -468,6 +469,32 @@ TEST_P(RevResume, AStaleListThatRevokesRefusesInEitherRole) {
         EXPECT_TRUE(x.p->connected()) << x.why();
         EXPECT_EQ(report_of(x.checking()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
       }
+    }
+  }
+}
+
+/* A delta CRL that arrives without its complete list: a permanent revocation
+ * on it passes the session over, and the full handshake refuses. */
+TEST_P(RevResume, ADeltaThatRevokesPassesItOverAndRefuses) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int reason : {-1, 1}) {
+      SCOPED_TRACE(::testing::Message() << (hard ? "hard" : "soft") << " reason " << reason);
+      Rx x(k);
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      ASSERT_TRUE(x.p->connected()) << x.why();
+      SessionPtr s(x.session());
+      x.store.crl(revb::crl("inter", 2, {revb::serial_of(x.checked_leaf())}, kNow - 60, kNow + kDay,
+                      reason, 7, 6),
+          kNow);
+      ASSERT_EQ(x.resume(s.s, kNow + 2000), GTLS_OK);
+      EXPECT_EQ(gtls_conn_resumed(x.S()), 0);
+      expect_failed(x.checking(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      const GTLS_RevocationReport r = report_of(x.checking());
+      EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_REVOKED);
+      EXPECT_EQ(r.outcome[0].delta_only, 1);
+      EXPECT_EQ(r.outcome[0].stale, 0);
     }
   }
 }

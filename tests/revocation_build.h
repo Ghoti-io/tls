@@ -212,7 +212,8 @@ inline Bytes ocsp(const Bytes & issuer, const std::string & issuer_name, unsigne
 /** A CRL from @p issuer_name, signed by @p signer_tag's key, listing @p serials, each with @p reason (-1: no reasonCode). */
 inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
     const std::vector<Bytes> & serials, int64_t this_update = kNow - 3600,
-    int64_t next_update = kNow + kDay, int reason = -1) {
+    int64_t next_update = kNow + kDay, int reason = -1, unsigned char number = 0,
+    unsigned char delta_base = 0) {
   const Bytes alg = seq({oid(Bytes{0x2b, 0x65, 0x70})});
   Bytes body = cat({Bytes{0x02, 0x01, 0x01}, alg, cn_name(issuer_name), der_time(this_update),
       der_time(next_update)});
@@ -229,6 +230,16 @@ inline Bytes crl(const std::string & issuer_name, unsigned char signer_tag,
     }
     Bytes l = tlv(0x30, list);
     body.insert(body.end(), l.begin(), l.end());
+  }
+  if (number != 0) {
+    std::vector<Bytes> exts = {
+        seq({oid(Bytes{0x55, 0x1d, 0x14}), tlv(0x04, integer(Bytes{number}))})};
+    if (delta_base != 0) {
+      exts.push_back(seq({oid(Bytes{0x55, 0x1d, 0x1b}), Bytes{0x01, 0x01, 0xff},
+          tlv(0x04, integer(Bytes{delta_base}))}));
+    }
+    Bytes e = tlv(0xa0, seq(exts));
+    body.insert(body.end(), e.begin(), e.end());
   }
   Bytes tbs = tlv(0x30, body);
   Bytes sig(64);
