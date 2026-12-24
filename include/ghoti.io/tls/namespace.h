@@ -216,6 +216,7 @@
 #define gtls_conn_set_hooks GHOTIIO_TLS(gtls_conn_set_hooks)
 #define gtls_conn_set_server_hooks GHOTIIO_TLS(gtls_conn_set_server_hooks)
 #define gtls_conn_set_session GHOTIIO_TLS(gtls_conn_set_session)
+#define gtls_conn_offer_early_data GHOTIIO_TLS(gtls_conn_offer_early_data)
 #define gtls_conn_shared_secret GHOTIIO_TLS(gtls_conn_shared_secret)
 #define gtls_conn_server_share GHOTIIO_TLS(gtls_conn_server_share)
 #define gtls_conn_staple_report GHOTIIO_TLS(gtls_conn_staple_report)

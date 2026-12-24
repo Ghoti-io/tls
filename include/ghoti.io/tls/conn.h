@@ -960,6 +960,32 @@ GTLS_API GTLS_Result gtls_conn_set_session(GTLS_Conn * conn,
     const GTLS_Session * session, int64_t unix_time);
 
 /**
+ * @brief Say whether this client connection may offer early data.
+ *
+ * A connection starts out offering it whenever the session it resumes permits
+ * it and its context sets ::GTLS_ContextConfig::max_early_data. With an
+ * @p offer of 0 it does not: the ClientHello carries no `early_data`, the
+ * session is still offered and resumed as it would have been,
+ * ::gtls_conn_write_early is refused (::GTLS_ERR_INVALID),
+ * ::gtls_conn_early_status stays ::GTLS_EARLY_NONE, no early secret exists,
+ * and the server sees a resumption without early data. For a request that must
+ * not be replayed, or that a server answered 425 (RFC 8470), on a context that
+ * other connections send early data with.
+ *
+ * Call it before ::gtls_conn_start, before or after ::gtls_conn_set_session;
+ * the last call counts. A nonzero @p offer takes a 0 back, and never offers
+ * what the context or the session would not. A HelloRetryRequest changes
+ * nothing: the second ClientHello carries no `early_data` either way (RFC 8446
+ * section 4.2.10). It has no bearing on the tickets the connection receives,
+ * nor on a ClientHello the caller supplies.
+ *
+ * @return ::GTLS_OK; ::GTLS_ERR_INVALID for a NULL @p conn, a server
+ *   connection (a server declines by its context) or one already started;
+ *   ::GTLS_ERR_FAILED.
+ */
+GTLS_API GTLS_Result gtls_conn_offer_early_data(GTLS_Conn * conn, int offer);
+
+/**
  * @brief 1 when this handshake was an abbreviated one, resumed from a ticket
  * (or, for a TLS 1.2 client, from a session id).
  *

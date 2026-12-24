@@ -1010,6 +1010,20 @@ static size_t first_share_groups(const GTLS_Context * x, GTLS_Group * out) {
   return n;
 }
 
+GTLS_Result gtls_conn_offer_early_data(GTLS_Conn * c, int offer) {
+  if (c == NULL || c->role != GTLS_ROLE_CLIENT) {
+    return GTLS_ERR_INVALID;
+  }
+  if (c->state == GTLS_STATE_FAILED) {
+    return GTLS_ERR_FAILED;
+  }
+  if (c->state != GTLS_STATE_NEW) {
+    return GTLS_ERR_INVALID;
+  }
+  c->decline_early = offer == 0;
+  return GTLS_OK;
+}
+
 GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   GTLS_HelloParams p;
   GTLS_KeyShare share2;
@@ -1106,9 +1120,10 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
     p.psk = &psk;
   }
   /* Early data is offered when the caller's context allows it and the session
-   * permits it; nothing else turns it on. */
+   * permits it, and the caller has not declined it for this connection;
+   * nothing else turns it on. */
   p_early = o13 != NULL && o13->max_early_data != 0 &&
-      c->context->max_early_data != 0;
+      c->context->max_early_data != 0 && !c->decline_early;
   p.early_data = p_early;
   result = gtls_msg_build_client_hello(&p, &c->hello);
   (void)gsec_wipe(&p, sizeof p);

@@ -1006,6 +1006,136 @@ TEST(EarlyRejected, ATicketThatPermitsNoneAndAClientThatOffersNoneSendNothing) {
 
 /* --------------------------------------------------------------- the client */
 
+/* gtls_conn_offer_early_data(conn, 0) on a context that sends early data with a
+ * session that permits it: nothing early goes, the session is resumed all the
+ * same, and the server sees no early data. 1, and no call at all, offer it. */
+TEST(EarlyClient, AConnectionCanDeclineToOfferEarlyData) {
+  EEnv e;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(e, h));
+  const Bytes data = pattern(50, 9);
+  for (int call : {-1, 0, 1}) {
+    for (size_t chunk : {static_cast<size_t>(0), static_cast<size_t>(1)}) {
+      SCOPED_TRACE(::testing::Message() << call << " chunk " << chunk);
+      const int asked = e.rp.calls;
+      e.p.offer_early = call;
+      ASSERT_EQ(e.p.again(h.s), GTLS_OK);
+      size_t w = 7;
+      const GTLS_Result wrote = gtls_conn_write_early(e.p.c.conn, data.data(), data.size(), &w);
+      EXPECT_EQ(wrote, call == 0 ? GTLS_ERR_INVALID : GTLS_OK);
+      EXPECT_EQ(w, call == 0 ? 0u : data.size());
+      EXPECT_EQ(status_of(e.p.c.conn), call == 0 ? GTLS_EARLY_NONE : GTLS_EARLY_PENDING);
+      e.p.run(chunk);
+      ASSERT_TRUE(e.p.connected());
+      EXPECT_EQ(gtls_conn_resumed(e.p.c.conn), 1);
+      EXPECT_EQ(gtls_conn_resumed(e.p.s.conn), 1);
+      EXPECT_EQ(status_of(e.p.c.conn), call == 0 ? GTLS_EARLY_NONE : GTLS_EARLY_ACCEPTED);
+      EXPECT_EQ(status_of(e.p.s.conn), call == 0 ? GTLS_EARLY_NONE : GTLS_EARLY_ACCEPTED);
+      EXPECT_EQ(e.rp.calls, asked + (call == 0 ? 0 : 1)) << "the replay decision is asked of an offer only";
+      EXPECT_EQ(read_early(e.p.s.conn), call == 0 ? Bytes() : data);
+    }
+  }
+}
+
+/* The message interface (QUIC) is the same: no offer, and no early secret. */
+TEST(EarlyClient, AConnectionThatDeclinesHasNoEarlySecretOverMessages) {
+  Replay rp;
+  std::unique_ptr<Cred> cred = ed_cred();
+  Held h;
+  MessagePair m(*cred);
+  m.keys = {ekey(1)};
+  m.scfg.max_early_data = 100;
+  m.scfg.anti_replay = &Replay::fn;
+  m.scfg.anti_replay_user = &rp;
+  m.ccfg.max_early_data = 100;
+  ASSERT_EQ(m.build(), GTLS_OK);
+  m.run();
+  ASSERT_TRUE(m.connected());
+  ASSERT_NO_FATAL_FAILURE(h.take(m));
+  for (int call : {0, 1}) {
+    SCOPED_TRACE(call);
+    m.offer_early = call;
+    ASSERT_EQ(m.again(h.s), GTLS_OK);
+    EXPECT_EQ(status_of(m.c.conn), call == 0 ? GTLS_EARLY_NONE : GTLS_EARLY_PENDING);
+    m.run();
+    ASSERT_TRUE(m.connected());
+    EXPECT_EQ(gtls_conn_resumed(m.c.conn), 1);
+    EXPECT_EQ(status_of(m.s.conn), call == 0 ? GTLS_EARLY_NONE : GTLS_EARLY_ACCEPTED);
+  }
+}
+
+/* A HelloRetryRequest, declined or not: a declining client is not told of a
+ * rejection of what it never offered. */
+TEST(EarlyClient, ADeclinedOfferStaysNoneAcrossAHelloRetryRequest) {
+  EEnv a;
+  static const GTLS_Group p256[] = {GTLS_GROUP_SECP256R1};
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(a, h));
+  EEnv b;
+  b.p.scfg.groups = p256;
+  b.p.scfg.group_count = 1;
+  b.p.offer = h.s;
+  b.p.offer_early = 0;
+  ASSERT_EQ(b.p.build(), GTLS_OK);
+  b.p.run();
+  ASSERT_TRUE(b.p.connected());
+  EXPECT_EQ(gtls_conn_retried(b.p.c.conn), 1);
+  EXPECT_EQ(status_of(b.p.c.conn), GTLS_EARLY_NONE);
+  EXPECT_EQ(status_of(b.p.s.conn), GTLS_EARLY_NONE);
+  EXPECT_EQ(gtls_conn_resumed(b.p.c.conn), 1);
+  EXPECT_EQ(b.rp.calls, 0);
+}
+
+/* Only a client that has not started, and a TLS 1.2 connection takes the call
+ * with nothing to decline. */
+TEST(EarlyClient, DecliningIsForAClientThatHasNotStarted) {
+  std::unique_ptr<Cred> cred = ed_cred();
+  for (bool tls12 : {false, true}) {
+    SCOPED_TRACE(tls12);
+    Pair p(*cred);
+    p.keys = {ekey(1)};
+    if (tls12) {
+      p.ccfg.versions = GTLS_VERSION_TLS12;
+      p.scfg.versions = GTLS_VERSION_TLS12;
+    }
+    p.offer_early = 0;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    EXPECT_EQ(gtls_conn_offer_early_data(nullptr, 0), GTLS_ERR_INVALID);
+    EXPECT_EQ(gtls_conn_offer_early_data(p.c.conn, 0), GTLS_ERR_INVALID) << "started";
+    EXPECT_EQ(gtls_conn_offer_early_data(p.s.conn, 0), GTLS_ERR_INVALID) << "a server";
+    p.run();
+    ASSERT_TRUE(p.connected());
+    EXPECT_EQ(gtls_conn_offer_early_data(p.c.conn, 1), GTLS_ERR_INVALID) << "connected";
+    EXPECT_EQ(status_of(p.c.conn), GTLS_EARLY_NONE);
+    /* A failed one says so, whichever end. */
+    size_t took = 0;
+    ASSERT_NE(gtls_conn_stream_feed(p.c.conn, "\x17\x03\x03\x00\x01\x00", 6, kNow, &took), GTLS_OK);
+    ASSERT_TRUE(gtls_conn_is_failed(p.c.conn));
+    EXPECT_EQ(gtls_conn_offer_early_data(p.c.conn, 0), GTLS_ERR_FAILED);
+  }
+  /* The last call counts, and it may come before the session. */
+  EEnv e;
+  Held h;
+  ASSERT_NO_FATAL_FAILURE(prime(e, h));
+  GTLS_Conn * c = nullptr;
+  ASSERT_EQ(gtls_conn_new(e.p.c.ctx, e.p.host.data(), e.p.host.size(), &c), GTLS_OK);
+  EXPECT_EQ(gtls_conn_offer_early_data(c, 0), GTLS_OK);
+  EXPECT_EQ(gtls_conn_set_session(c, h.s, e.p.now), GTLS_OK);
+  EXPECT_EQ(gtls_conn_start(c), GTLS_OK);
+  EXPECT_EQ(status_of(c), GTLS_EARLY_NONE);
+  gtls_conn_free(c);
+  ASSERT_EQ(gtls_conn_new_server(e.p.s.ctx, &c), GTLS_OK);
+  EXPECT_EQ(gtls_conn_offer_early_data(c, 0), GTLS_ERR_INVALID) << "a server, not yet started";
+  gtls_conn_free(c);
+  ASSERT_EQ(gtls_conn_new(e.p.c.ctx, e.p.host.data(), e.p.host.size(), &c), GTLS_OK);
+  EXPECT_EQ(gtls_conn_offer_early_data(c, 0), GTLS_OK);
+  EXPECT_EQ(gtls_conn_offer_early_data(c, 7), GTLS_OK);
+  EXPECT_EQ(gtls_conn_set_session(c, h.s, e.p.now), GTLS_OK);
+  EXPECT_EQ(gtls_conn_start(c), GTLS_OK);
+  EXPECT_EQ(status_of(c), GTLS_EARLY_PENDING);
+  gtls_conn_free(c);
+}
+
 TEST(EarlyClient, NoSessionNoEarlyData) {
   EEnv e;
   ASSERT_EQ(e.p.build(), GTLS_OK);

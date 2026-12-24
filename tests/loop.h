@@ -238,6 +238,7 @@ struct Pair {
   std::vector<GTLS_TicketKey> keys;   /* the server's ticket keyring */
   const GTLS_Session * offer = nullptr;   /* a session the client offers when it starts */
   int64_t offer_time = 0;              /* ... at this second (0: now) */
+  int offer_early = -1;                /* when not -1, told to gtls_conn_offer_early_data before the start */
   /* Test seams: a random source for either end, set before it starts (NULL: the system's). */
   GTLS_RandomFn crandom = nullptr;
   void * crandom_user = nullptr;
@@ -328,6 +329,12 @@ struct Pair {
     GTLS_Result r = GTLS_OK;
     if (offer != nullptr) {
       r = gtls_conn_set_session(c.conn, offer, offer_time != 0 ? offer_time : now);
+      if (r != GTLS_OK) {
+        return r;
+      }
+    }
+    if (offer_early >= 0) {
+      r = gtls_conn_offer_early_data(c.conn, offer_early);
       if (r != GTLS_OK) {
         return r;
       }

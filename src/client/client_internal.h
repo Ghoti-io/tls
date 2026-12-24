@@ -534,6 +534,7 @@ struct GTLS_Conn {
   /* Early data. */
   GTLS_EarlyStatus early_status;    /* none; client: offered, not yet answered; accepted; rejected */
   uint32_t early_max;               /* client: the most it may send; server: the most it takes */
+  int decline_early;                /* client: gtls_conn_offer_early_data said not on this connection */
   uint32_t early_used;              /* client: bytes sent; server: bytes taken (an empty record counts one) */
   GTLS_Buf early_in;                /* server: early data received, until read */
   GTLS_Buf early_sent;              /* client: early data sent, until the answer is known; handed back if rejected */

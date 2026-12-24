@@ -793,6 +793,20 @@ sealed state: version 2 of the state, with four bytes after the lifetime; a tick
 whose allowance is 0 is sealed as version 1, as it always was, and both open.
 Tickets a server sends carry `early_data` with `max_early_data_size`.
 
+**A connection may decline.** The context's `max_early_data` speaks for every
+connection made from it, and one client context serves requests that may be
+replayed and requests that may not (a POST, or a retry after 425 Too Early,
+RFC 8470). `gtls_conn_offer_early_data(conn, 0)`, before the start, leaves the
+offer out of that connection's ClientHello: the session is resumed as it would
+have been, `gtls_conn_write_early` is `GTLS_ERR_INVALID`, the early status stays
+`GTLS_EARLY_NONE`, no early secret is derived, and the server sees no early data,
+so it asks no replay decision. It can only take away: nothing offers what the
+context or the session would not. A server connection is `GTLS_ERR_INVALID`
+(a server declines by its context), as is one already started; a failed one is
+`GTLS_ERR_FAILED`. It changes nothing under TLS 1.2, which has no early data, or
+across a HelloRetryRequest, whose second hello never carries the offer. There are
+no external pre-shared keys, so the only early data to decline is a ticket's.
+
 **The server accepts** only when all of these hold, and otherwise rejects (the
 handshake goes on, the early records are skipped up to `max_early_skip_bytes`,
 as before): the ClientHello offered `early_data`; the PSK was accepted and its
