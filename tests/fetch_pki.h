@@ -107,6 +107,53 @@ struct FetchPki {
 };
 
 /**
+ * @p k with a server leaf that may also sign OCSP responses, with
+ * id-pkix-ocsp-nocheck (RFC 6960 section 4.2.2.2.1), and whatever @p more
+ * adds: a certificate that could be set to answer for itself.
+ */
+inline FetchPki self_answering(std::vector<Bytes> more = {}) {
+  FetchPki k;
+  const Bytes eku = seq({oid(Bytes{0x55, 0x1d, 0x25}),
+      tlv(0x04, seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01}),
+                     oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09})}))});
+  const Bytes nocheck = seq({oid(Bytes{0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01, 0x05}),
+      tlv(0x04, Bytes{0x05, 0x00})});
+  CertSpec l;
+  l.subject = "leaf";
+  l.issuer = "inter";
+  l.key_tag = 3;
+  l.signer_tag = 2;
+  l.dns = "example.test";
+  l.serial = 3;
+  l.extra_exts = {eku, nocheck, revb::aia_ext({kOcspUrl}), revb::cdp_ext({kInterCrl})};
+  l.extra_exts.insert(l.extra_exts.end(), more.begin(), more.end());
+  k.leaf = make_cert(l);
+  k.server_cred = k.cred(k.leaf, 3, "example.test");
+  return k;
+}
+
+/** The answer @p leaf of self_answering gives about itself. */
+inline Bytes own_answer(const Bytes & inter, const Bytes & leaf, unsigned status = GCERT_OCSP_GOOD,
+    const Bytes & nonce = Bytes()) {
+  revb::Response r;
+  r.responder_name = "leaf";
+  r.signer_tag = 3;
+  r.nonce = nonce;
+  r.certs = {leaf};
+  revb::Single s = revb::single_for(inter, leaf);
+  s.status = status;
+  s.this_update = kNow - 3600;
+  s.next_update = kNow + kDay;
+  s.has_next = true;
+  if (status == GCERT_OCSP_REVOKED) {
+    s.reason = 1;
+  }
+  r.singles.push_back(s);
+  r.produced_at = kNow - 3500;
+  return revb::build(r);
+}
+
+/**
  * The fetcher's fixtures: the intermediate's OCSP responder answers for any
  * certificate it issued with @p status, echoing the request's nonce, and
  * both CRLs list nothing (or the intermediate, when @p inter_revoked).

@@ -1181,6 +1181,15 @@ namespace {
 
 const std::string kSignerCrl = "http://crl.test/signer.crl";
 
+/** One OCSP staple store of the client's, freed with it. */
+struct Staples {
+  GTLS_StatusStore * s = nullptr;
+  Staples() { EXPECT_EQ(gtls_status_store_new(nullptr, &s), GTLS_OK); }
+  ~Staples() { gtls_status_store_free(s); }
+  Staples(const Staples &) = delete;
+  Staples & operator=(const Staples &) = delete;
+};
+
 /** Certificates for GTLS_ContextConfig::revocation_crl_issuers. */
 struct CrlIssuers {
   std::vector<Bytes> der;
@@ -2357,21 +2366,138 @@ TEST(RevResumeUnsealed, AConfiguredClientDoesNotOfferASessionThatSealedNoRevocat
   }
 }
 
+/* A CRL issuer that a list fetched for another certificate revokes says good of
+ * nothing through the list the store already had of it, in that handshake. */
+TEST_P(RevResume, AFetchedRevocationOfACrlIssuerUndoesTheStoresGoodAtOnce) {
+  const RevCase & k = GetParam();
+  for (int hard = 0; hard < 2; hard++) {
+    for (int revoked = 0; revoked < 2; revoked++) {
+      SCOPED_TRACE(::testing::Message() << "hard " << hard << " revoked " << revoked);
+      const Separate off{true};
+      const CrlIssuers issuers({off.cert()});
+      revb::Store st;   /* the CRL issuer's list and status; nothing of the intermediate */
+      st.crl(off.list(kOtherSerial));
+      st.crl(revb::point_crl(kSignerCrl, "root", 1, {}, kNow - 7200, kNow + kDay));
+      Rx first(k, true, off.pki());
+      issuers.give(first.checker());
+      first.checker().revocation_store = st.store;
+      ASSERT_EQ(first.go(), GTLS_OK);
+      ASSERT_TRUE(first.p->connected()) << first.why();
+      ASSERT_EQ(report_of(first.checking()).outcome[0].status, GCERT_OUTCOME_GOOD);
+      ASSERT_EQ(report_of(first.checking()).outcome[1].status, GCERT_OUTCOME_UNCHECKED);
+
+      Rx x(k, true, off.pki());
+      issuers.give(x.checker());
+      x.checker().revocation_store = st.store;
+      x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      x.checker().revocation_fetch = GTLS_REVOCATION_FETCH_ON;
+      ASSERT_EQ(x.go(), GTLS_OK);
+      std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(x.checking());
+      ASSERT_EQ(w.size(), 1u) << x.why();
+      ASSERT_EQ(w[0].position, 1u);
+      Fetcher get;
+      get.crl[kRootCrl] = root_list(revoked ? std::vector<Bytes>{revb::serial_of(off.cert())}
+                                            : std::vector<Bytes>{});
+      get.fetch(x.checking());
+      EXPECT_EQ(get.answered, 1u);
+      const GTLS_Result r = gtls_conn_revocation_resume(x.checking(), kNow);
+      x.run();
+      const GTLS_RevocationReport rep = report_of(x.checking());
+      EXPECT_EQ(rep.outcome[0].status, revoked ? GCERT_OUTCOME_UNCHECKED : GCERT_OUTCOME_GOOD);
+      EXPECT_EQ(rep.outcome[1].status, GCERT_OUTCOME_GOOD);
+      if (revoked && hard) {
+        EXPECT_EQ(r, GTLS_ERR_CERT_UNCHECKED) << result_name(r);
+      } else {
+        EXPECT_EQ(r, GTLS_OK) << result_name(r);
+        EXPECT_TRUE(x.p->connected()) << x.why();
+      }
+    }
+  }
+}
+
+/* A server that staples an answer its leaf's own key signed has stapled
+ * nothing: the CRL still decides, stored or fetched, and a must-staple leaf is
+ * one without a staple. A revocation so signed refuses. */
+TEST_P(RevResume, AStapleThatAnswersForItsOwnKeyIsNoStaple) {
+  const RevCase & k = GetParam();
+  if (k.server_checks) {
+    return;   /* a client staples only after the handshake; the check is one */
+  }
+  enum Crl { kNothing, kStoredRevoked, kFetchedRevoked, kFetchedClean };
+  for (int must = 0; must < 2; must++) {
+    for (unsigned status : {GCERT_OCSP_GOOD, GCERT_OCSP_REVOKED}) {
+      for (int hard = 0; hard < 2; hard++) {
+        for (Crl crl : {kNothing, kStoredRevoked, kFetchedRevoked, kFetchedClean}) {
+          SCOPED_TRACE(::testing::Message() << "must " << must << " status " << status << " hard "
+              << hard << " crl " << crl);
+          Rx x(k, true, self_answering(must ? std::vector<Bytes>{revb::must_staple_ext()}
+                                            : std::vector<Bytes>{}));
+          const Bytes staple = own_answer(x.pki.inter, x.pki.leaf, status);
+          /* The server's store takes it, told that its leaf is a responder. */
+          Staples ss;
+          const revb::Cert leaf(x.pki.leaf);
+          GCERT_OcspLocalResponder local = {&leaf.x, nullptr};
+          GTLS_StatusPolicy pol;
+          std::memset(&pol, 0, sizeof pol);
+          pol.local_responders = &local;
+          pol.local_count = 1;
+          ASSERT_EQ(gtls_status_store_set(ss.s, x.pki.leaf.data(), x.pki.leaf.size(), x.pki.inter.data(),
+                        x.pki.inter.size(), staple.data(), staple.size(), &pol, kNow, nullptr),
+              GTLS_OK);
+          x.p->scfg.status_store = ss.s;
+          revb::Store st;
+          st.crl(revb::crl("root", 1, {}, kNow - 3600, kNow + kDay));
+          const Bytes revoking = revb::crl("inter", 2, {revb::serial_of(x.pki.leaf)});
+          if (crl == kStoredRevoked) {
+            st.crl(revoking);
+          }
+          x.checker().revocation_store = st.store;
+          x.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+          const bool fetching = crl == kFetchedRevoked || crl == kFetchedClean;
+          x.checker().revocation_fetch = fetching ? GTLS_REVOCATION_FETCH_ON : GTLS_REVOCATION_FETCH_OFF;
+          ASSERT_EQ(x.go(), GTLS_OK);
+          GTLS_Result want = GTLS_OK;
+          if (status == GCERT_OCSP_REVOKED || crl == kStoredRevoked) {
+            want = GTLS_ERR_CERT_REVOKED;
+          } else if (must) {
+            want = GTLS_ERR_CERT_STATUS;
+          } else if (crl == kFetchedRevoked) {
+            want = GTLS_ERR_CERT_REVOKED;
+          } else if (crl == kNothing && hard) {
+            want = GTLS_ERR_CERT_UNCHECKED;
+          }
+          if (fetching && status == GCERT_OCSP_GOOD && !must) {
+            ASSERT_EQ(Fetcher::wanted(x.C()), 1u) << x.why();
+            Fetcher get;
+            get.crl[kInterCrl] = crl == kFetchedRevoked ? revoking : revb::crl("inter", 2, {});
+            get.fetch(x.C());
+            EXPECT_EQ(get.answered, 1u);
+            EXPECT_EQ(gtls_conn_revocation_resume(x.C(), kNow), want);
+            x.run();
+          }
+          EXPECT_EQ(Fetcher::wanted(x.C()), 0u);
+          const GTLS_RevocationReport rep = report_of(x.C());
+          EXPECT_EQ(rep.outcome[0].stapled, 1);
+          EXPECT_EQ(rep.outcome[0].bad_staple, 0);
+          if (want == GTLS_OK) {
+            ASSERT_TRUE(x.p->connected()) << x.why();
+            EXPECT_EQ(rep.outcome[0].status,
+                crl == kFetchedClean ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_UNCHECKED);
+          } else {
+            EXPECT_EQ(gtls_conn_failure(x.C()), want) << x.why();
+          }
+        }
+      }
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Both, RevResume, ::testing::ValuesIn(kCases),
     [](const ::testing::TestParamInfo<RevCase> & i) { return std::string(i.param.name); });
 
 /* ==================================== post-handshake authentication */
 
 namespace {
-
-/** One OCSP staple store of the client's, freed with it. */
-struct Staples {
-  GTLS_StatusStore * s = nullptr;
-  Staples() { EXPECT_EQ(gtls_status_store_new(nullptr, &s), GTLS_OK); }
-  ~Staples() { gtls_status_store_free(s); }
-  Staples(const Staples &) = delete;
-  Staples & operator=(const Staples &) = delete;
-};
 
 /**
  * A TLS 1.3 stream pair, both ends configured for post-handshake

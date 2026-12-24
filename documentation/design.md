@@ -1137,6 +1137,15 @@ the leaf. An intermediate's TLS feature extension constrains the path
 (`certificate` applies section 4.2.2 at every link) and asks no staple for
 the intermediate itself, since the RFC defines no such requirement.
 
+**A staple that answers for its own key is no staple.** A leaf may carry
+id-kp-OCSPSigning beside its own purpose, and staple a good answer about
+itself that it signed. `certificate` counts such an answer as none
+(`GCERT_REVOCATION_OWN_KEY`, staple status `GCERT_STAPLE_NONE`), so it is not
+an unsatisfactory staple: the other evidence decides the leaf, fetching
+included, and a must-staple leaf is refused as one without a staple. A revoked
+answer so signed still refuses. The outcome's `stapled` stays 1, since a
+response did arrive.
+
 **The report.** `gtls_conn_revocation` gives, once the handshake has
 completed, an outcome for each certificate of the path in the order of
 `GTLS_PeerChain::path` and then the anchor: its status (good, revoked,
