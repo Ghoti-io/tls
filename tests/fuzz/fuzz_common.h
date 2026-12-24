@@ -3353,7 +3353,10 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     for (size_t i = 0; i < count; i++) {
       const Bytes cert(wants[i].cert, wants[i].cert + wants[i].cert_len);
       GTLS_Result r;
-      if (cert == rf->leaf) {
+      if (wants[i].max_ocsp_bytes == 0 && (cert == rf->leaf || cert == rf->client_leaf)) {
+        /* The second suspension, for a CRL the fixtures do not have. */
+        r = gtls_conn_revocation_unavailable(e, i);
+      } else if (cert == rf->leaf) {
         r = gtls_conn_revocation_answer(e, i, GCERT_EVIDENCE_OCSP, rf->leaf_good.data(), rf->leaf_good.size());
       } else if (cert == rf->client_leaf) {
         r = gtls_conn_revocation_answer(e, i, GCERT_EVIDENCE_OCSP, rf->client_leaf_good.data(),
@@ -3369,7 +3372,11 @@ inline int pump_core(const uint8_t * data, size_t size, bool resume) {
     note(e);
     if (r != GTLS_OK && !gtls_conn_is_failed(e)) die("a resume failed without failing the connection");
     if (r == GTLS_OK && gtls_conn_is_failed(e)) die("a connection failed on a resume that returned OK");
-    if (gtls_conn_revocation_wanted(e, &wants, &count) != GTLS_OK || count != 0) die("still waiting after a resume");
+    if (gtls_conn_revocation_wanted(e, &wants, &count) != GTLS_OK) die("the wants after a resume");
+    if (count != 0 && suspensions[end] > 1) die("suspended a third time");
+    for (size_t i = 0; i < count; i++) {
+      if (wants[i].max_ocsp_bytes != 0 || wants[i].request != NULL) die("a second suspension asked for OCSP");
+    }
     if (end == 1 && !messages) {
       unsigned char rd[512];
       size_t got = 0;

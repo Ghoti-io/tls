@@ -908,6 +908,21 @@ TEST_P(ClientFetch, TheSecondSuspensionNeedsBudgetLeft) {
   EXPECT_GT(once, 0u) << "a budget the first resume spends";
 }
 
+/* The report counts the signatures every run verified, the first run's too:
+ * here the one over the root's list, before anything is fetched. */
+TEST_P(ClientFetch, TheReportCountsEveryRun) {
+  Fx t(GetParam());
+  t.store.crl(revb::crl("root", 1, {}));
+  t.f.ocsp[kOcspUrl] = unusable(Unusable::BadSignature, t.k.inter, t.k.leaf);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 1u) << "the leaf alone";
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  ASSERT_EQ(Fetcher::wanted(t.C()), 1u);
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  ASSERT_TRUE(t.p->connected()) << t.why();
+  EXPECT_EQ(report_of(t.C()).checks, 4u);
+}
+
 /* The answers of both suspensions count against what the connection holds. */
 TEST_P(ClientFetch, TheAnswersOfBothSuspensionsAreBoundedTogether) {
   Fx t(GetParam());
