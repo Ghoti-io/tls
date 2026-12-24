@@ -413,6 +413,11 @@ TEST_P(ClientFetch, AFetchedAnswerIsBoundToItsRequestsNonce) {
     ASSERT_NE(w[0].nonce, nullptr);
     EXPECT_EQ(w[0].nonce_len, static_cast<size_t>(GCERT_OCSP_NONCE_LEN));
     ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    if (c == 0 || c == 2) {
+      /* The answer is of no use, so the CRL is asked for, and there is none. */
+      ASSERT_EQ(Fetcher::wanted(t.C()), 1u) << t.why();
+      ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    }
     GTLS_RevocationReport r = report_of(t.C());
     if (c == 1) {
       /* Without require_nonce an answer that carries none is judged by its times. */
@@ -423,7 +428,7 @@ TEST_P(ClientFetch, AFetchedAnswerIsBoundToItsRequestsNonce) {
     } else {
       EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
       EXPECT_EQ(r.outcome[0].reason, GCERT_REVOCATION_NONCE);
-      EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_ANSWERED);
+      EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE);
       EXPECT_EQ(store_entries(t.store.store), 1u) << "only the root's CRL was stored";
     }
   }
@@ -721,10 +726,10 @@ TEST_P(ClientFetch, AResumedSessionFetchesNothing) {
   EXPECT_EQ(t.f.log.size(), logged);
 }
 
-/* The rerun decides once: an answer that leaves something more to fetch (a
- * delegated responder's answer, whose responder's own status nothing
- * gives) does not suspend again; what it leaves is unchecked. */
-TEST_P(ClientFetch, AHandshakeSuspendsAtMostOnce) {
+/* At most two suspensions: the second asks for the CRL of a certificate whose
+ * OCSP answer (here, a delegated responder's, whose own status nothing gives)
+ * left it unchecked, and what that leaves is unchecked. */
+TEST_P(ClientFetch, AHandshakeSuspendsAtMostTwice) {
   Fx t(GetParam());
   CertSpec rs;
   rs.subject = "responder";
@@ -746,12 +751,181 @@ TEST_P(ClientFetch, AHandshakeSuspendsAtMostOnce) {
   ASSERT_EQ(t.go(), GTLS_OK);
   ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
   ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+  ASSERT_EQ(Fetcher::wanted(t.C()), 1u) << "once more, for the leaf's CRL";
+  ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
   EXPECT_EQ(Fetcher::wanted(t.C()), 0u) << "not suspended again";
   ASSERT_TRUE(t.p->connected()) << t.why();
   GTLS_RevocationReport r = report_of(t.C());
   EXPECT_EQ(r.outcome[0].status, GCERT_OUTCOME_UNCHECKED);
-  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_ANSWERED);
+  EXPECT_EQ(r.outcome[0].fetched, GTLS_FETCH_UNAVAILABLE) << "what became of the later want";
   EXPECT_EQ(r.summary, GTLS_REVOCATION_PARTLY);
+}
+
+/* What a fetched OCSP answer for the leaf can be that leaves it unchecked. */
+enum class Unusable { BadSignature, UnknownStatus, ResponderUnchecked, OwnKey };
+
+Fetcher::Responder unusable(Unusable how, const Bytes & inter, const Bytes & leaf) {
+  return [how, inter, leaf](const GTLS_RevocationWant & w) {
+    const Bytes cert(w.cert, w.cert + w.cert_len);
+    if (how == Unusable::OwnKey) {
+      return own_answer(inter, cert);
+    }
+    if (how == Unusable::ResponderUnchecked) {
+      CertSpec rs;
+      rs.subject = "responder";
+      rs.issuer = "inter";
+      rs.key_tag = 8;
+      rs.signer_tag = 2;
+      rs.serial = 11;
+      rs.extra_exts = {revb::ocsp_signing_ext(), revb::cdp_ext({"http://crl.test/elsewhere.crl"})};
+      revb::Response resp;
+      resp.responder_name = "responder";
+      resp.signer_tag = 8;
+      resp.certs = {make_cert(rs)};
+      resp.singles.push_back(revb::single_for(inter, cert));
+      return revb::build(resp);
+    }
+    return revb::ocsp(inter, "inter", how == Unusable::BadSignature ? 9 : 2, cert,
+        how == Unusable::UnknownStatus ? GCERT_OCSP_UNKNOWN : GCERT_OCSP_GOOD);
+  };
+}
+
+/* An OCSP answer the check cannot use is followed by a fetch of the CRL in the
+ * same handshake, hard or soft: a second suspension, for the leaf's CRL alone,
+ * with no request and taking no OCSP answer. What the first one fetched still
+ * counts, with a store or without. */
+TEST_P(ClientFetch, AnUnusableOcspAnswerIsFollowedByTheCrl) {
+  enum Crl { kClean, kRevoked, kNone };
+  for (Unusable how : {Unusable::BadSignature, Unusable::UnknownStatus, Unusable::ResponderUnchecked,
+           Unusable::OwnKey}) {
+    for (int hard = 0; hard < 2; hard++) {
+      for (Crl crl : {kClean, kRevoked, kNone}) {
+        for (int stored = 0; stored < 2; stored++) {
+          SCOPED_TRACE(::testing::Message() << "how " << static_cast<int>(how) << " hard " << hard
+              << " crl " << crl << " stored " << stored);
+          Fx t(GetParam(), false, how == Unusable::OwnKey ? self_answering() : FetchPki());
+          t.checker().revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+          if (!stored) {
+            t.checker().revocation_store = nullptr;
+          }
+          t.f.ocsp[kOcspUrl] = unusable(how, t.k.inter, t.k.leaf);
+          if (crl == kRevoked) {
+            t.f.crl[kInterCrl] = revb::crl("inter", 2, {revb::serial_of(t.k.leaf)});
+          }
+          if (crl == kNone) {
+            t.f.failing = {kInterCrl};
+          }
+          ASSERT_EQ(t.go(), GTLS_OK);
+          ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+          ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+          std::vector<GTLS_RevocationWant> w = Fetcher::wants_of(t.C());
+          ASSERT_EQ(w.size(), 1u) << t.why();
+          EXPECT_FALSE(t.p->connected());
+          EXPECT_EQ(report_of(t.C()).summary, GTLS_REVOCATION_NOT_RUN) << "nothing is decided yet";
+          EXPECT_EQ(w[0].position, 0u);
+          EXPECT_EQ(w[0].depth, 0);
+          EXPECT_EQ(Bytes(w[0].cert, w[0].cert + w[0].cert_len), t.k.leaf);
+          EXPECT_EQ(w[0].request, nullptr);
+          EXPECT_EQ(w[0].request_len, 0u);
+          EXPECT_EQ(w[0].nonce, nullptr);
+          EXPECT_EQ(w[0].max_ocsp_bytes, 0u);
+          EXPECT_EQ(w[0].state, GTLS_FETCH_NONE);
+          ASSERT_EQ(w[0].url_count, 1u);
+          EXPECT_EQ(w[0].urls[0].kind, GCERT_URL_CRL);
+          EXPECT_EQ(std::string(w[0].urls[0].url, w[0].urls[0].len), kInterCrl);
+          const Bytes late = revb::ocsp(t.k.inter, "inter", 2, t.k.leaf);
+          EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, late.data(), late.size()),
+              GTLS_ERR_INVALID);
+          EXPECT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_ERR_INVALID) << "a want is open";
+          const GTLS_Result r = t.fetch_and_resume(t.C());
+          EXPECT_EQ(Fetcher::wanted(t.C()), 0u) << "there is no third";
+          const GTLS_RevocationReport rep = report_of(t.C());
+          EXPECT_EQ(rep.outcome[0].fetched, crl == kNone ? GTLS_FETCH_UNAVAILABLE : GTLS_FETCH_ANSWERED);
+          if (crl == kRevoked) {
+            EXPECT_EQ(r, GTLS_ERR_CERT_REVOKED);
+            expect_failed(t.C(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+          } else if (crl == kNone && hard) {
+            EXPECT_EQ(r, GTLS_ERR_CERT_UNCHECKED);
+            expect_failed(t.C(), GTLS_ERR_CERT_UNCHECKED, GTLS_ALERT_CERTIFICATE_UNKNOWN);
+          } else {
+            EXPECT_EQ(r, GTLS_OK);
+            ASSERT_TRUE(t.p->connected()) << t.why();
+            EXPECT_EQ(rep.outcome[0].status, crl == kClean ? GCERT_OUTCOME_GOOD : GCERT_OUTCOME_UNCHECKED);
+            EXPECT_EQ(rep.outcome[1].status, GCERT_OUTCOME_GOOD) << "the first suspension's answer";
+          }
+        }
+      }
+    }
+  }
+}
+
+/* No second suspension when there is nothing to add: the leaf names no CRL,
+ * the want was answered with the CRL, or nothing answered it. */
+TEST_P(ClientFetch, NoSecondSuspensionWithoutAnOcspAnswerAndACrl) {
+  for (int which = 0; which < 3; which++) {
+    SCOPED_TRACE(which);
+    Fx t(GetParam(), false, which == 0 ? FetchPki({revb::aia_ext({kOcspUrl})}) : FetchPki());
+    if (which == 0) {
+      t.f.ocsp[kOcspUrl] = unusable(Unusable::BadSignature, t.k.inter, t.k.leaf);
+    } else if (which == 1) {
+      t.f.ocsp.clear();
+      t.f.crl[kInterCrl] = revb::crl("inter", 9, {});   /* not the intermediate's signature */
+    } else {
+      t.f.ocsp.clear();
+      t.f.failing = {kInterCrl};
+    }
+    ASSERT_EQ(t.go(), GTLS_OK);
+    ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+    ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    EXPECT_EQ(Fetcher::wanted(t.C()), 0u);
+    ASSERT_TRUE(t.p->connected()) << t.why();
+    EXPECT_EQ(report_of(t.C()).outcome[0].status, GCERT_OUTCOME_UNCHECKED);
+  }
+}
+
+/* The second suspension has what the first run left of the budget, and there is
+ * none when nothing is left. */
+TEST_P(ClientFetch, TheSecondSuspensionNeedsBudgetLeft) {
+  unsigned twice = 0;
+  unsigned once = 0;
+  for (uint32_t budget = 1; budget <= 16; budget++) {
+    SCOPED_TRACE(budget);
+    Fx t(GetParam());
+    t.p->climits.max_revocation_checks = budget;
+    t.f.ocsp[kOcspUrl] = unusable(Unusable::BadSignature, t.k.inter, t.k.leaf);
+    ASSERT_EQ(t.go(), GTLS_OK);
+    unsigned rounds = 0;
+    while (Fetcher::wanted(t.C()) != 0 && rounds < 4) {
+      rounds++;
+      ASSERT_EQ(t.fetch_and_resume(t.C()), GTLS_OK) << t.why();
+    }
+    EXPECT_LE(rounds, 2u);
+    EXPECT_LE(report_of(t.C()).checks, budget);
+    twice += rounds == 2;
+    once += rounds == 1;
+  }
+  EXPECT_GT(twice, 0u);
+  EXPECT_GT(once, 0u) << "a budget the first resume spends";
+}
+
+/* The answers of both suspensions count against what the connection holds. */
+TEST_P(ClientFetch, TheAnswersOfBothSuspensionsAreBoundedTogether) {
+  Fx t(GetParam());
+  const Bytes bad = revb::ocsp(t.k.inter, "inter", 9, t.k.leaf);
+  const Bytes root = revb::crl("root", 1, {});
+  const Bytes crl = revb::crl("inter", 2, {});
+  t.p->climits.max_revocation_answer_bytes = static_cast<uint32_t>(bad.size() + root.size() + crl.size() - 1u);
+  ASSERT_EQ(t.go(), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 2u);
+  ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_OCSP, bad.data(), bad.size()), GTLS_OK);
+  ASSERT_EQ(gtls_conn_revocation_answer(t.C(), 1, GCERT_EVIDENCE_CRL, root.data(), root.size()), GTLS_OK);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
+  ASSERT_EQ(Fetcher::wanted(t.C()), 1u);
+  EXPECT_EQ(gtls_conn_revocation_answer(t.C(), 0, GCERT_EVIDENCE_CRL, crl.data(), crl.size()),
+      GTLS_ERR_LIMIT);
+  ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
+  t.run();
+  ASSERT_TRUE(t.p->connected()) << t.why();
 }
 
 /* A must-staple leaf without a staple refuses at once under fetching too:
@@ -769,6 +943,34 @@ TEST_P(ClientFetch, AMustStapleLeafWithoutAStapleRefusesWithoutSuspending) {
 class ServerFetch : public ::testing::TestWithParam<Way> {};
 INSTANTIATE_TEST_SUITE_P(Ways, ServerFetch,
     ::testing::Values(Way::Tls13, Way::Message, Way::Tls12), way_name);
+
+/* A server's check of its client does the same. */
+TEST_P(ServerFetch, AnUnusableOcspAnswerIsFollowedByTheCrl) {
+  for (int revoked = 0; revoked < 2; revoked++) {
+    for (int hard = 0; hard < 2; hard++) {
+      SCOPED_TRACE(::testing::Message() << "revoked " << revoked << " hard " << hard);
+      Fx t(GetParam(), true);
+      t.checker(true).revocation_mode = hard ? GTLS_REVOCATION_HARD : GTLS_REVOCATION_SOFT;
+      t.f.ocsp[kOcspUrl] = unusable(Unusable::BadSignature, t.k.inter, t.k.client);
+      if (revoked) {
+        t.f.crl[kInterCrl] = revb::crl("inter", 2, {revb::serial_of(t.k.client)});
+      }
+      ASSERT_EQ(t.go(), GTLS_OK);
+      ASSERT_EQ(Fetcher::wanted(t.S()), 2u) << t.why();
+      ASSERT_EQ(t.fetch_and_resume(t.S()), GTLS_OK) << t.why();
+      ASSERT_EQ(Fetcher::wanted(t.S()), 1u) << t.why();
+      const GTLS_Result r = t.fetch_and_resume(t.S());
+      if (revoked) {
+        EXPECT_EQ(r, GTLS_ERR_CERT_REVOKED);
+        expect_failed(t.S(), GTLS_ERR_CERT_REVOKED, GTLS_ALERT_CERTIFICATE_REVOKED);
+      } else {
+        EXPECT_EQ(r, GTLS_OK);
+        ASSERT_TRUE(t.p->connected()) << t.why();
+        EXPECT_EQ(report_of(t.S()).outcome[0].status, GCERT_OUTCOME_GOOD);
+      }
+    }
+  }
+}
 
 /* A server that asks for client certificates suspends after the client's
  * Finished, asks for the client's leaf and intermediate, and sends nothing
@@ -1425,6 +1627,8 @@ TEST(ClientFetchScripted, EveryWantIsAboutAPathCertificateAndNeverTheAnchor) {
  * leaves its want open and the connection suspended, and nothing leaks,
  * freed suspended or failed. */
 TEST(FetchAllocation, FailingEachAllocationAcrossSuspendAnswerAndResumeLeaksNothing) {
+  for (int twice = 0; twice < 2; twice++) {
+  SCOPED_TRACE(twice);
   bool completed = false;
   int in_answer = 0;
   int in_resume = 0;
@@ -1433,6 +1637,9 @@ TEST(FetchAllocation, FailingEachAllocationAcrossSuspendAnswerAndResumeLeaksNoth
     TestAlloc alloc;
     {
       Scripted t;
+      if (twice) {
+        t.f.ocsp[kOcspUrl] = unusable(Unusable::BadSignature, t.k.inter, t.k.leaf);
+      }
       revb::Store store;
       t.w.cfg.revocation_store = store.store;
       t.w.cfg.trust = t.w.trust->store;
@@ -1447,7 +1654,7 @@ TEST(FetchAllocation, FailingEachAllocationAcrossSuspendAnswerAndResumeLeaksNoth
         SimServer server(t.o);
         r = t.w.run(server);
       }
-      if (r == GTLS_OK && Fetcher::wanted(t.w.conn) != 0) {
+      while (r == GTLS_OK && Fetcher::wanted(t.w.conn) != 0) {
         suspended++;
         t.f.fetch(t.w.conn);
         bool oom = false;
@@ -1481,6 +1688,7 @@ TEST(FetchAllocation, FailingEachAllocationAcrossSuspendAnswerAndResumeLeaksNoth
   EXPECT_GT(suspended, 10);
   EXPECT_GE(in_answer, 1) << "the sweep failed an answer's copy";
   EXPECT_GE(in_resume, 3) << "the sweep reached inside the resume";
+  }
 }
 
 }  // namespace

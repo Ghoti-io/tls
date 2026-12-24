@@ -442,7 +442,7 @@ typedef struct GTLS_RevocationOutcome {
   /**
    * What became of the fetch the handshake asked for about this certificate
    * (a depth-0 ::GTLS_RevocationWant), when it suspended: answered, or
-   * unavailable. An answer that was usable shows as @p source
+   * unavailable; after a second suspension about it, the second want's. An answer that was usable shows as @p source
    * ::GCERT_SOURCE_FETCHED; one marked unavailable leaves the certificate as
    * the rest of its evidence left it, unchecked when there was none.
    */

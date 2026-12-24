@@ -46,9 +46,11 @@
  * leaf and the anchor, which is what the path check takes. */
 #define REV_PATH_MAX (GCERT_X509_CHAIN_MAX + 2u)
 /* What a check can name to fetch: three for each certificate but the anchor
- * (GCERT_RevocationResult::targets), and as many answers back. */
+ * (GCERT_RevocationResult::targets), and as many answers back. A second
+ * suspension asks for fewer, and the last check takes the answers of both. */
 #define REV_WANTS_MAX (3u * (REV_PATH_MAX - 1u))
-_Static_assert(REV_WANTS_MAX <= GCERT_REVOCATION_ANSWERS_MAX, "every want's answer can be passed back");
+#define REV_ANSWERS_MAX (2u * REV_WANTS_MAX)
+_Static_assert(REV_ANSWERS_MAX <= GCERT_REVOCATION_ANSWERS_MAX, "every want's answer can be passed back");
 
 _Static_assert(REV_PATH_MAX <= GTLS_REVOCATION_OUTCOMES_MAX, "a path fits the report");
 
@@ -526,15 +528,16 @@ typedef struct RevAnswer {
 
 /**
  * A handshake suspended for revocation evidence (GTLS_Conn::rev_wait). The
- * wants point into the first check's result, which owns each target's
- * certificate, request, nonce and URLs, and into the connection's kept
- * chain and the trust store (the issuers); the URLs are this library's
+ * wants point into the result of the check that asked, which owns each
+ * target's certificate, request, nonce and URLs, and into the connection's
+ * kept chain and the trust store (the issuers); the URLs are this library's
  * copies of the result's, with its own judgment of what is fetchable.
  */
 struct GTLS_RevWait {
   unsigned cont;                       /* GTLS_REV_*: how the handshake goes on */
-  GCERT_RevocationResult * first;      /* the first check's result */
-  uint32_t first_checks;               /* what it spent */
+  GCERT_RevocationResult * asked;      /* the result of the check that asked */
+  uint32_t spent;                      /* what that check and those before it spent */
+  struct GTLS_RevWait * earlier;       /* the first suspension, when this is the second */
   GTLS_RevocationWant * want;
   RevAnswer * answer;
   size_t count;
@@ -551,7 +554,8 @@ static void rev_wait_free(GTLS_Conn * c, struct GTLS_RevWait * w) {
   if (w == NULL) {
     return;
   }
-  gcert_revocation_result_free(w->first); /* wipes the certificates it copied */
+  rev_wait_free(c, w->earlier);
+  gcert_revocation_result_free(w->asked); /* wipes the certificates it copied */
   if (w->answer != NULL) {
     for (i = 0; i < w->count; i++) {
       if (w->answer[i].der != NULL) {
@@ -695,15 +699,65 @@ static int http_url(const char * url, size_t len) {
   return 1;
 }
 
+/** 1 for a URL that serves a CRL, complete or delta. */
+static int crl_url(const GCERT_RevocationUrl * url) {
+  return url->kind == GCERT_URL_CRL || url->kind == GCERT_URL_DELTA_CRL;
+}
+
 /**
- * The wants from @p r into @p *out, which then holds @p r. On failure nothing
- * is kept and @p r is still the caller's.
+ * Whether @p t, which the check after @p earlier's answers names, is asked for
+ * in a second suspension: a path certificate that an OCSP answer was fetched
+ * for, still left unchecked, with somewhere to get its CRL.
+ */
+static int follow_up(const struct GTLS_RevWait * earlier, const GCERT_RevocationResult * r,
+    const GCERT_RevocationTarget * t) {
+  size_t i;
+  size_t k;
+
+  if (t->depth != 0 || t->position >= r->outcome_count ||
+      r->outcomes[t->position].status == GCERT_OUTCOME_GOOD ||
+      r->outcomes[t->position].status == GCERT_OUTCOME_REVOKED) {
+    return 0;
+  }
+  for (i = 0; i < earlier->count; i++) {
+    if (earlier->want[i].depth == 0 && earlier->want[i].position == t->position &&
+        earlier->want[i].state == GTLS_FETCH_ANSWERED &&
+        earlier->answer[i].kind == GCERT_EVIDENCE_OCSP) {
+      for (k = 0; k < t->url_count; k++) {
+        if (crl_url(&t->urls[k])) {
+          return 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/** How many of @p r's targets a second suspension after @p w would ask for. */
+static size_t follow_ups(const struct GTLS_RevWait * w, const GCERT_RevocationResult * r) {
+  size_t n = 0;
+  size_t i;
+
+  for (i = 0; i < r->target_count; i++) {
+    n += (size_t)follow_up(w, r, &r->targets[i]);
+  }
+  return n;
+}
+
+/**
+ * The wants from @p r into @p *out, which then holds @p r. After a suspension,
+ * @p earlier, only the follow-ups, with their CRL URLs and no request;
+ * @p earlier is the caller's until the caller links it. On failure nothing is
+ * kept and @p r is still the caller's.
  */
 static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
-    unsigned cont, const unsigned char * msg, size_t msg_len, struct GTLS_RevWait ** out) {
+    unsigned cont, const unsigned char * msg, size_t msg_len, const struct GTLS_RevWait * earlier,
+    struct GTLS_RevWait ** out) {
   struct GTLS_RevWait * w;
+  size_t count = 0;
   size_t urls = 0;
   size_t u = 0;
+  size_t n = 0;
   size_t i;
   size_t k;
 
@@ -713,14 +767,20 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
     return GTLS_ERR_INTERNAL;
   }
   for (i = 0; i < r->target_count; i++) {
-    urls += r->targets[i].url_count;
+    if (earlier != NULL && !follow_up(earlier, r, &r->targets[i])) {
+      continue;
+    }
+    count++;
+    for (k = 0; k < r->targets[i].url_count; k++) {
+      urls += earlier == NULL || crl_url(&r->targets[i].urls[k]);
+    }
   }
   w = gcu_allocator_calloc(c->allocator, 1, sizeof *w);
   if (w == NULL) {
     return GTLS_ERR_OOM;
   }
   w->cont = cont;
-  w->count = r->target_count;
+  w->count = count;
   w->url_count = urls;
   w->want = gcu_allocator_calloc(c->allocator, w->count, sizeof *w->want);
   w->answer = gcu_allocator_calloc(c->allocator, w->count, sizeof *w->answer);
@@ -732,7 +792,7 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
   }
   if (w->want == NULL || w->answer == NULL || (urls != 0 && w->urls == NULL) ||
       (msg_len != 0 && w->msg == NULL)) {
-    rev_wait_free(c, w); /* w->first is NULL: r stays the caller's */
+    rev_wait_free(c, w); /* w->asked is NULL: r stays the caller's */
     return GTLS_ERR_OOM;
   }
   if (msg_len != 0) {
@@ -741,7 +801,13 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
   }
   for (i = 0; i < r->target_count; i++) {
     const GCERT_RevocationTarget * t = &r->targets[i];
-    GTLS_RevocationWant * want = &w->want[i];
+    GTLS_RevocationWant * want;
+    size_t first_url = u;
+
+    if (earlier != NULL && !follow_up(earlier, r, t)) {
+      continue;
+    }
+    want = &w->want[n++];
 
     /* The check names nothing about the anchor, and nothing past it. */
     if (t->position + 1u >= p->n || (t->depth != 0 && t->depth != 1)) {
@@ -754,15 +820,18 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
     want->cert_len = t->cert_len;
     want->issuer = t->issuer;
     want->issuer_len = t->issuer_len;
-    want->request = t->depth == 0 ? t->request : NULL;
+    /* A follow-up is for a CRL: what OCSP had to say has been heard. */
+    want->request = t->depth == 0 && earlier == NULL ? t->request : NULL;
     want->request_len = want->request != NULL ? t->request_len : 0;
-    want->nonce = t->nonce;
-    want->nonce_len = t->nonce != NULL ? t->nonce_len : 0;
-    want->urls = t->url_count != 0 ? &w->urls[u] : NULL;
-    want->url_count = t->url_count;
+    want->nonce = earlier == NULL ? t->nonce : NULL;
+    want->nonce_len = want->nonce != NULL ? t->nonce_len : 0;
     for (k = 0; k < t->url_count; k++) {
-      GTLS_RevocationUrl * url = &w->urls[u++];
+      GTLS_RevocationUrl * url;
 
+      if (earlier != NULL && !crl_url(&t->urls[k])) {
+        continue;
+      }
+      url = &w->urls[u++];
       url->kind = t->urls[k].kind;
       url->url = t->urls[k].url;
       url->len = t->urls[k].len;
@@ -771,15 +840,17 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
        * its own. */
       url->fetchable = t->urls[k].fetchable && http_url(url->url, url->len);
     }
-    want->max_ocsp_bytes = t->depth == 0 ? c->limits.max_status_response_bytes : 0;
+    want->url_count = u - first_url;
+    want->urls = want->url_count != 0 ? &w->urls[first_url] : NULL;
+    want->max_ocsp_bytes = t->depth == 0 && earlier == NULL ? c->limits.max_status_response_bytes : 0;
     want->max_crl_bytes = c->context->has_revocation_limits &&
             c->context->revocation_limits.max_crl_bytes != 0
         ? c->context->revocation_limits.max_crl_bytes
         : GCERT_CRL_BYTES_DEFAULT;
     want->state = GTLS_FETCH_NONE;
   }
-  w->first = r;
-  w->first_checks = r->checks;
+  w->asked = r;
+  w->spent = r->checks + (earlier != NULL ? earlier->spent : 0);
   *out = w;
   return GTLS_OK;
 }
@@ -787,7 +858,7 @@ static GTLS_Result rev_wait_new(GTLS_Conn * c, const RevPath * p, GCERT_Revocati
 /** Suspend, with the wants from @p r; as rev_wait_new on failure. */
 static GTLS_Result rev_suspend(GTLS_Conn * c, const RevPath * p, GCERT_RevocationResult * r,
     unsigned cont, const unsigned char * msg, size_t msg_len) {
-  return rev_wait_new(c, p, r, cont, msg, msg_len, &c->rev_wait);
+  return rev_wait_new(c, p, r, cont, msg, msg_len, NULL, &c->rev_wait);
 }
 
 /**
@@ -812,7 +883,7 @@ static int rev_keep_refresh(GTLS_Conn * c, const RevPath * p, GCERT_RevocationRe
   }
   rev_wait_free(c, c->rev_refresh);
   c->rev_refresh = NULL;
-  return rev_wait_new(c, p, r, 0, NULL, 0, &c->rev_refresh) == GTLS_OK;
+  return rev_wait_new(c, p, r, 0, NULL, 0, NULL, &c->rev_refresh) == GTLS_OK;
 }
 
 /** 1 when the budget left some certificate of @p r unchecked. */
@@ -918,7 +989,8 @@ GTLS_Result gtls_conn_revocation_refresh(const GTLS_Conn * c,
 
 /** Is @p der, of @p kind, something @p want could have for an answer? */
 static int may_answer(const GTLS_RevocationWant * want, unsigned kind, const void * der, size_t len) {
-  return (kind == GCERT_EVIDENCE_CRL || (kind == GCERT_EVIDENCE_OCSP && want->depth == 0)) &&
+  return (kind == GCERT_EVIDENCE_CRL ||
+             (kind == GCERT_EVIDENCE_OCSP && want->max_ocsp_bytes != 0)) &&
       der != NULL && len != 0;
 }
 
@@ -1080,7 +1152,8 @@ static GTLS_Result replay_held_msg(GTLS_Conn * c, int64_t now) {
 
 GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
   struct GTLS_RevWait * w;
-  GCERT_RevocationAnswer fetched[REV_WANTS_MAX];
+  GCERT_RevocationAnswer fetched[REV_ANSWERS_MAX];
+  const struct GTLS_RevWait * from[2];
   size_t fetched_count = 0;
   RevPath p;
   GCERT_RevocationResult * r = NULL;
@@ -1091,6 +1164,7 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
   unsigned char * msg;
   size_t msg_len;
   size_t i;
+  size_t k;
 
   if (c == NULL) {
     return GTLS_ERR_INVALID;
@@ -1107,40 +1181,79 @@ GTLS_Result gtls_conn_revocation_resume(GTLS_Conn * c, int64_t now) {
       return GTLS_ERR_INVALID; /* every want is answered or given up first */
     }
   }
-  for (i = 0; i < w->count; i++) {
-    if (w->want[i].state == GTLS_FETCH_ANSWERED) {
-      GCERT_RevocationAnswer * a = &fetched[fetched_count++];
+  /* The first suspension's answers count again beside the second's. */
+  from[0] = w->earlier;
+  from[1] = w;
+  for (k = 0; k < 2; k++) {
+    const struct GTLS_RevWait * s = from[k];
 
-      a->position = w->want[i].position;
-      a->kind = w->answer[i].kind;
-      a->der = w->answer[i].der;
-      a->len = w->answer[i].len;
-      /* Bound to the request it answers: an OCSP response must echo the
-       * nonce its want's request carried. */
-      a->nonce = a->kind == GCERT_EVIDENCE_OCSP ? w->want[i].nonce : NULL;
-      a->nonce_len = a->nonce != NULL ? w->want[i].nonce_len : 0;
+    for (i = 0; s != NULL && i < s->count; i++) {
+      if (s->want[i].state == GTLS_FETCH_ANSWERED) {
+        GCERT_RevocationAnswer * a = &fetched[fetched_count++];
+
+        a->position = s->want[i].position;
+        a->kind = s->answer[i].kind;
+        a->der = s->answer[i].der;
+        a->len = s->answer[i].len;
+        /* Bound to the request it answers: an OCSP response must echo the
+         * nonce its want's request carried. */
+        a->nonce = a->kind == GCERT_EVIDENCE_OCSP ? s->want[i].nonce : NULL;
+        a->nonce_len = a->nonce != NULL ? s->want[i].nonce_len : 0;
+      }
     }
   }
   result = rev_path(c, &p, now);
   if (result == GTLS_OK) {
     result = rev_run(c, &p, fetched, fetched_count,
-        c->limits.max_revocation_checks - w->first_checks, now, &r);
+        c->limits.max_revocation_checks - w->spent, now, &r);
   }
   if (result == GTLS_OK) {
+    int may_suspend;
+    int decided;
+
     report = c->revocation;
     memset(report, 0, sizeof *report);
-    if (rev_judge(c, &p, r, 0, &result, &alert) == REV_GO_ON) {
+    /* Once more, for the CRL of a certificate whose fetched OCSP answer left
+     * it unchecked; and only with budget left, as for the first suspension. */
+    may_suspend = w->earlier == NULL &&
+        r->checks < c->limits.max_revocation_checks - w->spent && !budget_cut(r) &&
+        follow_ups(w, r) != 0;
+    decided = rev_judge(c, &p, r, may_suspend, &result, &alert);
+    if (decided == REV_SUSPEND) {
+      struct GTLS_RevWait * next = NULL;
+
+      memset(report, 0, sizeof *report);
+      result = rev_wait_new(c, &p, r, w->cont, NULL, 0, w, &next);
+      if (result == GTLS_OK) {
+        next->msg = w->msg;
+        next->msg_len = w->msg_len;
+        w->msg = NULL;
+        w->msg_len = 0;
+        next->answer_bytes = w->answer_bytes;
+        next->earlier = w;
+        c->rev_wait = next;
+        rev_path_free(c, &p);
+        return GTLS_OK;
+      }
+      alert = GTLS_ALERT_NONE;
+    }
+    if (decided == REV_GO_ON) {
       rev_seal(c, &p, report, now);
     }
-    report->checks = w->first_checks + r->checks;
+    report->checks = w->spent + r->checks;
     report->not_stored = r->not_stored;
-    for (i = 0; i < w->count; i++) {
-      GTLS_RevocationOutcome * o = &report->outcome[w->want[i].position];
+    /* The later want about a certificate says what became of it. */
+    for (k = 0; k < 2; k++) {
+      const struct GTLS_RevWait * s = from[k];
 
-      if (w->want[i].depth == 0) {
-        o->fetched = w->want[i].state;
-      } else {
-        o->fetched_signer = w->want[i].state;
+      for (i = 0; s != NULL && i < s->count; i++) {
+        GTLS_RevocationOutcome * o = &report->outcome[s->want[i].position];
+
+        if (s->want[i].depth == 0) {
+          o->fetched = s->want[i].state;
+        } else {
+          o->fetched_signer = s->want[i].state;
+        }
       }
     }
     if (result != GTLS_OK && rev_keep_refresh(c, &p, r)) {

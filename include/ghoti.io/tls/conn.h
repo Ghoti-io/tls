@@ -557,7 +557,7 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  * unsatisfactory; what to fetch when the revocation rests on expired evidence
  * is ::gtls_conn_revocation_refresh's to say), when the check names nothing to fetch, or when the
  * budget (::GTLS_Limits::max_revocation_checks) is spent or cut a
- * certificate short; and at most once per handshake. A must-staple leaf
+ * certificate short; and once per handshake, or twice (below). A must-staple leaf
  * whose staple waits on its delegated responder's own status does suspend:
  * the responder's status is fetched (a depth-1 want), and settles whether
  * the staple satisfies must-staple.
@@ -596,7 +596,18 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  *   want is answered or unavailable. The check runs again with the answers
  *   as fetched evidence, judged as everything else is (an answer is never
  *   trusted for having been fetched), and the usable ones are added to
- *   ::GTLS_ContextConfig::revocation_store. Its verdict is final: what the
+ *   ::GTLS_ContextConfig::revocation_store.
+ * - **It may suspend once more, for CRLs.** When a want of depth 0 was
+ *   answered with an OCSP response that left its certificate unchecked, and
+ *   the certificate names a CRL, the handshake stays suspended and
+ *   ::gtls_conn_revocation_wanted reports new wants: those certificates, with
+ *   their CRL URLs only, no request and no OCSP answer taken. The wants of
+ *   before are gone. So **look at the wants again after every resume**, and
+ *   fetch and resume while the count is nonzero; ::GTLS_OK from the resume
+ *   does not by itself say that the check is over. There is no third
+ *   suspension, and none when a revocation or a staple already refuses, or
+ *   the budget is spent.
+ * - **The last resume's verdict is final:** what the
  *   answers leave undecided is what ::GTLS_ContextConfig::revocation_mode
  *   says, and a certificate whose answer would need a further fetch is left
  *   unchecked. Then ::GTLS_ContextConfig::peer_policy runs, the handshake
@@ -604,9 +615,11 @@ GTLS_API GTLS_Result gtls_conn_revocation(const GTLS_Conn * conn, GTLS_Revocatio
  *   marks every want unavailable and resumes, or frees the connection
  *   (::gtls_conn_free releases everything the suspension holds).
  *
- * The two runs together spend at most ::GTLS_Limits::max_revocation_checks.
- * ::gtls_conn_revocation reports the second, with what became of each want
- * (::GTLS_RevocationOutcome::fetched and ::GTLS_RevocationOutcome::fetched_signer).
+ * The runs together spend at most ::GTLS_Limits::max_revocation_checks.
+ * ::gtls_conn_revocation reports the last, with what became of the latest want
+ * about each certificate (::GTLS_RevocationOutcome::fetched and
+ * ::GTLS_RevocationOutcome::fetched_signer). The answers of both suspensions
+ * count against ::GTLS_Limits::max_revocation_answer_bytes.
  *
  * The resume processes everything held: under the stream interface the
  * application data in it may fill the application buffer past
@@ -660,7 +673,9 @@ typedef struct GTLS_RevocationUrl {
  * check reported, or behind a pending staple even when other evidence
  * decided the certificate) or a CRL's issuer,
  * whose own revocation was left unchecked: its CRL URLs only, never an OCSP
- * request, and never anything deeper. Every pointer is the connection's, valid until the
+ * request, and never anything deeper. **The wants of a second suspension** (see
+ * above) are of depth 0, with CRL URLs only, no request, no nonce and a
+ * @p max_ocsp_bytes of 0. Every pointer is the connection's, valid until the
  * handshake resumes, fails or the connection is freed.
  */
 typedef struct GTLS_RevocationWant {
@@ -814,7 +829,8 @@ GTLS_API GTLS_Result gtls_conn_revocation_unavailable(GTLS_Conn * conn, size_t i
  * what was held while suspended. Afterwards the caller collects output and
  * reads as after any feed.
  *
- * @return ::GTLS_OK (the handshake went on; it may have completed); the
+ * @return ::GTLS_OK (the handshake went on; it may have completed; or it is
+ *   suspended again, which ::gtls_conn_revocation_wanted tells); the
  *   result the check, the policy or the held bytes failed the connection
  *   with; ::GTLS_ERR_FAILED on a failed connection; or ::GTLS_ERR_INVALID
  *   (a NULL @p conn, a handshake not suspended, or a want still open, in

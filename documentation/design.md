@@ -1222,9 +1222,22 @@ deciding. A revocation or an unsatisfactory staple the local evidence
 already shows refuses at once. No fetched answer could undo either, but for a
 revocation on stale evidence, which stands until that evidence has been
 replaced (above, under "What to refresh"). So does a revocation the budget left
-unread, and a must-staple leaf with no staple at all. A handshake suspends at
-most once: the rerun decides, and what it would want fetched next is left
-unchecked.
+unread, and a must-staple leaf with no staple at all.
+
+*A second suspension, for CRLs.* A want offers its OCSP URL first, and a
+caller takes the first thing that answers, so what an OCSP responder says
+decides whether its CRL was ever fetched. A response the check cannot use (a
+signature that does not verify, a responder whose own status is unknown, an
+`unknown` status, another nonce, a responder answering for its own key)
+would then end with the certificate unchecked: refused under hard fail, and
+accepted under soft, though its CRL might revoke it. So when the rerun leaves
+unchecked a certificate that an OCSP response was fetched for, and the
+certificate names a CRL, the handshake suspends once more, for those
+certificates' CRL URLs alone (no request, and no OCSP answer taken). The
+second rerun reads the answers of both suspensions, and decides. There is no
+third suspension, and nothing else a rerun would want fetched is asked for,
+a responder's own status included: it is left unchecked. A caller therefore
+looks at the wants after every resume and goes on while there are any.
 
 *While suspended.* `gtls_conn_revocation_wanted` lists the wants, one for
 each certificate (depth 0), or delegated OCSP responder or CRL issuer
@@ -1294,7 +1307,8 @@ each certificate, and a server's client chooses its chain. An answer that cannot
 closed once. `gtls_conn_revocation_resume` is `GTLS_ERR_INVALID` while any
 want is open; otherwise it reruns the check at the time it is given, with
 the fetched answers beside the staples and the store, spending what the
-first run left of `max_revocation_checks`. A fetched answer is evidence
+earlier runs left of `max_revocation_checks`, and suspends again only when
+some is left. A fetched answer is evidence
 like any other: judged by its signature, its times, its nonce (a fetched
 OCSP answer that echoes another nonce is unusable, and with
 `require_nonce` so is one that echoes none) and its issuer, never taken on
@@ -1312,7 +1326,8 @@ after the resume finds the closure. Should the rerun or the policy refuse
 a server's client, the client's authentication is refused as it is when
 the check refuses without suspending.
 The report gives each certificate's `fetched` and `fetched_signer` (none,
-answered, unavailable), and `checks` counts both runs. `not_stored` counts
+answered, unavailable; after a second suspension, of the later want), and
+`checks` counts all the runs. `not_stored` counts
 the answers that passed and that the store had no room for: they decided this
 handshake, and the next will not have them.
 
