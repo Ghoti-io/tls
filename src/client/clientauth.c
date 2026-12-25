@@ -507,6 +507,7 @@ static GTLS_Result on_client_cv_inner(GTLS_Conn * c, const unsigned char * msg,
   size_t hlen = gtls_hash_len(hash);
   GTLS_CertificateVerifyMsg cv;
   GCERT_X509 leaf;
+  GCERT_Result verdict;
   size_t n;
   GTLS_Result result;
 
@@ -529,8 +530,13 @@ static GTLS_Result on_client_cv_inner(GTLS_Conn * c, const unsigned char * msg,
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   n = gtls_cv_content(0, c->scratch.th, hlen, c->scratch.content);
-  if (gcert_x509_verify_signature(&leaf, (GCERT_SigScheme)cv.scheme, c->scratch.content, n,
-          cv.signature, cv.signature_len) != GCERT_OK) {
+  verdict = gcert_x509_verify_signature(&leaf, (GCERT_SigScheme)cv.scheme, c->scratch.content,
+      n, cv.signature, cv.signature_len);
+  if (verdict == GCERT_ERR_OOM) {
+    /* Not a refusal of the client: nothing is known about its signature. */
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  if (verdict != GCERT_OK) {
     return refuse(c, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR);
   }
   result = gtls_transcript_update(t, msg, msg_len);
@@ -1071,6 +1077,8 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
       sig, GCERT_SIG_MAX, &sig_len)) {
     case GCERT_OK:
       break;
+    case GCERT_ERR_OOM:
+      return GTLS_ERR_OOM; /* ML-DSA allocates while it signs */
     case GCERT_ERR_IO:
       return GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
     default:
@@ -1188,6 +1196,9 @@ GTLS_Result gtls_server_on_client_certificate_verify12(GTLS_Conn * c,
   verdict = gcert_x509_verify_signature_tls12(&leaf, (GCERT_SigScheme)cv.scheme,
       c->raw.buf.data, c->raw.buf.len, cv.signature, cv.signature_len);
   gtls_conn_raw_drop(c);
+  if (verdict == GCERT_ERR_OOM) {
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
   if (verdict != GCERT_OK) {
     return refuse(c, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR);
   }
@@ -1267,6 +1278,8 @@ static GTLS_Result send_certificate_verify12_inner(GTLS_Conn * c,
   switch (signed_ok) {
     case GCERT_OK:
       break;
+    case GCERT_ERR_OOM:
+      return GTLS_ERR_OOM; /* ML-DSA allocates while it signs */
     case GCERT_ERR_IO:
       return GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
     default:

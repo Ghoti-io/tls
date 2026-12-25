@@ -2065,6 +2065,10 @@ verifies with them; this library negotiates their three schemes
 an empty context, over the RFC 8446 section 4.4.3 content, and the leaf's key
 must be of the scheme's own parameter set.
 
+ML-DSA allocates while it signs and while it verifies. Running out of memory in
+either is `GTLS_ERR_OOM` with `internal_error`, never `GTLS_ERR_SIGNATURE`:
+nothing has been learned about the signature.
+
 **Preference.** The default `sig_algs` puts ML-DSA-65, -87 and -44 ahead of
 the classical schemes, as the default groups put the post-quantum hybrids
 first. A server's order wins, so a server that holds identities of both kinds

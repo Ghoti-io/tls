@@ -1840,6 +1840,10 @@ static GTLS_Result on_certificate_verify(GTLS_Conn * c,
   n = gtls_cv_content(1, th, hlen, content);
   verdict = gcert_x509_verify_signature(&leaf, (GCERT_SigScheme)cv.scheme,
       content, n, cv.signature, cv.signature_len);
+  if (verdict == GCERT_ERR_OOM) {
+    /* Verification allocates (ML-DSA): nothing is known about the signature. */
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
   if (verdict != GCERT_OK) {
     return gtls_conn_fail(c, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR);
   }
@@ -2088,6 +2092,7 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
   GTLS_KeyShare share;
   unsigned char content[GTLS_SKE_SIGNED_MAX];
   GTLS_Result result;
+  GCERT_Result verdict;
   size_t n;
 
   result = gtls_msg_parse_server_key_exchange(msg + 4, msg_len - 4u, &c->limits, &ske);
@@ -2130,8 +2135,12 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
   memcpy(content + GTLS_TLS12_RANDOM_LEN, c->server_random, GTLS_TLS12_RANDOM_LEN);
   memcpy(content + 2u * GTLS_TLS12_RANDOM_LEN, ske.params, ske.params_len);
   n = 2u * GTLS_TLS12_RANDOM_LEN + ske.params_len;
-  if (gcert_x509_verify_signature_tls12(&leaf, (GCERT_SigScheme)ske.scheme, content, n,
-          ske.signature, ske.signature_len) != GCERT_OK) {
+  verdict = gcert_x509_verify_signature_tls12(&leaf, (GCERT_SigScheme)ske.scheme, content, n,
+      ske.signature, ske.signature_len);
+  if (verdict == GCERT_ERR_OOM) {
+    return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
+  }
+  if (verdict != GCERT_OK) {
     return gtls_conn_fail(c, GTLS_ERR_SIGNATURE, GTLS_ALERT_DECRYPT_ERROR);
   }
   /* The client's key on the server's curve, and the premaster secret: the

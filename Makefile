@@ -390,13 +390,26 @@ $(OBJ_DIR)/tests/%.o: tests/unit/%.cpp $(FLAGS_STAMP) | $(LIBVER_GEN)
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(INCLUDE) -Itests -DGTLS_TEST_DATA=\"$(TEST_DATA)\" -c $< -MMD -MP -MF $(@:.o=.d) -o $@
 
+# testOom makes signing and verifying run out of memory: the linker sends
+# this library's calls into certificate through the test's wrappers. The symbol
+# names carry certificate's version namespace, so they are read from its
+# header. Linux only, as the test is: other linkers lack --wrap or cannot
+# redirect the calls.
+ifeq ($(OS_NAME), Linux)
+OOM_HASH := \#
+OOM_WRAP = $(shell printf '%s\n' '$(OOM_HASH)include <ghoti.io/certificate/key.h>' \
+    'wrap gcert_x509_verify_signature gcert_x509_verify_signature_tls12 gcert_key_sign gcert_key_sign_tls12' \
+    | $(CC) $(INCLUDE) -E -P -x c - | sed -n 's/^wrap //p')
+TEST_WRAP_testOom = $(addprefix -Xlinker --wrap=,$(OOM_WRAP))
+endif
+
 define test-executable-rule
 TEST_OBJ_$1 := $(OBJ_DIR)/tests/$(basename $(notdir $1)).o
 
 $(APP_DIR)/$2$(EXE_EXTENSION): $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) \
 		$(APP_DIR)/$(STATIC_TARGET) | $(APP_DIR)/$(TARGET)
 	@mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $(TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+	$(CXX) $(CXXFLAGS) -o $$@ $$(TEST_OBJ_$1) $(TEST_HELPER_OBJ) $(LDFLAGS) $(TEST_LDFLAGS) $$(TEST_WRAP_$2) $(TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -1013,7 +1026,7 @@ ASAN_TEST_OBJ_$1 := $(ASAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
 
 $(ASAN_APP_DIR)/$2$(EXE_EXTENSION): $$(ASAN_TEST_OBJ_$1) $(ASAN_ARCHIVE)
 	@mkdir -p $$(@D)
-	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $(ASAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+	$(CXX) $(ASAN_CXXFLAGS) -o $$@ $$(ASAN_TEST_OBJ_$1) $(ASAN_LDFLAGS) $$(TEST_WRAP_$2) $(ASAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\
@@ -1093,7 +1106,7 @@ TSAN_TEST_OBJ_$1 := $(TSAN_OBJ_DIR)/tests/$(basename $(notdir $1)).o
 
 $(TSAN_APP_DIR)/$2$(EXE_EXTENSION): $$(TSAN_TEST_OBJ_$1) $(TSAN_ARCHIVE)
 	@mkdir -p $$(@D)
-	$(CXX) $(TSAN_CXXFLAGS) -o $$@ $$(TSAN_TEST_OBJ_$1) $(TSAN_LDFLAGS) $(TSAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
+	$(CXX) $(TSAN_CXXFLAGS) -o $$@ $$(TSAN_TEST_OBJ_$1) $(TSAN_LDFLAGS) $$(TEST_WRAP_$2) $(TSAN_TLSLIBRARY) $(DEP_LIBS) $(TESTFLAGS)
 endef
 
 $(foreach pair,$(TEST_PAIRS),\

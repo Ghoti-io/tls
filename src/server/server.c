@@ -1331,6 +1331,9 @@ static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
     case GCERT_OK:
       result = GTLS_OK;
       break;
+    case GCERT_ERR_OOM:
+      result = GTLS_ERR_OOM; /* ML-DSA allocates while it signs */
+      break;
     case GCERT_ERR_IO:
       result = GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
       break;
