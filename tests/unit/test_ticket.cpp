@@ -2647,7 +2647,11 @@ TEST(TicketIdentity, OpeningFailsCleanlyWhenItsBlocksCannotBeHad) {
       TestAlloc alloc;
       alloc.fail_at = at;
       int secrets_freed = 0;
+      int freed = 0;
+      int dirty = 0;
       alloc.on_free = [&](const unsigned char * b, size_t len) {
+        freed++;
+        dirty += all_zero(b, len) ? 0 : 1;
         secrets_freed += std::search(b, b + len, p.psk, p.psk + 16) != b + len ? 1 : 0;
       };
       GTLS_TicketScratch w;
@@ -2656,6 +2660,10 @@ TEST(TicketIdentity, OpeningFailsCleanlyWhenItsBlocksCannotBeHad) {
       std::memset(&back, 0, sizeof back);
       GTLS_Result r = gtls_ticket_open(&key, 1, 500, 0x0304, t.data(), t.size(), &back, &w, &alloc.a);
       EXPECT_TRUE(all_zero(&w, sizeof w)) << "the work area is wiped on every path";
+      /* What the open itself let go of is the block for a long state, if it
+       * had one: zero from end to end, not only where the secret sat. */
+      EXPECT_EQ(freed, blocks == 2 && at >= 1 ? 1 : 0) << at;
+      EXPECT_EQ(dirty, 0) << at;
       if (at < blocks) {
         EXPECT_EQ(r, GTLS_ERR_OOM) << at;
         EXPECT_EQ(back.id_block, nullptr);

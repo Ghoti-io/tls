@@ -27,6 +27,8 @@
 #include <memory>
 #include <functional>
 #include <map>
+#include <set>
+#include <algorithm>
 
 namespace gtlstest {
 
@@ -253,6 +255,33 @@ struct TestAlloc {
   int fail_size_hits = 0;
   std::map<void *, size_t> blocks;
   std::function<void(const unsigned char *, size_t)> on_free;
+  /* Blocks that must be all zero when they are freed, for a secret of
+   * variable length: a search for the whole secret misses a wipe that stops
+   * short of the end. A test asserts zero_seen too, so that it cannot pass
+   * on a block that was never freed. */
+  std::set<const void *> zero_expected;
+  int zero_seen = 0;
+  int zero_dirty = 0;
+
+  void expect_zero(const void * p) {
+    if (blocks.count(const_cast<void *>(p)) == 0) {
+      ADD_FAILURE() << "not a live block of this allocator";
+      return;
+    }
+    zero_expected.insert(p);
+  }
+  /** expect_zero() on every live block that holds @p marker; how many there are. */
+  int expect_zero_holding(const std::vector<unsigned char> & marker) {
+    int n = 0;
+    for (const auto & b : blocks) {
+      const unsigned char * p = static_cast<const unsigned char *>(b.first);
+      if (b.second >= marker.size() && std::search(p, p + b.second, marker.begin(), marker.end()) != p + b.second) {
+        zero_expected.insert(p);
+        n++;
+      }
+    }
+    return n;
+  }
 
   TestAlloc() {
     a.ctx = this;
@@ -309,6 +338,12 @@ struct TestAlloc {
     if (it == blocks.end()) {
       ADD_FAILURE() << "free of a block this allocator did not give";
       return;
+    }
+    if (zero_expected.erase(p) != 0) {
+      zero_seen++;
+      if (!all_zero(p, it->second)) {
+        zero_dirty++;
+      }
     }
     if (on_free) {
       on_free(static_cast<const unsigned char *>(p), it->second);

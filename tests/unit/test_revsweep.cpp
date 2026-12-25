@@ -590,6 +590,7 @@ TEST(RevSweepWipe, CopiedAnswersAreWiped) {
       alloc.on_free = [&freed](const unsigned char * p, size_t n) { freed.emplace_back(p, p + n); };
       t.f.fetch(t.C());
       EXPECT_TRUE(live_holds(alloc, marker)) << "the control: the answer was copied in";
+      ASSERT_EQ(alloc.expect_zero_holding(marker), 1) << "the copy's own block";
       if (resumed) {
         ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
         t.run();
@@ -607,6 +608,8 @@ TEST(RevSweepWipe, CopiedAnswersAreWiped) {
       found += holds(b.data(), b.size(), marker) ? 1 : 0;
     }
     EXPECT_EQ(found, 0) << "a copied answer was in a block when it was freed";
+    EXPECT_EQ(alloc.zero_seen, 1);
+    EXPECT_EQ(alloc.zero_dirty, 0) << "part of a copied answer was in its block when it was freed";
   }
 }
 
@@ -631,14 +634,21 @@ TEST(RevSweepWipe, StatusStoreEntriesAreWipedWhenReplacedRemovedAndFreed) {
   };
   ASSERT_EQ(set(k.leaf, first), GTLS_OK);
   EXPECT_TRUE(live_holds(alloc, m1)) << "the control: the first response is held";
+  ASSERT_EQ(alloc.expect_zero_holding(m1), 1) << "its entry's block";
   ASSERT_EQ(set(k.leaf, second), GTLS_OK);   /* replaces the first */
   EXPECT_TRUE(live_holds(alloc, m2)) << "the control: the second response is held";
+  ASSERT_EQ(alloc.expect_zero_holding(m2), 1) << "its entry's block";
   ASSERT_EQ(set(k.client, third), GTLS_OK);
   EXPECT_TRUE(live_holds(alloc, m3)) << "the control: the third response is held";
+  /* The two responses share bytes, so the second's block may hold this marker
+   * too; zero_seen == 3 below still requires three different blocks. */
+  ASSERT_GE(alloc.expect_zero_holding(m3), 1) << "its entry's block";
   ASSERT_EQ(gtls_status_store_remove(s, k.leaf.data(), k.leaf.size()), GTLS_OK);   /* drops the second */
   gtls_status_store_free(s);   /* drops the third */
   alloc.on_free = nullptr;
   EXPECT_EQ(alloc.live, 0);
+  EXPECT_EQ(alloc.zero_seen, 3);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "part of a response was in its block when it was freed";
   for (const Bytes * m : {&m1, &m2, &m3}) {
     int found = 0;
     for (const Bytes & b : freed) {

@@ -886,6 +886,9 @@ TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {
       SimServer s(o);
       ASSERT_EQ(gtls_conn_start(w.conn), GTLS_OK);
       needles.push_back(held_dk(w.conn));
+      /* The key's own block must be zero from end to end: a wipe that stopped
+       * short would leave no whole needle to find. */
+      alloc.expect_zero(w.conn->mlkem_dk);
       /* Watched from here: the key's own block is freed at the ServerHello. */
       alloc.on_free = [&](const unsigned char * p, size_t n) {
         for (const Bytes & b : needles) {
@@ -900,6 +903,8 @@ TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {
       ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
     }
     EXPECT_EQ(found, 0) << g;
+    EXPECT_EQ(alloc.zero_seen, 1) << g << ": the key's block was freed";
+    EXPECT_EQ(alloc.zero_dirty, 0) << g << ": part of the key was in its block when it was freed";
     EXPECT_EQ(alloc.live, 0);
   }
 }

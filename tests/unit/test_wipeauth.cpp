@@ -173,8 +173,18 @@ TEST(WipeAuth, NothingOfAnAuthenticatedConversationReachesAFreedBlock) {
       /* The control: the leaf is in a block of the server's when it is freed. */
       ASSERT_NE(m.p.s.conn->leaf, nullptr);
       EXPECT_TRUE(contains(m.p.s.conn->leaf, m.p.s.conn->leaf_len, id->chain[0]));
+      /* Both ends' copies of the peer's certificates are of variable length:
+       * their blocks must be zero from end to end. */
+      for (GTLS_Conn * c : {m.p.c.conn, m.p.s.conn}) {
+        ASSERT_NE(c->leaf, nullptr);
+        ASSERT_NE(c->peer, nullptr);
+        alloc.expect_zero(c->leaf);
+        alloc.expect_zero(c->peer);
+      }
       free_connections(m.p, alloc);
     }
+    EXPECT_EQ(alloc.zero_seen, 4);
+    EXPECT_EQ(alloc.zero_dirty, 0) << "part of a certificate was in its block when it was freed";
     std::vector<Bytes> needles = secrets;
     needles.push_back(name);
     needles.push_back(middle(id->chain[0]));

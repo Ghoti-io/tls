@@ -62,6 +62,47 @@ TEST(WipeScanControl, FindsASecretThatWasLeftInAFreedBlock) {
   EXPECT_EQ(watch.found, 1);
 }
 
+/* And the whole-block check has to see a single byte, the last one. */
+TEST(WipeScanControl, SeesOneByteLeftAtTheEndOfABlock) {
+  TestAlloc alloc;
+  for (int dirty = 0; dirty < 2; dirty++) {
+    unsigned char * p = static_cast<unsigned char *>(alloc.a.malloc_fn(alloc.a.ctx, 100));
+    p[99] = static_cast<unsigned char>(dirty);
+    alloc.expect_zero(p);
+    alloc.a.free_fn(alloc.a.ctx, p);
+    EXPECT_EQ(alloc.zero_seen, dirty + 1);
+    EXPECT_EQ(alloc.zero_dirty, dirty);
+  }
+}
+
+/* A buffer lets go of a block at a growth, at a reserve and at its free, and
+ * wipes all of it each time: the connection's handshake messages, records,
+ * application data and early data are all held in these. */
+TEST(WipeBuf, EveryBlockABufferLetsGoOfIsAllZero) {
+  TestAlloc alloc;
+  GTLS_Buf b;
+  gtls_buf_init(&b, &alloc.a, 1u << 20);
+  const Bytes some(200, 0xa5);
+  ASSERT_EQ(gtls_buf_append(&b, some.data(), some.size()), GTLS_OK);
+  const unsigned char * was = b.data;
+  alloc.expect_zero(b.data);
+  ASSERT_EQ(gtls_buf_append(&b, some.data(), some.size()), GTLS_OK);
+  ASSERT_NE(b.data, was) << "the append grew the buffer";
+  EXPECT_EQ(alloc.zero_seen, 1);
+  alloc.expect_zero(b.data);
+  ASSERT_EQ(gtls_buf_reserve(&b, 4096), GTLS_OK);
+  EXPECT_EQ(alloc.zero_seen, 2);
+  /* Filled to the end of its room, so that no part of it is zero by luck. */
+  const Bytes rest(4096 - b.len, 0x5a);
+  ASSERT_EQ(gtls_buf_append(&b, rest.data(), rest.size()), GTLS_OK);
+  ASSERT_EQ(b.len, b.cap);
+  alloc.expect_zero(b.data);
+  gtls_buf_free(&b);
+  EXPECT_EQ(alloc.zero_seen, 3);
+  EXPECT_EQ(alloc.zero_dirty, 0);
+  EXPECT_EQ(alloc.live, 0);
+}
+
 TEST(Wipe, NoSecretReachesAFreedBlockAfterASuccessfulHandshake) {
   TestAlloc alloc;
   Watch watch;
@@ -414,6 +455,8 @@ TEST(WipeStream, PlaintextNotYetReadIsGoneAfterAFailureToo) {
     unsigned char b[64];
     size_t n = 1;
     EXPECT_EQ(gtls_conn_read(p.s.conn, b, 64, &n), GTLS_ERR_FAILED) << "a failed connection discards what it held";
+    ASSERT_NE(p.s.conn->app_in.data, nullptr);
+    EXPECT_TRUE(all_zero(p.s.conn->app_in.data, p.s.conn->app_in.cap)) << "wiped at the failure, to its end";
     watch.install(alloc);
   }
   EXPECT_EQ(watch.found, 0);
@@ -542,9 +585,15 @@ TEST(WipeResume, AFreedTls12SessionLeavesNeitherTheMasterSecretNorItsIdBehind) {
     GTLS_Session * copy = gtls_session_copy(&alloc.a, s);
     ASSERT_NE(copy, nullptr);
     watch.install(alloc);
+    /* The ticket's block is the one of variable length: zero from end to end. */
+    const int seen = alloc.zero_seen;
+    alloc.expect_zero(copy->ticket);
+    alloc.expect_zero(s->ticket);
     gtls_session_free(copy);
     gtls_session_free(s);
     EXPECT_EQ(watch.found, 0) << ticket_len;
+    EXPECT_EQ(alloc.zero_seen, seen + 2) << ticket_len;
+    EXPECT_EQ(alloc.zero_dirty, 0) << ticket_len;
     EXPECT_EQ(alloc.live, 0);
   }
 }
@@ -561,8 +610,11 @@ TEST(WipeResume, AFreedSessionLeavesNeitherThePskNorTheTicketBehind) {
   std::memset(s->ticket, 0x6e, 64);
   watch.secrets = {Bytes(32, 0x5d), Bytes(64, 0x6e)};
   watch.install(alloc);
+  alloc.expect_zero(s->ticket);
   gtls_session_free(s);
   EXPECT_EQ(watch.found, 0);
+  EXPECT_EQ(alloc.zero_seen, 1);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "part of the ticket was in its block when it was freed";
   EXPECT_EQ(alloc.live, 0);
   GTLS_Session * c = gtls_session_alloc(&alloc.a, 64);
   std::memset(c->psk, 0x5d, 32);
@@ -688,6 +740,7 @@ TEST(WipeEarly, AConnectionThatFailsInTheEarlyPhaseKeepsNothing) {
     EXPECT_EQ(p2.s.conn->early_in.len, 0u);
     EXPECT_FALSE(contains(p2.s.conn->early_in.data, p2.s.conn->early_in.cap, Bytes(w.data.begin(), w.data.begin() + 64)))
         << "what the server had read (the first record, 200 bytes) is wiped at the failure";
+    EXPECT_TRUE(all_zero(p2.s.conn->early_in.data, p2.s.conn->early_in.cap)) << "all of it";
     EXPECT_FALSE(contains(reinterpret_cast<const unsigned char *>(p2.s.conn), sizeof(GTLS_Conn), c_e));
     watch.secrets = {c_e, Bytes(w.data.begin(), w.data.begin() + 64)};
     watch.install(alloc);

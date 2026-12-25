@@ -2265,6 +2265,7 @@ TEST(EarlyEnd, AClientThatFailsHoldsNoneOfTheBytesItSent) {
                 data.begin(), data.begin() + 64),
       a.p.c.conn->early_sent.data + a.p.c.conn->early_sent.cap)
       << "wiped at the failure, not only at the free";
+  EXPECT_TRUE(all_zero(a.p.c.conn->early_sent.data, a.p.c.conn->early_sent.cap)) << "all of it";
   unsigned char b[8];
   size_t n = 1;
   EXPECT_EQ(gtls_conn_early_resend(a.p.c.conn, b, sizeof b, &n), GTLS_ERR_FAILED);

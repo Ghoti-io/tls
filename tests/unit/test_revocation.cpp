@@ -1278,6 +1278,7 @@ TEST(RevocationWipe, KeptStaplesAreWipedWhenTheConnectionIsFreed) {
     return n >= marker.size() && std::search(p, p + n, marker.begin(), marker.end()) != p + n;
   };
   EXPECT_TRUE(holds(t.w.conn->staples, t.w.conn->staples_len)) << "the control: the staple is kept";
+  alloc.expect_zero(t.w.conn->staples);
   gtls_conn_free(t.w.conn);
   t.w.conn = nullptr;
   alloc.on_free = nullptr;
@@ -1286,6 +1287,8 @@ TEST(RevocationWipe, KeptStaplesAreWipedWhenTheConnectionIsFreed) {
     found += holds(b.data(), b.size()) ? 1 : 0;
   }
   EXPECT_EQ(found, 0) << "a staple was in a block when it was freed";
+  EXPECT_EQ(alloc.zero_seen, 1);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "part of a staple was in their block when it was freed";
 }
 
 /* ----------------------------- TLS 1.3 and the message interface, real server */
