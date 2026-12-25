@@ -323,7 +323,8 @@ static inline int gtls_key_kind_is_slhdsa(uint32_t kind) {
 }
 
 /** 1 for an SLH-DSA SignatureScheme (draft-reddy-tls-slhdsa), 0x0911 to
- * 0x091C: the pure sets, in the order of FIPS 205's table 2. */
+ * 0x091C: the pure sets in the draft's order (also their OIDs'), the six SHA2
+ * sets and then the six SHAKE sets. */
 static inline int gtls_scheme_is_slhdsa(unsigned scheme) {
   return scheme >= GCERT_SIG_SLHDSA_SHA2_128S && scheme <= GCERT_SIG_SLHDSA_SHAKE_256F;
 }
