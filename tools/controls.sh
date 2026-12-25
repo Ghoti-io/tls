@@ -60,6 +60,10 @@ start=$(date +%s)
 #     security's gsec_hmac_final wipes the context on every path the PRF
 #     reaches, so the PRF's own wipe matters only after an update that fails,
 #     which no argument the PRF passes can cause; planted, it survives.
+#   - the refusal of a TLS 1.2 CertificateRequest with no scheme to list
+#     (build_one_request): such a list also gives no certificate type, which
+#     the message builder refuses with the same code. What is planted is the
+#     request being left out instead (slhdsa-cr12-skipped).
 #   - the AEAD tag check on a ticket: the primitive wipes the plaintext of a
 #     tag that fails, which shadows the check (design.md, tickets).
 plants() {
@@ -988,7 +992,7 @@ mtls-client-refuses-server-settings	src/client/context.c	  } else if (config->cl
 slhdsa-leaf-refused	src/client/context.c	  if (gtls_key_kind_is_slhdsa(gcert_key_kind(in->key)) \&\& !key_scheme_listed(x, in->key)) {	  if (0) {	testSlhdsa	SlhDsa.AnSlhDsaLeafKeyIsRefusedWhenTheContextIsMade
 slhdsa-scheme-length	src/client/context.c	return gtls_scheme_is_slhdsa(scheme) ? gtls_slhdsa_scheme_len(scheme) : 8u;	return 8u;	testSlhdsa	SlhDsaSchemes.TheSignatureLimitKeepsASchemeAtItsLength
 slhdsa-cv-over-long	src/client/client.c	content, n, cv.signature, cv.signature_len);	content, n, cv.signature, gtls_scheme_is_slhdsa(cv.scheme) \&\& cv.signature_len > gtls_slhdsa_scheme_len(cv.scheme) ? gtls_slhdsa_scheme_len(cv.scheme) : cv.signature_len);	testSlhdsa	SlhDsaSchemes.AnOverLongCertificateVerifyIsRefused
-slhdsa-cr12-empty	src/client/context.c	if (sig12_count == 0) {	if (0) {	testSlhdsa	SlhDsaSchemes.ATls12RequestNeedsASchemeTls12Has
+slhdsa-cr12-skipped	src/client/context.c	return GTLS_ERR_INVALID; /* client auth no TLS 1.2 handshake could make */	return GTLS_OK;	testSlhdsa	SlhDsaSchemes.ATls12RequestNeedsASchemeTls12Has
 mldsa-tls12-identity	src/client/context.c	  if (x->versions == GTLS_VERSION_TLS12) {\n    uint32_t kind	  if (0) {\n    uint32_t kind	testMldsa	MlDsa.ATls12OnlyContextRefusesTheSchemesAndTheIdentities
 mldsa-tls12-scheme-list	src/client/context.c	(tls12_only \&\& gtls_scheme_is_tls13_only(v))) {	0) {	testMldsa	MlDsa.ATls12OnlyContextRefusesTheSchemesAndTheIdentities
 mldsa-tls12-request-list	src/client/context.c	      if (!gtls_scheme_is_tls13_only((unsigned)c->accept_algs[i])) {	      if (1) {	testMldsa	MlDsa.AServersRequestUnderTls12ListsNoMlDsaScheme
