@@ -1176,7 +1176,7 @@ static GTLS_Result choose12(GTLS_Conn * c, const Offer * o) {
 
   c->group = GTLS_GROUP_NONE;
   for (i = 0; i < x->group_count; i++) {
-    /* A hybrid group is TLS 1.3's alone (draft-ietf-tls-ecdhe-mlkem-05). */
+    /* A hybrid group is TLS 1.3's alone (RFC 10024). */
     if (!gtls_group_is_hybrid((unsigned)x->groups[i]) &&
         has_u16(o->groups, o->group_count, (unsigned)x->groups[i])) {
       c->group = x->groups[i];

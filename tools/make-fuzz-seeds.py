@@ -44,12 +44,13 @@ option bytes alone (the fixtures are the harness's).
 
 A seed this does not write is stale: --check reports it, and a run removes it.
 
-The hybrid seeds (X25519MLKEM768 and SecP256r1MLKEM768) need what no vector
-holds: a ServerHello with a 1120- or 1153-byte share for fuzz_client's hybrid
-client (options bits 6-7), and ClientHellos that list and share a hybrid for
-fuzz_server. Their ECDH parts are the RFC's keys (RFC 8448's X25519 keys, and
-the P-256 keys of its HelloRetryRequest trace); the ML-KEM parts are written
-here: an encapsulation key of all zeros, which passes FIPS 203's modulus check,
+The hybrid seeds (X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024)
+need what no vector holds: a ServerHello with a 1120-, 1153- or 1665-byte share
+for fuzz_client's hybrid client (options bits 6-7), and ClientHellos that list
+and share a hybrid for fuzz_server. Their ECDH parts are the RFC's keys (RFC
+8448's X25519 keys, and the P-256 keys of its HelloRetryRequest trace), and,
+for P-384, for which it has none, the curve's base point G (FIPS 186), a valid
+public key; the ML-KEM parts are written here: an encapsulation key of all zeros, which passes FIPS 203's modulus check,
 and a ciphertext of SHA-256 output, which decapsulates (to a key the server
 does not hold) under whatever key pair the client drew. The ServerHello echoes
 the hybrid client's empty session id (a client without middlebox
@@ -283,6 +284,13 @@ def segments12(records):
 
 HYBRID_CT = b"".join(hashlib.sha256(b"ghoti tls fuzz ciphertext %d" % i).digest() for i in range(34))[:1088]
 HYBRID_EK = bytes(1184)
+# SecP384r1MLKEM1024's: the same two shapes at ML-KEM-1024's length, and P-384's base point.
+HYBRID_CT_1024 = b"".join(hashlib.sha256(b"ghoti tls fuzz ciphertext %d" % i).digest() for i in range(49))[:1568]
+HYBRID_EK_1024 = bytes(1568)
+P384_G = bytes.fromhex(
+    "04"
+    "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7"
+    "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f")
 
 
 def hybrid_server_hello(random, group, share):
@@ -372,6 +380,9 @@ def main():
         sh_random, 0x11ec, HYBRID_CT[:-1] + s_x25519))
     cl["hybrid-p256mlkem768-sh"] = bytes([0x80]) + segment(0, sh_11eb)
     cl["hybrid-p256mlkem768-whole"] = bytes([0x80]) + segment(0, sh_11eb) + segment(2, simple_flight)
+    sh_11ed = hybrid_server_hello(sh_random, 0x11ed, P384_G + HYBRID_CT_1024)
+    cl["hybrid-p384mlkem1024-sh"] = bytes([0x81]) + segment(0, sh_11ed)
+    cl["hybrid-p384mlkem1024-whole"] = bytes([0x81]) + segment(0, sh_11ed) + segment(2, simple_flight)
     cl["hybrid-default-sh"] = bytes([0xc0]) + segment(0, sh_11ec)
     cl["hybrid-default-answered-x25519"] = bytes([0xc0]) + segment(0, hybrid_server_hello(sh_random, 0x001d, s_x25519))
     flight(hrr, "hrr", True)
@@ -580,7 +591,7 @@ def main():
     srv["app-data-first"] = bytes([0]) + c_app
 
     # ClientHellos that list and share each hybrid, to the default server,
-    # which lists both hybrids first; and one that lists X25519MLKEM768 but
+    # which lists the hybrids first; and one that lists X25519MLKEM768 but
     # shares only X25519, which that server answers with a HelloRetryRequest.
     c_x25519 = simple["client.create-an-ephemeral-x25519-key-pair.public-key"]
     c_p256 = hrr["client.create-an-ephemeral-p-256-key-pair.public-key"]
@@ -589,6 +600,8 @@ def main():
         c_ch, [0x11ec, 0x001d], [(0x11ec, HYBRID_EK + c_x25519)])
     srv["hybrid-p256mlkem768-hello"] = bytes([0]) + with_groups_and_shares(
         c_ch, [0x11eb, 0x0017], [(0x11eb, c_p256 + HYBRID_EK)])
+    srv["hybrid-p384mlkem1024-hello"] = bytes([0]) + with_groups_and_shares(
+        c_ch, [0x11ed, 0x0018], [(0x11ed, P384_G + HYBRID_EK_1024)])
     srv["hybrid-default-shape-hello"] = bytes([0]) + with_groups_and_shares(
         c_ch, [0x11ec, 0x11eb, 0x001d, 0x0017, 0x0018], [(0x11ec, HYBRID_EK + c_x25519), (0x001d, c_x25519)])
     srv["hybrid-listed-x25519-shared-hello"] = bytes([0]) + with_groups_and_shares(

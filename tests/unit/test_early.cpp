@@ -508,7 +508,8 @@ bool zeros(const void * p, size_t n) {
 const GTLS_Suite kEarlySuites[] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
     GTLS_SUITE_CHACHA20_POLY1305_SHA256};
 const GTLS_Group kEarlyGroups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1,
-    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768};
+    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+    GTLS_GROUP_SECP384R1MLKEM1024};
 
 }  // namespace earlyconn
 
@@ -633,6 +634,8 @@ TEST(Early, EveryByteIsDeliveredOnceThroughTheEarlyReadAndNotTheOrdinaryOne) {
         e.p.scfg.suite_count = 1;
         e.p.ccfg.groups = &group;
         e.p.ccfg.group_count = 1;
+        e.p.scfg.groups = &group;
+        e.p.scfg.group_count = 1;
         Held h;
         ASSERT_NO_FATAL_FAILURE(prime(e, h, chunk));
         const Bytes data = pattern(1000, 9);

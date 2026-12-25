@@ -109,16 +109,18 @@
 
 /**
  * A longest ECDH public key or (EC)DHE shared secret: a P-384 point in
- * uncompressed form. A hybrid group's shared secret, 64 bytes, fits too.
+ * uncompressed form. A hybrid group's shared secret, at most 80 bytes, fits
+ * too.
  */
 #define GTLS_KX_MAX 97u
 
 /**
  * A longest key_share entry this library builds or reads as its own group's:
- * a SecP256r1MLKEM768 client share, an uncompressed P-256 point and an
- * ML-KEM-768 encapsulation key (draft-ietf-tls-ecdhe-mlkem-05 section 4.1).
+ * a SecP384r1MLKEM1024 share of either side, an uncompressed P-384 point and
+ * an ML-KEM-1024 encapsulation key or ciphertext, 1568 bytes each (RFC 10024
+ * sections 4.1 and 4.2).
  */
-#define GTLS_SHARE_MAX (65u + 1184u)
+#define GTLS_SHARE_MAX (97u + 1568u)
 
 /* ------------------------------------------------------------------ buffer */
 

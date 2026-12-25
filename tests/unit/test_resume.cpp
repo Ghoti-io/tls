@@ -25,7 +25,8 @@ namespace {
 const GTLS_Suite kSuites[] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
     GTLS_SUITE_CHACHA20_POLY1305_SHA256};
 const GTLS_Group kGroups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1,
-    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768};
+    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+    GTLS_GROUP_SECP384R1MLKEM1024};
 
 GTLS_TicketKey tkey(unsigned seed, int64_t from = kNow - 1000, int64_t to = kNow + 1000000) {
   GTLS_TicketKey k;
@@ -161,6 +162,8 @@ TEST(Resume, EverySuiteAndGroupWithTheStreamSplitAtEveryByte) {
         e.p.scfg.suite_count = 1;
         e.p.ccfg.groups = &group;
         e.p.ccfg.group_count = 1;
+        e.p.scfg.groups = &group;
+        e.p.scfg.group_count = 1;
         ASSERT_NO_FATAL_FAILURE(run_full(e.p, chunk));
         expect_resumed(e.p, false);
         ASSERT_EQ(gtls_conn_session_count(e.p.c.conn), 1u) << "one ticket by default";

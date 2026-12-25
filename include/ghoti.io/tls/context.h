@@ -193,10 +193,11 @@ typedef enum GTLS_Role {
 /**
  * @brief A key-exchange group, by its IANA NamedGroup code point.
  *
- * The two hybrid groups of draft-ietf-tls-ecdhe-mlkem-05 combine ML-KEM-768
- * (FIPS 203) with an ECDH group, so that the key exchange stays secret as
- * long as either part does. They are TLS 1.3 groups: TLS 1.2 never
- * negotiates them.
+ * The three hybrid groups of RFC 10024 combine ML-KEM (FIPS 203) with an
+ * ECDH group, so that the key exchange stays secret as long as either part
+ * does. They are TLS 1.3 groups: TLS 1.2 never negotiates them.
+ * SecP384r1MLKEM1024 is in no default list: a context that wants it names it
+ * in ::GTLS_ContextConfig::groups.
  */
 typedef enum GTLS_Group {
   GTLS_GROUP_NONE = 0,         ///< Not selected.
@@ -204,7 +205,8 @@ typedef enum GTLS_Group {
   GTLS_GROUP_SECP384R1 = 0x0018, ///< P-384.
   GTLS_GROUP_X25519 = 0x001d,  ///< X25519.
   GTLS_GROUP_SECP256R1MLKEM768 = 0x11eb, ///< P-256 with ML-KEM-768 (TLS 1.3 only).
-  GTLS_GROUP_X25519MLKEM768 = 0x11ec     ///< ML-KEM-768 with X25519 (TLS 1.3 only).
+  GTLS_GROUP_X25519MLKEM768 = 0x11ec,    ///< ML-KEM-768 with X25519 (TLS 1.3 only).
+  GTLS_GROUP_SECP384R1MLKEM1024 = 0x11ed ///< P-384 with ML-KEM-1024 (TLS 1.3 only).
 } GTLS_Group;
 
 /**
@@ -689,7 +691,8 @@ typedef struct GTLS_ContextConfig {
    * Groups, in preference order, each at most once. Default: X25519MLKEM768,
    * SecP256r1MLKEM768, X25519, P-256, P-384; a context without TLS 1.3 has
    * the last three, and refuses a list with a hybrid group in it
-   * (::GTLS_ERR_INVALID).
+   * (::GTLS_ERR_INVALID). ::GTLS_GROUP_SECP384R1MLKEM1024 is negotiated only
+   * by a context that lists it.
    *
    * A client sends key shares for the first group of the list and, when
    * that one is a hybrid, for the first group after it that is not, so
@@ -707,7 +710,7 @@ typedef struct GTLS_ContextConfig {
    * curve must be among the client's.
    */
   const GTLS_Group * groups;
-  size_t group_count;             ///< Length of @p groups, at most 5.
+  size_t group_count;             ///< Length of @p groups, at most 6.
   /**
    * Signature schemes to offer (a client) or to sign with, in preference
    * order (a server). ::GTLS_Limits::max_signature_bytes can take schemes out

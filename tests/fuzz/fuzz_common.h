@@ -235,7 +235,9 @@ inline GTLS_Result accept(void *, const GTLS_Conn *, const GTLS_CertificateMsg *
  * small message limit, bit 5 a TLS 1.2 client (see client12_one, where the
  * other bits are read as it says), and bits 6-7, with bit 5 clear, a client
  * that shares a hybrid: 1 X25519MLKEM768 and X25519, 2 SecP256r1MLKEM768 and
- * P-256, 3 the default list. That client is started as a client starts, not
+ * P-256 (with bit 0, SecP384r1MLKEM1024 and P-384: such a client starts from
+ * no trace, so bit 0 has nothing else to pick), 3 the default list. That
+ * client is started as a client starts, not
  * from the RFC's hello, so a ServerHello's hybrid share reaches the client's
  * checks of it. Its random and its ECDH keys come from the random seam,
  * every draw 0x2a bytes, and it sends no session id; its ML-KEM key pair
@@ -267,8 +269,9 @@ inline int client_one(const uint8_t * data, size_t size) {
   cfg.trust = store;
   static const GTLS_Group x25519_hybrid[2] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519};
   static const GTLS_Group p256_hybrid[2] = {GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1};
+  static const GTLS_Group p384_hybrid[2] = {GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_SECP384R1};
   if (hybrid == 1 || hybrid == 2) {
-    cfg.groups = hybrid == 1 ? x25519_hybrid : p256_hybrid;
+    cfg.groups = hybrid == 1 ? x25519_hybrid : (opt & 1u) != 0 ? p384_hybrid : p256_hybrid;
     cfg.group_count = 2;
   }
   GTLS_Limits lim;
@@ -2465,6 +2468,13 @@ inline int server_one(const uint8_t * data, size_t size) {
   cfg.identities = &id;
   cfg.identity_count = 1;
   GTLS_Group p256only[1] = {GTLS_GROUP_SECP256R1};
+  /* Every group there is, in the default order with SecP384r1MLKEM1024 behind
+   * the other hybrids: a client that does not list it is answered as by the
+   * default server. */
+  static const GTLS_Group every_group[6] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+      GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
+  cfg.groups = every_group;
+  cfg.group_count = 6;
   if ((opt & 0x10u) != 0) {
     cfg.groups = p256only;
     cfg.group_count = 1;

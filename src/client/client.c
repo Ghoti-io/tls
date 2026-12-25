@@ -83,7 +83,7 @@ GTLS_Limits gtls_conn_own_limits(const GTLS_Conn * c) {
 /** Wipe and free the decapsulation key, if one is held. */
 static void drop_mlkem_dk(GTLS_Conn * c) {
   if (c->mlkem_dk != NULL) {
-    (void)gsec_wipe(c->mlkem_dk, GSEC_MLKEM768_DK_LEN);
+    (void)gsec_wipe(c->mlkem_dk, c->mlkem_dk_len);
     gcu_allocator_free(c->allocator, c->mlkem_dk);
     c->mlkem_dk = NULL;
   }
@@ -518,7 +518,8 @@ void gtls_conn_wipe_kx(GTLS_Conn * c) {
 }
 
 int gtls_group_is_hybrid(unsigned group) {
-  return group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768;
+  return group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768 ||
+      group == GTLS_GROUP_SECP384R1MLKEM1024;
 }
 
 /** The ECDH group of @p group: itself, or a hybrid's ECDH part. */
@@ -528,6 +529,8 @@ static GTLS_Group ecdh_group(GTLS_Group group) {
       return GTLS_GROUP_X25519;
     case GTLS_GROUP_SECP256R1MLKEM768:
       return GTLS_GROUP_SECP256R1;
+    case GTLS_GROUP_SECP384R1MLKEM1024:
+      return GTLS_GROUP_SECP384R1;
     default:
       return group;
   }
@@ -648,15 +651,50 @@ static GTLS_Result ecdh_secret(GTLS_Conn * c, GTLS_Group group, const unsigned c
 }
 
 /*
- * The hybrid groups (draft-ietf-tls-ecdhe-mlkem-05 section 4): each share and
- * the shared secret is the concatenation of an ML-KEM-768 part and an ECDH
- * part, X25519MLKEM768 with the ML-KEM part first and SecP256r1MLKEM768 with
- * the ECDH part first. The offsets below are the only place the order is
- * written down.
+ * The hybrid groups (RFC 10024 section 4): each share and the shared secret
+ * is the concatenation of an ML-KEM part and an ECDH part, X25519MLKEM768
+ * with the ML-KEM part first and the two NIST groups, SecP256r1MLKEM768 and
+ * SecP384r1MLKEM1024, with the ECDH part first. The offsets below are the
+ * only place the order is written down.
  */
 
-/** The length of the ECDH part of a hybrid group's shared secret: both groups' curves give 32 bytes. */
-#define GTLS_HYBRID_ECDH_SECRET_LEN 32u
+/** Every ML-KEM set's shared secret length. */
+#define GTLS_KEM_SS_LEN 32u
+
+_Static_assert(GSEC_MLKEM768_SS_LEN == GTLS_KEM_SS_LEN &&
+    GSEC_MLKEM1024_SS_LEN == GTLS_KEM_SS_LEN, "one ML-KEM shared secret length");
+/* The longest hybrid share and secret, SecP384r1MLKEM1024's, fit the buffers. */
+_Static_assert(GTLS_SHARE_MAX >= 97u + GSEC_MLKEM1024_EK_LEN &&
+    GTLS_SHARE_MAX >= 97u + GSEC_MLKEM1024_CT_LEN, "a key share holds every group's");
+_Static_assert(GTLS_KX_MAX >= 48u + GTLS_KEM_SS_LEN, "the secret buffers hold every group's");
+
+/** A hybrid group's ML-KEM set: its lengths and its three operations. */
+typedef struct {
+  size_t ek_len;
+  size_t dk_len;
+  size_t ct_len;
+  GSEC_Result (*keygen)(void * ek, void * dk);
+  GSEC_Result (*encaps)(const void * ek, size_t ek_len, void * ct, void * ss);
+  GSEC_Result (*decaps)(const void * dk, size_t dk_len, const void * ct,
+      size_t ct_len, void * ss);
+} Kem;
+
+/** The ML-KEM set of the hybrid group @p group. */
+static const Kem * kem_of(GTLS_Group group) {
+  static const Kem mlkem768 = {GSEC_MLKEM768_EK_LEN, GSEC_MLKEM768_DK_LEN,
+      GSEC_MLKEM768_CT_LEN, gsec_mlkem768_keygen, gsec_mlkem768_encaps,
+      gsec_mlkem768_decaps};
+  static const Kem mlkem1024 = {GSEC_MLKEM1024_EK_LEN, GSEC_MLKEM1024_DK_LEN,
+      GSEC_MLKEM1024_CT_LEN, gsec_mlkem1024_keygen, gsec_mlkem1024_encaps,
+      gsec_mlkem1024_decaps};
+
+  return group == GTLS_GROUP_SECP384R1MLKEM1024 ? &mlkem1024 : &mlkem768;
+}
+
+/** The length of an ECDH group's shared secret, the x-coordinate or X25519's output. */
+static size_t ecdh_secret_len(GTLS_Group group) {
+  return group == GTLS_GROUP_SECP384R1 ? 48u : 32u;
+}
 
 /** Where the ML-KEM part of a hybrid group's share or secret, with @p ecdh_len ECDH bytes, starts. */
 static size_t kem_at(GTLS_Group group, size_t ecdh_len) {
@@ -689,20 +727,23 @@ static GTLS_Result gen_one(GTLS_Conn * c, GTLS_Group group, GTLS_KeyShare * shar
     if (*kem_drawn) {
       return GTLS_ERR_INVALID; /* one decapsulation key is kept, for one hybrid share */
     }
+    const Kem * kem = kem_of(group);
+
+    /* No key is held here: gtls_conn_gen_shares freed any before, whose set
+     * may have been the other, and makes one hybrid share a call. */
+    c->mlkem_dk = gcu_allocator_malloc(c->allocator, kem->dk_len);
     if (c->mlkem_dk == NULL) {
-      c->mlkem_dk = gcu_allocator_malloc(c->allocator, GSEC_MLKEM768_DK_LEN);
-      if (c->mlkem_dk == NULL) {
-        return GTLS_ERR_OOM;
-      }
+      return GTLS_ERR_OOM;
     }
-    result = gtls_from_gsec(gsec_mlkem768_keygen(
+    c->mlkem_dk_len = kem->dk_len;
+    result = gtls_from_gsec(kem->keygen(
         share->pub + kem_at(group, plen), c->mlkem_dk));
     if (result != GTLS_OK) {
       return result;
     }
     *kem_drawn = 1;
-    at = ecdh_at(group, GSEC_MLKEM768_EK_LEN);
-    share->pub_len = GSEC_MLKEM768_EK_LEN;
+    at = ecdh_at(group, kem->ek_len);
+    share->pub_len = kem->ek_len;
   }
   if ((*drawn & bit) == 0) {
     result = ecdh_draw(c, ecdh);
@@ -743,7 +784,7 @@ GTLS_Result gtls_conn_gen_share(GTLS_Conn * c, GTLS_Group group,
 
 /**
  * The client's half of a hybrid group: the server's share is a ciphertext
- * and an ECDH public key. draft-ietf-tls-ecdhe-mlkem-05 section 4.2: a
+ * and an ECDH public key. RFC 10024 section 4.2: a
  * ciphertext of the wrong length is illegal_parameter, any other failure to
  * decapsulate internal_error, and the ECDH part is checked as for its group
  * alone. A ciphertext that does not decrypt is not a failure: ML-KEM's
@@ -754,26 +795,27 @@ static GTLS_Result hybrid_client_secret(GTLS_Conn * c, GTLS_Group group,
     const unsigned char * kx, size_t kx_len, unsigned char * out, size_t * out_len) {
   GTLS_Group ecdh = ecdh_group(group);
   size_t plen = ecdh_pub_len(ecdh);
+  const Kem * kem = kem_of(group);
   size_t n = 0;
   GTLS_Result result;
 
   /* One comparison of the whole: the ciphertext's length is the client's
    * check, and a share shorter than its ECDH part fails it too. */
-  if (kx_len != GSEC_MLKEM768_CT_LEN + plen) {
+  if (kx_len != kem->ct_len + plen) {
     return GTLS_ERR_PROTOCOL;
   }
-  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, GSEC_MLKEM768_CT_LEN), plen,
-      out + ecdh_at(group, GSEC_MLKEM768_SS_LEN), &n);
+  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, kem->ct_len), plen,
+      out + ecdh_at(group, GTLS_KEM_SS_LEN), &n);
   if (result != GTLS_OK) {
     return result;
   }
   if (c->mlkem_dk == NULL ||
-      gsec_mlkem768_decaps(c->mlkem_dk, GSEC_MLKEM768_DK_LEN,
-          kx + kem_at(group, plen), GSEC_MLKEM768_CT_LEN,
+      kem->decaps(c->mlkem_dk, c->mlkem_dk_len,
+          kx + kem_at(group, plen), kem->ct_len,
           out + kem_at(group, n)) != GSEC_OK) {
     return GTLS_ERR_INTERNAL;
   }
-  *out_len = GSEC_MLKEM768_SS_LEN + n;
+  *out_len = GTLS_KEM_SS_LEN + n;
   return GTLS_OK;
 }
 
@@ -791,6 +833,7 @@ GTLS_Result gtls_conn_server_share(GTLS_Conn * c, GTLS_Group group,
     unsigned char * out, size_t * out_len) {
   GTLS_Group ecdh = ecdh_group(group);
   size_t plen = ecdh_pub_len(ecdh);
+  const Kem * kem = kem_of(group);
   size_t n = 0;
   GSEC_Result r;
   GTLS_Result result;
@@ -805,14 +848,14 @@ GTLS_Result gtls_conn_server_share(GTLS_Conn * c, GTLS_Group group,
   gtls_conn_wipe_kx(c);
   memset(mine, 0, sizeof *mine);
   mine->group = (uint16_t)group;
-  if (kx_len != GSEC_MLKEM768_EK_LEN + plen) {
+  if (kx_len != kem->ek_len + plen) {
     return GTLS_ERR_PROTOCOL; /* a share of the wrong length */
   }
   /* The encapsulation key check of FIPS 203 section 7.2 is made inside the
    * encapsulation, on the copy it then uses; a key that fails it is the
-   * client's fault (draft-ietf-tls-ecdhe-mlkem-05 section 4.2). */
-  r = gsec_mlkem768_encaps(kx + kem_at(group, plen), GSEC_MLKEM768_EK_LEN,
-      mine->pub + kem_at(group, plen), out + kem_at(group, GTLS_HYBRID_ECDH_SECRET_LEN));
+   * client's fault (RFC 10024 section 4.2). */
+  r = kem->encaps(kx + kem_at(group, plen), kem->ek_len,
+      mine->pub + kem_at(group, plen), out + kem_at(group, ecdh_secret_len(ecdh)));
   if (r == GSEC_ERR_CORRUPT) {
     return GTLS_ERR_PROTOCOL;
   }
@@ -821,18 +864,18 @@ GTLS_Result gtls_conn_server_share(GTLS_Conn * c, GTLS_Group group,
   }
   result = ecdh_draw(c, ecdh);
   if (result == GTLS_OK) {
-    result = ecdh_public(c, ecdh, mine->pub + ecdh_at(group, GSEC_MLKEM768_CT_LEN));
+    result = ecdh_public(c, ecdh, mine->pub + ecdh_at(group, kem->ct_len));
   }
   if (result != GTLS_OK) {
     return result == GTLS_ERR_PROTOCOL ? GTLS_ERR_INTERNAL : result;
   }
-  mine->pub_len = GSEC_MLKEM768_CT_LEN + plen;
-  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, GSEC_MLKEM768_EK_LEN), plen,
-      out + ecdh_at(group, GSEC_MLKEM768_SS_LEN), &n);
+  mine->pub_len = kem->ct_len + plen;
+  result = ecdh_secret(c, ecdh, kx + ecdh_at(group, kem->ek_len), plen,
+      out + ecdh_at(group, GTLS_KEM_SS_LEN), &n);
   if (result != GTLS_OK) {
     return result;
   }
-  *out_len = GSEC_MLKEM768_SS_LEN + n;
+  *out_len = GTLS_KEM_SS_LEN + n;
   return GTLS_OK;
 }
 
@@ -2155,7 +2198,7 @@ static GTLS_Result on_server_key_exchange(GTLS_Conn * c, const unsigned char * m
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  /* A key share holds up to a hybrid's 1249 bytes, the ClientKeyExchange's
+  /* A key share holds up to a hybrid's 1665 bytes, the ClientKeyExchange's
    * copy an ECDH point's 97: only the curve check above keeps a hybrid out,
    * so the copy is bounded here too rather than by that check alone. */
   if (share.pub_len > sizeof c->kx12_pub) {

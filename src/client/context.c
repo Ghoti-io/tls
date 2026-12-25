@@ -42,10 +42,12 @@ static const GTLS_Suite default_suites[3] = {
   GTLS_SUITE_AES_256_GCM_SHA384
 };
 
-/* The hybrid groups first, so that two ends that both have one settle on it
- * (draft-ietf-tls-ecdhe-mlkem-05), X25519MLKEM768 at the head; then the ECDH
- * groups, which are also the default under TLS 1.2, which has no hybrid. */
-static const GTLS_Group default_groups[GTLS_GROUPS_MAX] = {
+/* The hybrid groups first, so that two ends that both have one settle on it,
+ * X25519MLKEM768 at the head; then the ECDH groups, which are also the default
+ * under TLS 1.2, which has no hybrid. SecP384r1MLKEM1024 is not here: it is
+ * for a deployment that asks for it (documentation/design.md, Hybrid key
+ * exchange). */
+static const GTLS_Group default_groups[GTLS_DEFAULT_GROUPS] = {
   GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
   GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1
 };
@@ -1304,10 +1306,10 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
   if (config->group_count == 0 && (c->versions & GTLS_VERSION_TLS13) == 0) {
     memcpy(c->groups, default_groups + DEFAULT_GROUPS_TLS12_AT,
         sizeof default_groups - DEFAULT_GROUPS_TLS12_AT * sizeof *default_groups);
-    c->group_count = GTLS_GROUPS_MAX - DEFAULT_GROUPS_TLS12_AT;
+    c->group_count = GTLS_DEFAULT_GROUPS - DEFAULT_GROUPS_TLS12_AT;
   } else if (config->group_count == 0) {
     memcpy(c->groups, default_groups, sizeof default_groups);
-    c->group_count = GTLS_GROUPS_MAX;
+    c->group_count = GTLS_DEFAULT_GROUPS;
   } else {
     for (i = 0; i < config->group_count; i++) {
       if (!group_known((unsigned)config->groups[i])) {

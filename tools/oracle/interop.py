@@ -144,8 +144,8 @@ CASE_TIMEOUT = 40
 # The most any container lives, enforced inside it (lifetime.py): far past the
 # longest a case keeps one, so it ends only a container nothing else will.
 LIFETIME = 600
-POPULATION_FLOOR = 403   # cases a full run must have run
-PASS_FLOOR = 326         # and how many of them must have interoperated
+POPULATION_FLOOR = 413   # cases a full run must have run
+PASS_FLOOR = 336         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -240,11 +240,12 @@ GROUPS = {
     "x25519": ("X25519", "001d", ("X25519",)),
     "p256": ("P-256", "0017", ("prime256v1", "secp256r1", "P-256")),
     "p384": ("P-384", "0018", ("secp384r1", "P-384")),
-    # draft-ietf-tls-ecdhe-mlkem-05's hybrids, TLS 1.3 alone: the 1.2 populations leave them out.
+    # RFC 10024's hybrids, TLS 1.3 alone: the 1.2 populations leave them out.
     "x25519mlkem768": ("X25519MLKEM768", "11ec", ("X25519MLKEM768",)),
     "p256mlkem768": ("SecP256r1MLKEM768", "11eb", ("SecP256r1MLKEM768",)),
+    "p384mlkem1024": ("SecP384r1MLKEM1024", "11ed", ("SecP384r1MLKEM1024",)),
 }
-HYBRIDS = ("x25519mlkem768", "p256mlkem768")
+HYBRIDS = ("x25519mlkem768", "p256mlkem768", "p384mlkem1024")
 SCHEMES = {  # ours -> (OpenSSL name, key kind)
     "pss256": ("rsa_pss_rsae_sha256", "rsa"),
     "pss384": ("rsa_pss_rsae_sha384", "rsa"),
@@ -1389,6 +1390,8 @@ def group_matcher_problems():
         ("Negotiated TLS1.3 group: X25519MLKEM768\n", "x25519mlkem768", True),
         ("Negotiated TLS1.3 group: X25519MLKEM768\n", "x25519", False),
         ("Negotiated TLS1.3 group: SecP256r1MLKEM768\n", "p256", False),
+        ("Negotiated TLS1.3 group: SecP384r1MLKEM1024\n", "p384mlkem1024", True),
+        ("Negotiated TLS1.3 group: SecP384r1MLKEM1024\n", "p384", False),
         ("Negotiated TLS1.3 group: <NULL>\nPeer Temp Key: X25519, 253 bits\n", "x25519", True),
         ("Peer Temp Key: X25519, 253 bits\n", "x25519mlkem768", False),
         ("Supported groups: X25519MLKEM768\nPeer Temp Key: X25519MLKEM768\n", "x25519mlkem768", True),
@@ -2376,13 +2379,13 @@ PLANTS = {
                                  "result = gtls_binder_transcript(&c->sec.transcript, msg, o->psk_trunc - 1u, c->scratch.th);",
                                  ["server/resume-suite-aes128", "server/resume-suite-aes256", "server/resume-suite-chacha",
                                   "server/resume-group-x25519", "server/resume-group-p256", "server/resume-group-p384",
-                                  "server/resume-group-x25519mlkem768", "server/resume-group-p256mlkem768",
+                                  "server/resume-group-x25519mlkem768", "server/resume-group-p256mlkem768", "server/resume-group-p384mlkem1024",
                                   "server/resume-retry-p256", "server/resume-retry-p384-aes256", "server/resume-alpn"]),
     "resume-client-binder": ("src/client/client.c",
                              "result = patch_binder(c, &empty, &c->hello);", "result = GTLS_OK;",
                              ["client/resume-suite-aes128", "client/resume-suite-aes256", "client/resume-suite-chacha",
                               "client/resume-group-x25519", "client/resume-group-p256", "client/resume-group-p384",
-                              "client/resume-group-x25519mlkem768", "client/resume-group-p256mlkem768",
+                              "client/resume-group-x25519mlkem768", "client/resume-group-p256mlkem768", "client/resume-group-p384mlkem1024",
                               "client/resume-alpn"]),
     "resume-client-binder-retry": ("src/client/client.c",
                                    "result = patch_binder(c, &c->sec.transcript, &h2);", "result = GTLS_OK;",
@@ -2416,7 +2419,7 @@ PLANTS = {
                                    "  return verdict == 1 && 0;\n}",
                                    ["server/early-suite-aes128", "server/early-suite-aes256", "server/early-suite-chacha",
                                     "server/early-group-x25519", "server/early-group-p256", "server/early-group-p384",
-                                    "server/early-group-x25519mlkem768", "server/early-group-p256mlkem768",
+                                    "server/early-group-x25519mlkem768", "server/early-group-p256mlkem768", "server/early-group-p384mlkem1024",
                                     "server/early-alpn", "server/early-compat", "server/early-replay"]),
     "early-server-ignores-callback": ("src/server/server.c", "  return verdict == 1;\n}",
                                       "  return verdict == 1 || 1;\n}",
@@ -2437,7 +2440,7 @@ PLANTS = {
                                    "      result = GTLS_OK;",
                                    ["client/early-suite-aes128", "client/early-suite-aes256", "client/early-suite-chacha",
                                     "client/early-group-x25519", "client/early-group-p256", "client/early-group-p384",
-                                    "client/early-group-x25519mlkem768", "client/early-group-p256mlkem768",
+                                    "client/early-group-x25519mlkem768", "client/early-group-p256mlkem768", "client/early-group-p384mlkem1024",
                                     "client/early-alpn", "client/early-compat", "client/early-replay"]),
     "early-client-retry-keeps-early": ("src/msg/msg.c",
                                        "    if (e->type == GTLS_EXT_EARLY_DATA) {\n"

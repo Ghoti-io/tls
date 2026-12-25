@@ -94,7 +94,8 @@ TEST(Wipe, NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage) {
   /* Fail at each of: ServerHello is fine and the flight is refused at
    * EncryptedExtensions, at Certificate, at CertificateVerify, at Finished;
    * in X25519 and in each hybrid, whose two parts are watched as well. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768})
+  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+      GTLS_GROUP_SECP384R1MLKEM1024})
   for (int stage = 0; stage < 4; stage++) {
     TestAlloc alloc;
     Watch watch;
@@ -106,7 +107,9 @@ TEST(Wipe, NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage) {
       w.cfg.group_count = 1;
       w.build();
       ScriptedRandom rnd;
-      rnd.chunks = {kClientRandom, kClientPrivate};
+      /* A P-384 scalar is 48 bytes; its first 32 are kClientPrivate, still watched. */
+      const Bytes priv(g == GTLS_GROUP_SECP384R1MLKEM1024 ? 48 : 32, 0x66);
+      rnd.chunks = {kClientRandom, priv};
       gtls_conn_set_hooks(w.conn, ScriptedRandom::fn, &rnd, nullptr, nullptr);
       SimOptions o = w.server_options();
       o.group = g;
@@ -125,7 +128,7 @@ TEST(Wipe, NoSecretReachesAFreedBlockWhenTheHandshakeFailsAtAnyMessage) {
           Bytes(k.c_hs, k.c_hs + 32), Bytes(k.s_hs, k.s_hs + 32)};
       if (g != GTLS_GROUP_X25519) {
         ASSERT_EQ(s.kem_ss.size(), 32u);
-        ASSERT_EQ(s.ecdh_ss.size(), 32u);
+        ASSERT_EQ(s.ecdh_ss.size(), g == GTLS_GROUP_SECP384R1MLKEM1024 ? 48u : 32u);
         watch.secrets.push_back(s.kem_ss);
         watch.secrets.push_back(s.ecdh_ss);
         const unsigned char * raw = reinterpret_cast<const unsigned char *>(w.conn);
@@ -322,7 +325,8 @@ TEST(WipeStream, AServerThatFailsAtAnyStageHoldsNothingAfterwards) {
   /* stage 0: no ALPN overlap; 1: a refused ClientHello; 2: a tampered Finished;
    * 3: a truncated stream after the handshake; 4: a record that does not
    * authenticate. In X25519 and in each hybrid. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768})
+  for (GTLS_Group g : {GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+      GTLS_GROUP_SECP384R1MLKEM1024})
   for (int stage = 0; stage < 5; stage++) {
     TestAlloc alloc;
     Watch watch;

@@ -20,7 +20,8 @@ namespace {
 const GTLS_Suite kSuites[] = {GTLS_SUITE_AES_128_GCM_SHA256, GTLS_SUITE_AES_256_GCM_SHA384,
     GTLS_SUITE_CHACHA20_POLY1305_SHA256};
 const GTLS_Group kGroups[] = {GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1,
-    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768};
+    GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+    GTLS_GROUP_SECP384R1MLKEM1024};
 
 /** Complete the handshake and a round of data each way, and close cleanly. */
 void talk(Pair & p, size_t chunk) {
@@ -74,6 +75,8 @@ TEST(Loopback, EverySuiteAndGroupWithTheStreamSplitAtEveryByte) {
         p.scfg.suite_count = 1;
         p.ccfg.groups = &group;
         p.ccfg.group_count = 1;
+        p.scfg.groups = &group;
+        p.scfg.group_count = 1;
         ASSERT_EQ(p.build(), GTLS_OK);
         talk(p, chunk);
         EXPECT_EQ(gtls_conn_suite(p.c.conn), static_cast<uint16_t>(suite));
@@ -998,12 +1001,20 @@ TEST(StreamSni, TheClientGetsTheIdentityItAskedFor) {
 
 TEST(StreamRetry, TheClientRetriesAndBothSidesAgree) {
   std::unique_ptr<Cred> cred = ed_cred();
-  /* The default client shares X25519MLKEM768 and X25519, so each of these is a retry. */
-  for (GTLS_Group want : {GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1, GTLS_GROUP_SECP256R1MLKEM768}) {
+  /* The default client shares X25519MLKEM768 and X25519, so each of these is a
+   * retry. The last is in no default list, so there the client lists it,
+   * behind X25519MLKEM768, whose ML-KEM key is the smaller set's. */
+  const GTLS_Group listed[2] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP384R1MLKEM1024};
+  for (GTLS_Group want : {GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1, GTLS_GROUP_SECP256R1MLKEM768,
+      GTLS_GROUP_SECP384R1MLKEM1024}) {
     for (size_t chunk : {size_t(0), size_t(1), size_t(13)}) {
       Pair p(*cred);
       p.scfg.groups = &want;
       p.scfg.group_count = 1;
+      if (want == GTLS_GROUP_SECP384R1MLKEM1024) {
+        p.ccfg.groups = listed;
+        p.ccfg.group_count = 2;
+      }
       ASSERT_EQ(p.build(), GTLS_OK);
       talk(p, chunk);
       EXPECT_TRUE(gtls_conn_retried(p.c.conn));

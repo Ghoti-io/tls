@@ -427,7 +427,8 @@ static int f_version(Conf * c, const char * name, const char * value) {
 
 static int known_group(long v) {
   return v == GTLS_GROUP_X25519 || v == GTLS_GROUP_SECP256R1 || v == GTLS_GROUP_SECP384R1 ||
-      v == GTLS_GROUP_X25519MLKEM768 || v == GTLS_GROUP_SECP256R1MLKEM768;
+      v == GTLS_GROUP_X25519MLKEM768 || v == GTLS_GROUP_SECP256R1MLKEM768 ||
+      v == GTLS_GROUP_SECP384R1MLKEM1024;
 }
 
 static int f_curves(Conf * c, const char * name, const char * value) {

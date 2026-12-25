@@ -1,9 +1,9 @@
 /**
  * @file
  *
- * The hybrid groups of draft-ietf-tls-ecdhe-mlkem-05: X25519MLKEM768 and
- * SecP256r1MLKEM768. The share and secret layouts are pinned against peers
- * written here from the draft's section 4, not from the library: the
+ * The hybrid groups of RFC 10024: X25519MLKEM768, SecP256r1MLKEM768 and
+ * SecP384r1MLKEM1024. The share and secret layouts are pinned against peers
+ * written here from the RFC's section 4, not from the library: the
  * simulated server (sim.h) for the client, and ClientHellos built byte by
  * byte (hello.h) with the secret recomputed here for the server. Then each
  * length and validity check with its alert, the key-share policy of each
@@ -26,6 +26,43 @@ namespace {
 
 const size_t kEk = GSEC_MLKEM768_EK_LEN;
 const size_t kCt = GSEC_MLKEM768_CT_LEN;
+
+/** What RFC 10024 section 4 gives each group, written from the RFC. */
+struct Layout {
+  GTLS_Group group;
+  GTLS_Group curve;
+  size_t ecdh_pub;     /* the ECDH share */
+  size_t ecdh_secret;  /* its x-coordinate, or X25519's output */
+  size_t ek, dk, ct;   /* the ML-KEM set */
+  size_t client, server;  /* the whole shares */
+};
+
+const Layout kHybrids[] = {
+    {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519, 32, 32, 1184, 2400, 1088, 1216, 1120},
+    {GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1, 65, 32, 1184, 2400, 1088, 1249, 1153},
+    {GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_SECP384R1, 97, 48, 1568, 3168, 1568, 1665, 1665},
+};
+
+const Layout & layout(unsigned group) {
+  for (const Layout & l : kHybrids) {
+    if (static_cast<unsigned>(l.group) == group) return l;
+  }
+  ADD_FAILURE() << "not a hybrid: " << group;
+  return kHybrids[0];
+}
+
+/** Where the ML-KEM key starts in a client share: first for X25519's group alone. */
+size_t ek_at(unsigned group) {
+  return group == GTLS_GROUP_X25519MLKEM768 ? 0 : layout(group).ecdh_pub;
+}
+
+/** A server's groups for @p group: its default list, or a list naming the group no default has. */
+std::vector<GTLS_Group> server_groups(unsigned group) {
+  if (group == GTLS_GROUP_SECP384R1MLKEM1024) {
+    return {GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_X25519};
+  }
+  return {};
+}
 
 bool contains(const unsigned char * p, size_t n, const Bytes & needle) {
   if (needle.empty() || n < needle.size()) {
@@ -58,14 +95,14 @@ Bytes handshake_secret_of(const Bytes & shared) {
 /** The connection, and the decapsulation key's own block while it has one, hold @p needle. */
 bool conn_holds(const GTLS_Conn * c, const Bytes & needle) {
   return contains(reinterpret_cast<const unsigned char *>(c), sizeof(GTLS_Conn), needle) ||
-         (c->mlkem_dk != nullptr && contains(c->mlkem_dk, GSEC_MLKEM768_DK_LEN, needle));
+         (c->mlkem_dk != nullptr && contains(c->mlkem_dk, c->mlkem_dk_len, needle));
 }
 
 /** The client's decapsulation key, which must be held. */
 Bytes held_dk(const GTLS_Conn * c) {
   EXPECT_NE(c->mlkem_dk, nullptr);
   if (c->mlkem_dk == nullptr) return Bytes();
-  return Bytes(c->mlkem_dk, c->mlkem_dk + GSEC_MLKEM768_DK_LEN);
+  return Bytes(c->mlkem_dk, c->mlkem_dk + c->mlkem_dk_len);
 }
 
 struct Share {
@@ -143,39 +180,48 @@ GTLS_Result run_against(GTLS_Group group, std::vector<GTLS_Group> client_groups,
 
 struct HybridClient {
   unsigned group;
-  Bytes dk = Bytes(GSEC_MLKEM768_DK_LEN);
-  Bytes ek = Bytes(kEk);
-  Bytes x_priv = Bytes(32, 0x33);
-  Bytes p_priv = Bytes(32, 0x21);
+  Layout l;
+  Bytes dk;
+  Bytes ek;
+  Bytes ecdh_priv;
 
-  explicit HybridClient(unsigned g) : group(g) {
-    EXPECT_EQ(gsec_mlkem768_keygen(ek.data(), dk.data()), GSEC_OK);
+  explicit HybridClient(unsigned g) : group(g), l(layout(g)), dk(l.dk), ek(l.ek) {
+    EXPECT_EQ(g == GTLS_GROUP_SECP384R1MLKEM1024 ? gsec_mlkem1024_keygen(ek.data(), dk.data())
+                                                 : gsec_mlkem768_keygen(ek.data(), dk.data()),
+        GSEC_OK);
+    /* client_share()'s private keys. */
+    ecdh_priv = x() ? Bytes(32, 0x33) : Bytes(l.ecdh_secret, 0x21);
   }
   bool x() const { return group == GTLS_GROUP_X25519MLKEM768; }
-  /** The client share, draft section 4.1: ek || X25519, or P-256 point || ek. */
+  /** The client share, RFC 10024 section 4.1: ek || X25519, or point || ek. */
   Bytes share() const {
-    Bytes e = client_share(x() ? GTLS_GROUP_X25519 : GTLS_GROUP_SECP256R1);
+    Bytes e = client_share(l.curve);
     Bytes out = x() ? ek : e;
     const Bytes & tail = x() ? e : ek;
     out.insert(out.end(), tail.begin(), tail.end());
     return out;
   }
-  /** The secret from the server's share, draft sections 4.2 and 4.3, in the draft's order. */
+  /** The secret from the server's share, sections 4.2 and 4.3, in the RFC's order. */
   Bytes secret(const Bytes & server_share) const {
-    const size_t elen = x() ? 32 : 65;
-    EXPECT_EQ(server_share.size(), kCt + elen);
-    if (server_share.size() != kCt + elen) return Bytes();
-    Bytes ct = x() ? Bytes(server_share.begin(), server_share.begin() + kCt)
-                   : Bytes(server_share.begin() + elen, server_share.end());
-    Bytes pt = x() ? Bytes(server_share.begin() + kCt, server_share.end())
-                   : Bytes(server_share.begin(), server_share.begin() + elen);
-    Bytes kem(32), ecdh(32);
-    EXPECT_EQ(gsec_mlkem768_decaps(dk.data(), dk.size(), ct.data(), ct.size(), kem.data()), GSEC_OK);
+    EXPECT_EQ(server_share.size(), l.server);
+    if (server_share.size() != l.server) return Bytes();
+    Bytes ct = x() ? Bytes(server_share.begin(), server_share.begin() + l.ct)
+                   : Bytes(server_share.begin() + l.ecdh_pub, server_share.end());
+    Bytes pt = x() ? Bytes(server_share.begin() + l.ct, server_share.end())
+                   : Bytes(server_share.begin(), server_share.begin() + l.ecdh_pub);
+    Bytes kem(32), ecdh(l.ecdh_secret);
+    EXPECT_EQ(group == GTLS_GROUP_SECP384R1MLKEM1024
+                  ? gsec_mlkem1024_decaps(dk.data(), dk.size(), ct.data(), ct.size(), kem.data())
+                  : gsec_mlkem768_decaps(dk.data(), dk.size(), ct.data(), ct.size(), kem.data()),
+        GSEC_OK);
     if (x()) {
-      EXPECT_EQ(gsec_x25519(x_priv.data(), pt.data(), ecdh.data()), GSEC_OK);
+      EXPECT_EQ(gsec_x25519(ecdh_priv.data(), pt.data(), ecdh.data()), GSEC_OK);
     } else {
       EXPECT_EQ(pt[0], 4u);
-      EXPECT_EQ(gsec_ecdh_p256(p_priv.data(), pt.data() + 1, ecdh.data()), GSEC_OK);
+      EXPECT_EQ(group == GTLS_GROUP_SECP384R1MLKEM1024
+                    ? gsec_ecdh_p384(ecdh_priv.data(), pt.data() + 1, ecdh.data())
+                    : gsec_ecdh_p256(ecdh_priv.data(), pt.data() + 1, ecdh.data()),
+          GSEC_OK);
     }
     Bytes out = x() ? kem : ecdh;
     const Bytes & tail = x() ? ecdh : kem;
@@ -247,8 +293,30 @@ TEST(HybridDefaults, AClientListsBothHybridsFirstAndSharesX25519MLKEM768ThenX255
   EXPECT_EQ(shares[1].group, 0x001du);
   EXPECT_EQ(shares[1].kx.size(), 32u);
   /* The choice named: the X25519 key of the hybrid is the X25519 share's
-   * (draft-ietf-tls-hybrid-design-16 section 3.2 allows it within one hello). */
+   * (RFC 9954 section 3.2 allows it within one hello). */
   EXPECT_EQ(Bytes(shares[0].kx.begin() + kEk, shares[0].kx.end()), shares[1].kx);
+}
+
+TEST(HybridDefaults, SecP384r1MLKEM1024IsInNoDefaultList) {
+  /* The client's default hello does not name it (the test above pins the whole
+   * list); a default server neither takes its share nor retries for it. */
+  std::unique_ptr<Cred> cred = ed_cred();
+  {
+    HybridClient cl(0x11ed);
+    Srv s(*cred);
+    HelloSpec h = hybrid_hello({0x11ed}, {{0x11ed, cl.share()}});
+    EXPECT_EQ(serve(s, h.build()), GTLS_ERR_NO_COMMON);
+    EXPECT_EQ(s.alert(), GTLS_ALERT_HANDSHAKE_FAILURE);
+  }
+  {
+    Srv s(*cred);
+    HelloSpec h = hybrid_hello({0x11ed, GTLS_GROUP_X25519},
+        {{GTLS_GROUP_X25519, client_share(GTLS_GROUP_X25519)}});
+    ASSERT_EQ(serve(s, h.build()), GTLS_OK);
+    GTLS_ServerHello sh = sent_server_hello(s);
+    EXPECT_FALSE(sh.is_hrr);
+    EXPECT_EQ(sh.group, static_cast<unsigned>(GTLS_GROUP_X25519));
+  }
 }
 
 TEST(HybridDefaults, AContextWithoutTls13HasNoHybridAndRefusesOne) {
@@ -257,7 +325,8 @@ TEST(HybridDefaults, AContextWithoutTls13HasNoHybridAndRefusesOne) {
   cfg.trust = w.trust->store;
   cfg.versions = GTLS_VERSION_TLS12;
   GTLS_Context * ctx = nullptr;
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
+           GTLS_GROUP_SECP384R1MLKEM1024}) {
     GTLS_Group list[2] = {GTLS_GROUP_X25519, g};
     cfg.groups = list;
     cfg.group_count = 2;
@@ -274,31 +343,33 @@ TEST(HybridDefaults, AContextWithoutTls13HasNoHybridAndRefusesOne) {
   gtls_context_free(ctx);
 }
 
-TEST(HybridDefaults, AListOfEveryGroupIsTakenAndASixthOrARepeatIsRefused) {
+TEST(HybridDefaults, AListOfEveryGroupIsTakenAndASeventhOrARepeatIsRefused) {
   World w;
   GTLS_ContextConfig cfg = w.cfg;
   cfg.trust = w.trust->store;
   GTLS_Context * ctx = nullptr;
-  GTLS_Group five[5] = {GTLS_GROUP_SECP384R1, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519,
-      GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1};
-  cfg.groups = five;
-  cfg.group_count = 5;
-  ASSERT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_OK);
-  gtls_context_free(ctx);
-  ctx = nullptr;
   GTLS_Group six[6] = {GTLS_GROUP_SECP384R1, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519,
-      GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1, GTLS_GROUP_X25519};
+      GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1MLKEM1024};
   cfg.groups = six;
   cfg.group_count = 6;
+  ASSERT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_OK);
+  EXPECT_EQ(ctx->group_count, 6u);
+  gtls_context_free(ctx);
+  ctx = nullptr;
+  GTLS_Group seven[7] = {GTLS_GROUP_SECP384R1, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519,
+      GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1MLKEM1024,
+      GTLS_GROUP_X25519};
+  cfg.groups = seven;
+  cfg.group_count = 7;
   EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_ERR_INVALID);
   GTLS_Group twice[2] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_X25519MLKEM768};
   cfg.groups = twice;
   cfg.group_count = 2;
   EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_ERR_INVALID);
-  GTLS_Group mlkem1024 = static_cast<GTLS_Group>(0x11ed);
+  GTLS_Group mlkem1024 = static_cast<GTLS_Group>(0x0202);
   cfg.groups = &mlkem1024;
   cfg.group_count = 1;
-  EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_ERR_INVALID) << "SecP384r1MLKEM1024 is not built";
+  EXPECT_EQ(gtls_context_new(nullptr, &cfg, &ctx), GTLS_ERR_INVALID) << "pure ML-KEM-1024 is not built";
   EXPECT_EQ(ctx, nullptr);
 }
 
@@ -319,6 +390,10 @@ TEST(HybridClientShares, AnExplicitListIsHonoredAsGiven) {
       {{GTLS_GROUP_SECP256R1MLKEM768, GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP384R1},
           {0x11eb, 0x0018}, {1249, 97}},
       {{GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}, {0x11ec}, {1216}},
+      {{GTLS_GROUP_SECP384R1MLKEM1024}, {0x11ed}, {1665}},
+      {{GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_X25519}, {0x11ed, 0x001d}, {1665, 32}},
+      {{GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_SECP384R1},
+          {0x11ec, 0x0018}, {1216, 97}},
   };
   for (const Case & c : cases) {
     World w;
@@ -346,7 +421,19 @@ TEST(HybridClientShares, SecP256r1MLKEM768IsThePointThenTheKeyAndSharesItsP256Ke
   EXPECT_EQ(Bytes(shares[0].kx.begin(), shares[0].kx.begin() + 65), shares[1].kx);
 }
 
-/* ------------------------------------------------ the client, both groups */
+TEST(HybridClientShares, SecP384r1MLKEM1024IsThePointThenTheKeyAndSharesItsP384Key) {
+  World w;
+  Bytes ch = first_hello(w, {GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_SECP384R1});
+  std::vector<Share> shares;
+  std::vector<unsigned> groups;
+  ASSERT_NO_FATAL_FAILURE(read_hello(ch, &shares, &groups));
+  ASSERT_EQ(shares.size(), 2u);
+  ASSERT_EQ(shares[0].kx.size(), 1665u) << "97 bytes of point, then 1568 of ML-KEM-1024 key";
+  EXPECT_EQ(shares[0].kx[0], 4u) << "an uncompressed P-384 point first";
+  EXPECT_EQ(Bytes(shares[0].kx.begin(), shares[0].kx.begin() + 97), shares[1].kx);
+}
+
+/* ----------------------------------------------- the client, each group */
 
 TEST(HybridClientShares, TwoHybridSharesInOneHelloAreRefused) {
   /* One decapsulation key is kept, so one hybrid share is made. The share
@@ -365,12 +452,13 @@ TEST(HybridClientShares, TwoHybridSharesInOneHelloAreRefused) {
   EXPECT_EQ(shares[1].pub_len, 32u);
 }
 
-TEST(HybridClient, EachGroupCompletesAgainstAServerWrittenFromTheDraft) {
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+TEST(HybridClient, EachGroupCompletesAgainstAServerWrittenFromTheRfc) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     for (size_t chunk : {size_t(0), size_t(1), size_t(100)}) {
       World w;
       std::vector<GTLS_Group> list;
-      if (g == GTLS_GROUP_SECP256R1MLKEM768) list = {g};
+      if (g != GTLS_GROUP_X25519MLKEM768) list = {g};
       SimServer * s = nullptr;
       ASSERT_EQ(run_against(g, list, nullptr, &w, &s, chunk), GTLS_OK) << g << " chunk " << chunk;
       std::unique_ptr<SimServer> owned(s);
@@ -384,7 +472,8 @@ TEST(HybridClient, EachGroupCompletesAgainstAServerWrittenFromTheDraft) {
 TEST(HybridClient, AServerThatConcatenatesInTheOtherOrderIsNotAgreedWith) {
   /* The control for the test above: with the secret's halves swapped the
    * handshake secrets differ, so the server's Finished cannot verify. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     World w;
     std::vector<GTLS_Group> list = {g};
     EXPECT_EQ(run_against(g, list, [](SimOptions & o) { o.hybrid_swap = true; }, &w),
@@ -396,7 +485,8 @@ TEST(HybridClient, AServerThatConcatenatesInTheOtherOrderIsNotAgreedWith) {
 TEST(HybridClient, AServerThatDisagreesOnlyInTheSecondHalfIsNotAgreedWith) {
   /* The control for a key schedule that reads less than the whole 64 bytes:
    * the parts agree up to the last byte of the second one. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     World w;
     std::vector<GTLS_Group> list = {g};
     EXPECT_EQ(run_against(g, list, [](SimOptions & o) { o.hybrid_tail_flip = true; }, &w),
@@ -414,7 +504,10 @@ TEST(HybridClient, EachWrongServerShareLengthIsIllegalParameter) {
       {GTLS_GROUP_X25519MLKEM768, 1088}, {GTLS_GROUP_X25519MLKEM768, 32},
       {GTLS_GROUP_X25519MLKEM768, 1}, {GTLS_GROUP_X25519MLKEM768, 1216},
       {GTLS_GROUP_SECP256R1MLKEM768, 1152}, {GTLS_GROUP_SECP256R1MLKEM768, 1154},
-      {GTLS_GROUP_SECP256R1MLKEM768, 1120}, {GTLS_GROUP_SECP256R1MLKEM768, 65}};
+      {GTLS_GROUP_SECP256R1MLKEM768, 1120}, {GTLS_GROUP_SECP256R1MLKEM768, 65},
+      {GTLS_GROUP_SECP384R1MLKEM1024, 1664}, {GTLS_GROUP_SECP384R1MLKEM1024, 1666},
+      {GTLS_GROUP_SECP384R1MLKEM1024, 1568}, {GTLS_GROUP_SECP384R1MLKEM1024, 97},
+      {GTLS_GROUP_SECP384R1MLKEM1024, 1153}};
   for (const Case & c : cases) {
     World w;
     std::vector<GTLS_Group> list = {c.g};
@@ -424,7 +517,7 @@ TEST(HybridClient, EachWrongServerShareLengthIsIllegalParameter) {
     }, &w);
     EXPECT_EQ(r, GTLS_ERR_PROTOCOL) << c.g << " " << c.len;
     EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_ILLEGAL_PARAMETER) << c.g << " " << c.len
-        << ": a ciphertext of the wrong length is the client's check (draft section 4.2)";
+        << ": a ciphertext of the wrong length is the client's check (RFC 10024 section 4.2)";
     EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
   }
 }
@@ -444,6 +537,10 @@ TEST(HybridClient, AnEcdhPartTheCurveRefusesIsIllegalParameter) {
        * and reaches the curve check, which (0, 0) fails. */
       {"P-256 point uncompressed (0, 0)", GTLS_GROUP_SECP256R1MLKEM768,
           [](Bytes & p) { std::fill(p.begin() + 1, p.begin() + 65, 0); p[0] = 4; }},
+      {"P-384 point off the curve", GTLS_GROUP_SECP384R1MLKEM1024, [](Bytes & p) { p[96] ^= 1; }},
+      {"P-384 point compressed form byte", GTLS_GROUP_SECP384R1MLKEM1024, [](Bytes & p) { p[0] = 2; }},
+      {"P-384 point uncompressed (0, 0)", GTLS_GROUP_SECP384R1MLKEM1024,
+          [](Bytes & p) { std::fill(p.begin() + 1, p.begin() + 97, 0); p[0] = 4; }},
   };
   for (const Case & c : cases) {
     World w;
@@ -459,10 +556,11 @@ TEST(HybridClient, ACiphertextThatDoesNotDecryptFailsAtTheFinishedNotAtTheShare)
   /* FIPS 203's implicit rejection: decapsulation succeeds with a key the
    * server does not hold, so nothing tells the server whether the ciphertext
    * was well formed; the handshake then fails as any key mismatch does. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     World w;
     std::vector<GTLS_Group> list = {g};
-    const size_t at = g == GTLS_GROUP_X25519MLKEM768 ? 10 : 65 + 10;
+    const size_t at = ek_at(g) + 10;  /* inside the ciphertext */
     SimServer * sp = nullptr;
     GTLS_Result r = run_against(g, list, [at](SimOptions & o) {
       o.mut_share = [at](Bytes & p) { p[at] ^= 0x40; };
@@ -483,7 +581,8 @@ TEST(HybridClient, ADecapsulationThatFailsIsInternalError) {
   /* The only decapsulation failure left once the lengths are right is a
    * decapsulation key whose stored hash is not its encapsulation key's
    * (FIPS 203 section 7.3), which only a fault in this end can make. */
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     World w;
     std::vector<GTLS_Group> list = {g};
     w.cfg.groups = list.data();
@@ -497,7 +596,7 @@ TEST(HybridClient, ADecapsulationThatFailsIsInternalError) {
     w.drain(GTLS_EPOCH_INITIAL);
     s.accept_hello(ch);
     ASSERT_NE(w.conn->mlkem_dk, nullptr);
-    w.conn->mlkem_dk[GSEC_MLKEM768_DK_LEN - 64] ^= 1; /* H(ek), the hash check's input */
+    w.conn->mlkem_dk[L.dk - 64] ^= 1; /* H(ek), the hash check's input */
     EXPECT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_ERR_INTERNAL) << g;
     EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_INTERNAL_ERROR) << g;
     EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
@@ -576,6 +675,10 @@ TEST(HybridClientRetry, IntoEachHybrid) {
   const Case cases[] = {
       {{}, GTLS_GROUP_SECP256R1MLKEM768, 1249},
       {{GTLS_GROUP_X25519, GTLS_GROUP_X25519MLKEM768}, GTLS_GROUP_X25519MLKEM768, 1216},
+      {{GTLS_GROUP_X25519, GTLS_GROUP_SECP384R1MLKEM1024}, GTLS_GROUP_SECP384R1MLKEM1024, 1665},
+      /* From an ML-KEM-768 key to the longer ML-KEM-1024 one, and back. */
+      {{GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP384R1MLKEM1024}, GTLS_GROUP_SECP384R1MLKEM1024, 1665},
+      {{GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_X25519MLKEM768}, GTLS_GROUP_X25519MLKEM768, 1216},
   };
   for (const Case & c : cases) {
     World w;
@@ -600,14 +703,14 @@ TEST(HybridClientRetry, IntoEachHybrid) {
     ASSERT_EQ(shares.size(), 1u);
     EXPECT_EQ(shares[0].group, static_cast<unsigned>(c.into));
     EXPECT_EQ(shares[0].kx.size(), c.size);
-    /* A retry that names a group gets a fresh key pair (hybrid-design
+    /* A retry that names a group gets a fresh key pair (RFC 9954
      * section 2): the second hello's encapsulation key is not the first's. */
     std::vector<Share> first;
     ASSERT_NO_FATAL_FAILURE(read_hello(ch, &first, &groups));
     for (const Share & f : first) {
       if (f.group != 0x11ec) continue;
       Bytes ek1(f.kx.begin(), f.kx.begin() + kEk);
-      const size_t at = c.into == GTLS_GROUP_X25519MLKEM768 ? 0 : 65;
+      const size_t at = ek_at(c.into);
       Bytes ek2(shares[0].kx.begin() + at, shares[0].kx.begin() + at + kEk);
       EXPECT_NE(ek1, ek2) << c.into;
     }
@@ -666,7 +769,8 @@ TEST(HybridClientRetry, ACookieOnlyRetryResendsTheSameShares) {
 /* ------------------------------------------------------- the client's wipes */
 
 TEST(HybridClientWipe, TheKeyAndBothPartsOfTheSecretAreGoneOnceTheServerHelloIsRead) {
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     World w;
     std::vector<GTLS_Group> list = {g};
     w.cfg.groups = list.data();
@@ -682,7 +786,7 @@ TEST(HybridClientWipe, TheKeyAndBothPartsOfTheSecretAreGoneOnceTheServerHelloIsR
     w.drain(GTLS_EPOCH_INITIAL);
     s.accept_hello(ch);
     ASSERT_EQ(s.kem_ss.size(), 32u);
-    ASSERT_EQ(s.ecdh_ss.size(), 32u);
+    ASSERT_EQ(s.ecdh_ss.size(), L.ecdh_secret);
     ASSERT_EQ(w.feed(GTLS_EPOCH_INITIAL, s.sh_msg), GTLS_OK);
     EXPECT_SCRATCH_WIPED(w.conn);
     EXPECT_EQ(w.conn->mlkem_dk, nullptr) << g << ": freed with the share";
@@ -697,7 +801,8 @@ TEST(HybridClientWipe, EveryFailureAtTheShareLeavesNothing) {
    * decapsulation that fails once the ECDH part has been computed, so that
    * half of the secret already exists when the handshake fails. */
   enum Kind { kShort, kBadEcdh, kDecapsAfterEcdh };
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     const bool x = g == GTLS_GROUP_X25519MLKEM768;
     for (Kind kind : {kShort, kBadEcdh, kDecapsAfterEcdh}) {
       World w;
@@ -710,11 +815,12 @@ TEST(HybridClientWipe, EveryFailureAtTheShareLeavesNothing) {
       if (kind == kShort) {
         o.mut_share = [](Bytes & p) { p.pop_back(); };
       } else if (kind == kBadEcdh) {
-        o.mut_share = [x](Bytes & p) {
+        const size_t point_end = L.ecdh_pub;
+        o.mut_share = [x, point_end](Bytes & p) {
           if (x) {
             std::fill(p.begin() + kCt, p.end(), 0);
           } else {
-            p[64] ^= 1;
+            p[point_end - 1] ^= 1;
           }
         };
       }
@@ -725,7 +831,7 @@ TEST(HybridClientWipe, EveryFailureAtTheShareLeavesNothing) {
       w.drain(GTLS_EPOCH_INITIAL);
       s.accept_hello(ch);
       if (kind == kDecapsAfterEcdh) {
-        w.conn->mlkem_dk[GSEC_MLKEM768_DK_LEN - 64] ^= 1;
+        w.conn->mlkem_dk[L.dk - 64] ^= 1;
         dk = held_dk(w.conn);
       }
       const GTLS_Result want = kind == kDecapsAfterEcdh ? GTLS_ERR_INTERNAL : GTLS_ERR_PROTOCOL;
@@ -736,7 +842,7 @@ TEST(HybridClientWipe, EveryFailureAtTheShareLeavesNothing) {
       EXPECT_FALSE(conn_holds(w.conn, dk)) << g << " " << kind;
       EXPECT_FALSE(conn_holds(w.conn, s.kem_ss)) << g << " " << kind;
       if (kind == kDecapsAfterEcdh) {
-        ASSERT_EQ(s.ecdh_ss.size(), 32u);
+        ASSERT_EQ(s.ecdh_ss.size(), L.ecdh_secret);
         EXPECT_FALSE(conn_holds(w.conn, s.ecdh_ss)) << g << ": the half that existed";
       }
     }
@@ -763,7 +869,8 @@ TEST(HybridClientWipe, ADefaultClientAnsweredInAClassicalGroupDropsTheKey) {
 }
 
 TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {
-  for (GTLS_Group g : {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768}) {
+  for (const Layout & L : kHybrids) {
+    const GTLS_Group g = L.group;
     TestAlloc alloc;
     std::vector<Bytes> needles;
     int found = 0;
@@ -800,7 +907,7 @@ TEST(HybridClientWipe, NoPartOfTheSecretOrTheKeyReachesAFreedBlock) {
 /* ------------------------------------------ the decapsulation key's block */
 
 TEST(HybridDecapsulationKey, OnlyAClientThatSharesAHybridAllocatesOne) {
-  /* 2400 bytes a connection does not carry unless it needs them. */
+  /* 2400 or 3168 bytes a connection does not carry unless it needs them. */
   {
     TestAlloc alloc;
     alloc.fail_size = GSEC_MLKEM768_DK_LEN;
@@ -814,15 +921,17 @@ TEST(HybridDecapsulationKey, OnlyAClientThatSharesAHybridAllocatesOne) {
     EXPECT_EQ(w.conn->mlkem_dk, nullptr);
     EXPECT_EQ(alloc.fail_size_hits, 0) << "a client that shares no hybrid";
   }
-  for (unsigned g : {0x11ecu, 0x11ebu}) {
+  for (const Layout & L : kHybrids) {
+    const unsigned g = L.group;
     TestAlloc alloc;
-    alloc.fail_size = GSEC_MLKEM768_DK_LEN;
+    alloc.fail_size = L.dk;
     std::unique_ptr<Cred> cred = ed_cred();
     Srv s(*cred);
     s.allocator = &alloc.a;
     HybridClient cl(g);
     HelloSpec h = hybrid_hello({g, GTLS_GROUP_X25519}, {{g, cl.share()}});
-    ASSERT_EQ(serve(s, h.build()), GTLS_OK) << g;
+    std::vector<GTLS_Group> list = server_groups(g);
+    ASSERT_EQ(serve(s, h.build(), list.empty() ? nullptr : &list), GTLS_OK) << g;
     EXPECT_EQ(gtls_conn_group(s.conn), static_cast<GTLS_Group>(g));
     EXPECT_EQ(s.conn->mlkem_dk, nullptr);
     EXPECT_EQ(alloc.fail_size_hits, 0) << g << ": a server, in a hybrid";
@@ -830,18 +939,23 @@ TEST(HybridDecapsulationKey, OnlyAClientThatSharesAHybridAllocatesOne) {
 }
 
 TEST(HybridDecapsulationKey, AClientThatCannotAllocateItFailsWithOom) {
-  TestAlloc alloc;
-  alloc.fail_size = GSEC_MLKEM768_DK_LEN;
-  {
-    World w;
-    w.allocator = &alloc.a;
-    w.build();
-    EXPECT_EQ(gtls_conn_start(w.conn), GTLS_ERR_OOM);
-    EXPECT_EQ(alloc.fail_size_hits, 1);
-    EXPECT_EQ(w.conn->mlkem_dk, nullptr);
-    EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
+  for (const Layout & L : kHybrids) {
+    TestAlloc alloc;
+    alloc.fail_size = L.dk;
+    {
+      World w;
+      w.allocator = &alloc.a;
+      GTLS_Group list[1] = {L.group};
+      w.cfg.groups = list;
+      w.cfg.group_count = 1;
+      w.build();
+      EXPECT_EQ(gtls_conn_start(w.conn), GTLS_ERR_OOM) << L.group;
+      EXPECT_EQ(alloc.fail_size_hits, 1) << L.group;
+      EXPECT_EQ(w.conn->mlkem_dk, nullptr);
+      EXPECT_TRUE(gtls_conn_secrets_are_wiped(w.conn));
+    }
+    EXPECT_EQ(alloc.live, 0) << L.group;
   }
-  EXPECT_EQ(alloc.live, 0);
 }
 
 TEST(HybridDecapsulationKey, AClientFreedWhileHoldingItLeavesNothing) {
@@ -886,27 +1000,31 @@ TEST(HybridDecapsulationKey, AClientThatFailsBeforeTheServerHelloFreesIt) {
   EXPECT_EQ(alloc.live, 0);
 }
 
-/* ------------------------------------------------ the server, both groups */
+/* ------------------------------------------------ the server, each group */
 
-TEST(HybridServer, EachGroupsShareAndSecretAreTheDraftsLayout) {
-  for (unsigned g : {0x11ecu, 0x11ebu}) {
+TEST(HybridServer, EachGroupsShareAndSecretAreTheRfcsLayout) {
+  for (const Layout & L : kHybrids) {
+    const unsigned g = L.group;
     std::unique_ptr<Cred> cred = ed_cred();
     Srv s(*cred);
     HybridClient cl(g);
     HelloSpec h = hybrid_hello({g, GTLS_GROUP_X25519}, {{g, cl.share()}});
-    ASSERT_EQ(serve(s, h.build()), GTLS_OK) << g;
+    std::vector<GTLS_Group> list = server_groups(g);
+    ASSERT_EQ(serve(s, h.build(), list.empty() ? nullptr : &list), GTLS_OK) << g;
     Bytes kx;
     GTLS_ServerHello sh = sent_server_hello(s, &kx);
     EXPECT_FALSE(sh.is_hrr);
     EXPECT_EQ(sh.group, g);
     EXPECT_EQ(gtls_conn_group(s.conn), static_cast<GTLS_Group>(g));
-    EXPECT_EQ(kx.size(), g == 0x11ec ? 1120u : 1153u);
+    EXPECT_EQ(kx.size(), L.server);
     Bytes shared = cl.secret(kx);
-    ASSERT_EQ(shared.size(), 64u);
+    ASSERT_EQ(shared.size(), L.ecdh_secret + 32);
+    /* The first part is ML-KEM's for X25519MLKEM768, ECDH's for the others. */
+    const size_t first = g == 0x11ec ? 32 : L.ecdh_secret;
     /* Neither part of the secret, nor the whole, outlives the flight that used it. */
-    EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin(), shared.begin() + 32))) << g;
-    EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin() + 32, shared.end()))) << g;
-    /* The handshake secret is HKDF-Extract over all 64 bytes in the draft's
+    EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin(), shared.begin() + first))) << g;
+    EXPECT_FALSE(conn_holds(s.conn, Bytes(shared.begin() + first, shared.end()))) << g;
+    /* The handshake secret is HKDF-Extract over the whole secret in the RFC's
      * order (RFC 8446 section 7.1), computed here without the library's key
      * schedule; the server's must be it. */
     Bytes got(GTLS_HASH_MAX);
@@ -914,25 +1032,29 @@ TEST(HybridServer, EachGroupsShareAndSecretAreTheDraftsLayout) {
     ASSERT_EQ(gtls_conn_debug_secret(s.conn, GTLS_SECRET_HANDSHAKE, got.data(), got.size(), &n), GTLS_OK);
     got.resize(n);
     EXPECT_EQ(got, handshake_secret_of(shared)) << g;
-    /* and not over the other order, nor over the first part alone */
-    Bytes swapped(shared.begin() + 32, shared.end());
-    swapped.insert(swapped.end(), shared.begin(), shared.begin() + 32);
+    /* and not over the other order, nor over the first part alone, nor over
+     * less than all of it */
+    Bytes swapped(shared.begin() + first, shared.end());
+    swapped.insert(swapped.end(), shared.begin(), shared.begin() + first);
     EXPECT_NE(got, handshake_secret_of(swapped)) << g;
-    EXPECT_NE(got, handshake_secret_of(Bytes(shared.begin(), shared.begin() + 32))) << g;
+    EXPECT_NE(got, handshake_secret_of(Bytes(shared.begin(), shared.begin() + first))) << g;
+    EXPECT_NE(got, handshake_secret_of(Bytes(shared.begin(), shared.end() - 1))) << g;
   }
 }
 
 TEST(HybridServer, EachWrongClientShareLengthIsIllegalParameter) {
-  for (unsigned g : {0x11ecu, 0x11ebu}) {
+  for (const Layout & L : kHybrids) {
+    const unsigned g = L.group;
     HybridClient cl(g);
-    const size_t good = g == 0x11ec ? 1216 : 1249;
-    for (size_t len : {good - 1, good + 1, kEk, size_t(32), size_t(65), size_t(1)}) {
+    const size_t good = L.client;
+    for (size_t len : {good - 1, good + 1, L.ek, L.ecdh_pub, size_t(32), size_t(65), size_t(1)}) {
       std::unique_ptr<Cred> cred = ed_cred();
       Srv s(*cred);
       Bytes share = cl.share();
       share.resize(len, 0x5a);
       HelloSpec h = hybrid_hello({g, GTLS_GROUP_X25519}, {{g, share}});
-      EXPECT_EQ(serve(s, h.build()), GTLS_ERR_PROTOCOL) << g << " " << len;
+      std::vector<GTLS_Group> list = server_groups(g);
+      EXPECT_EQ(serve(s, h.build(), list.empty() ? nullptr : &list), GTLS_ERR_PROTOCOL) << g << " " << len;
       EXPECT_EQ(s.alert(), GTLS_ALERT_ILLEGAL_PARAMETER) << g << " " << len;
       EXPECT_TRUE(gtls_conn_secrets_are_wiped(s.conn));
     }
@@ -943,16 +1065,18 @@ TEST(HybridServer, AnEncapsulationKeyThatFailsTheModulusCheckIsIllegalParameter)
   /* FIPS 203 section 7.2: every 12-bit coefficient of the key is below q =
    * 3329. The first coefficient is the low byte and the low nibble of the
    * second: 0xfff is 4095. */
-  for (unsigned g : {0x11ecu, 0x11ebu}) {
+  for (const Layout & L : kHybrids) {
+    const unsigned g = L.group;
     HybridClient cl(g);
     Bytes share = cl.share();
-    const size_t at = g == 0x11ec ? 0 : 65;
+    const size_t at = ek_at(g);
     share[at] = 0xff;
     share[at + 1] |= 0x0f;
     std::unique_ptr<Cred> cred = ed_cred();
     Srv s(*cred);
     HelloSpec h = hybrid_hello({g, GTLS_GROUP_X25519}, {{g, share}});
-    EXPECT_EQ(serve(s, h.build()), GTLS_ERR_PROTOCOL) << g;
+    std::vector<GTLS_Group> list = server_groups(g);
+    EXPECT_EQ(serve(s, h.build(), list.empty() ? nullptr : &list), GTLS_ERR_PROTOCOL) << g;
     EXPECT_EQ(s.alert(), GTLS_ALERT_ILLEGAL_PARAMETER) << g;
     EXPECT_EQ(s.state(), GTLS_STATE_FAILED) << "no flight";
   }
@@ -977,6 +1101,8 @@ TEST(HybridServer, AnEcdhPartTheCurveRefusesIsIllegalParameter) {
       {"X25519 part all zero", 0x11ec, [](Bytes & p) { std::fill(p.begin() + kEk, p.end(), 0); }},
       {"P-256 point off the curve", 0x11eb, [](Bytes & p) { p[64] ^= 1; }},
       {"P-256 point compressed form byte", 0x11eb, [](Bytes & p) { p[0] = 3; }},
+      {"P-384 point off the curve", 0x11ed, [](Bytes & p) { p[96] ^= 1; }},
+      {"P-384 point compressed form byte", 0x11ed, [](Bytes & p) { p[0] = 3; }},
   };
   for (const Case & c : cases) {
     HybridClient cl(c.g);
@@ -985,7 +1111,8 @@ TEST(HybridServer, AnEcdhPartTheCurveRefusesIsIllegalParameter) {
     std::unique_ptr<Cred> cred = ed_cred();
     Srv s(*cred);
     HelloSpec h = hybrid_hello({c.g, GTLS_GROUP_X25519}, {{c.g, share}});
-    EXPECT_EQ(serve(s, h.build()), GTLS_ERR_PROTOCOL) << c.what;
+    std::vector<GTLS_Group> list = server_groups(c.g);
+    EXPECT_EQ(serve(s, h.build(), list.empty() ? nullptr : &list), GTLS_ERR_PROTOCOL) << c.what;
     EXPECT_EQ(s.alert(), GTLS_ALERT_ILLEGAL_PARAMETER) << c.what;
     EXPECT_TRUE(gtls_conn_secrets_are_wiped(s.conn)) << c.what;
   }
@@ -1072,6 +1199,26 @@ TEST(HybridServerChoice, ARetryIntoSecP256r1MLKEM768) {
   EXPECT_EQ(sh2.key_exchange_len, 1153u);
 }
 
+TEST(HybridServerChoice, ARetryIntoSecP384r1MLKEM1024) {
+  std::vector<GTLS_Group> list = {GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_X25519};
+  std::unique_ptr<Cred> cred = ed_cred();
+  Srv s(*cred);
+  HelloSpec h = hybrid_hello({GTLS_GROUP_X25519, 0x11ed},
+      {{GTLS_GROUP_X25519, client_share(GTLS_GROUP_X25519)}});
+  ASSERT_EQ(serve(s, h.build(), &list), GTLS_OK);
+  GTLS_ServerHello sh = sent_server_hello(s);
+  ASSERT_TRUE(sh.is_hrr);
+  EXPECT_EQ(sh.group, 0x11edu);
+  HybridClient cl(0x11ed);
+  HelloSpec h2 = h;
+  h2.shares = {{0x11ed, cl.share()}};
+  ASSERT_EQ(gtls_conn_consume_output(s.conn, GTLS_EPOCH_INITIAL, s.out(GTLS_EPOCH_INITIAL).size()), GTLS_OK);
+  ASSERT_EQ(s.hello(h2.build()), GTLS_OK);
+  GTLS_ServerHello sh2 = sent_server_hello(s);
+  EXPECT_EQ(sh2.group, 0x11edu);
+  EXPECT_EQ(sh2.key_exchange_len, 1665u);
+}
+
 TEST(HybridServerChoice, AClientWithoutAHybridIsServedItsShareWithoutARetry) {
   std::unique_ptr<Cred> cred = ed_cred();
   Srv s(*cred);
@@ -1088,12 +1235,12 @@ TEST(HybridTls12, AServerNeverPicksAHybridForAServerKeyExchange) {
   std::unique_ptr<Cred> cred = ed_cred();
   StreamSrv s(*cred, GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13);
   std::vector<GTLS_Group> list = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
-      GTLS_GROUP_SECP256R1};
+      GTLS_GROUP_SECP384R1MLKEM1024, GTLS_GROUP_SECP256R1};
   s.cfg.groups = list.data();
   s.cfg.group_count = list.size();
   ASSERT_EQ(s.build(), GTLS_OK);
   Hello12 h;
-  h.groups = {0x11ec, 0x11eb, GTLS_GROUP_SECP256R1};
+  h.groups = {0x11ec, 0x11eb, 0x11ed, GTLS_GROUP_SECP256R1};
   ASSERT_EQ(s.hello(h.build12()), GTLS_OK);
   EXPECT_EQ(gtls_conn_version(s.conn), 0x0303u);
   EXPECT_EQ(gtls_conn_group(s.conn), GTLS_GROUP_SECP256R1);
@@ -1129,6 +1276,24 @@ TEST(HybridLoopback, TheDefaultsSettleOnX25519MLKEM768WithoutARetry) {
   EXPECT_EQ(gtls_conn_group(p.c.conn), GTLS_GROUP_X25519MLKEM768);
   EXPECT_EQ(gtls_conn_group(p.s.conn), GTLS_GROUP_X25519MLKEM768);
   EXPECT_FALSE(gtls_conn_retried(p.c.conn));
+}
+
+TEST(HybridLoopback, EachHybridCompletesBetweenTwoEndsThatListIt) {
+  for (const Layout & L : kHybrids) {
+    std::unique_ptr<Cred> cred = ed_cred();
+    Pair p(*cred);
+    GTLS_Group list[1] = {L.group};
+    p.ccfg.groups = list;
+    p.ccfg.group_count = 1;
+    p.scfg.groups = list;
+    p.scfg.group_count = 1;
+    ASSERT_EQ(p.build(), GTLS_OK);
+    p.run();
+    ASSERT_TRUE(p.connected()) << L.group;
+    EXPECT_EQ(gtls_conn_group(p.c.conn), L.group);
+    EXPECT_EQ(gtls_conn_group(p.s.conn), L.group);
+    EXPECT_FALSE(gtls_conn_retried(p.c.conn)) << L.group;
+  }
 }
 
 TEST(HybridLoopback, AClientThatSharesOnlyX25519IsRetriedIntoTheHybridByADefaultServer) {

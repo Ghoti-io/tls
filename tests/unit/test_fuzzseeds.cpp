@@ -444,6 +444,8 @@ TEST(FuzzSeeds, EachHybridSeedReachesTheHybridCode) {
   const Want wants[] = {
       {"client", "hybrid-x25519mlkem768-sh", ee, failed},
       {"client", "hybrid-p256mlkem768-sh", ee, failed},
+      {"client", "hybrid-p384mlkem1024-sh", ee, failed},
+      {"client", "hybrid-p384mlkem1024-whole", ee | failed, 0},
       {"client", "hybrid-default-sh", ee, failed},
       {"client", "hybrid-default-answered-x25519", ee, failed},
       {"client", "hybrid-x25519mlkem768-whole", ee | failed, 0},
@@ -451,6 +453,7 @@ TEST(FuzzSeeds, EachHybridSeedReachesTheHybridCode) {
       {"client", "hybrid-x25519mlkem768-short-share", failed, ee},
       {"server", "hybrid-x25519mlkem768-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
       {"server", "hybrid-p256mlkem768-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
+      {"server", "hybrid-p384mlkem1024-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
       {"server", "hybrid-default-shape-hello", 1u << GTLS_STATE_S_WAIT_FIN, failed},
       {"server", "hybrid-listed-x25519-shared-hello", 1u << GTLS_STATE_S_WAIT_CH2, failed},
       {"server", "hybrid-x25519mlkem768-hello-and-finished", (1u << GTLS_STATE_S_WAIT_FIN) | failed, 0},

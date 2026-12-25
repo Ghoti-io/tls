@@ -164,7 +164,7 @@ const Case kCases[] = {
     {"UnknownCurve", "ed", [](Run12 & t) { t.o.ske_group = 30; /* x448 */ },
         GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER},
     /* A client that offers TLS 1.3 lists the ML-KEM hybrids, which are TLS
-     * 1.3's alone (draft-ietf-tls-ecdhe-mlkem-05): one named in a 1.2
+     * 1.3's alone (RFC 10024): one named in a 1.2
      * ServerKeyExchange is refused, offered or not. */
     {"HybridCurveOffered", "ed", [](Run12 & t) {
           dual(t);

@@ -156,7 +156,7 @@ GTLS_API void gtls_conn_free(GTLS_Conn * conn);
  *
  * A client builds the ClientHello and queues it at ::GTLS_EPOCH_INITIAL,
  * drawing the random and the ephemeral keys from the kernel generator (for a
- * hybrid group, an ML-KEM-768 key pair as well). A
+ * hybrid group, an ML-KEM key pair as well). A
  * server has nothing to send first: it arms the connection to accept a
  * ClientHello, and does no drawing.
  *

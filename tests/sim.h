@@ -358,9 +358,9 @@ struct SimOptions {
    * definition: a server that disagrees, which the client must not
    * complete with. */
   bool hybrid_swap = false;
-  /* A hybrid group's secret with one byte of its second 32 changed: a server
-   * that disagrees only past the first part, which a key schedule reading
-   * the whole 64 bytes must notice. */
+  /* A hybrid group's secret with its last byte changed: a server that
+   * disagrees only past the first part, which a key schedule reading the
+   * whole secret (64 bytes, or SecP384r1MLKEM1024's 80) must notice. */
   bool hybrid_tail_flip = false;
 };
 
@@ -429,37 +429,42 @@ class SimServer {
   Bytes kem_ss, ecdh_ss;
 
   /**
-   * A hybrid group's server share and secret (draft-ietf-tls-ecdhe-mlkem-05
-   * section 4): X25519MLKEM768 is ciphertext || X25519 key and ML-KEM secret
-   * || X25519 secret; SecP256r1MLKEM768 is P-256 point || ciphertext and ECDH
-   * secret || ML-KEM secret.
+   * A hybrid group's server share and secret (RFC 10024 section 4):
+   * X25519MLKEM768 is ciphertext || X25519 key and ML-KEM secret || X25519
+   * secret; SecP256r1MLKEM768 and SecP384r1MLKEM1024 are point || ciphertext
+   * and ECDH secret || ML-KEM secret, with ML-KEM-768 and ML-KEM-1024.
    */
   bool exchange_hybrid(GTLS_Group group, const Bytes & client, Bytes * pub, Bytes * shared) {
     const bool x = group == GTLS_GROUP_X25519MLKEM768;
-    const size_t elen = x ? 32 : 65;
-    if (client.size() != GSEC_MLKEM768_EK_LEN + elen) return false;
-    Bytes ek = x ? Bytes(client.begin(), client.begin() + GSEC_MLKEM768_EK_LEN)
+    const bool big = group == GTLS_GROUP_SECP384R1MLKEM1024;
+    const GTLS_Group curve = x ? GTLS_GROUP_X25519 : big ? GTLS_GROUP_SECP384R1 : GTLS_GROUP_SECP256R1;
+    const size_t elen = x ? 32 : big ? 97 : 65;
+    const size_t eklen = big ? GSEC_MLKEM1024_EK_LEN : GSEC_MLKEM768_EK_LEN;
+    if (client.size() != eklen + elen) return false;
+    Bytes ek = x ? Bytes(client.begin(), client.begin() + eklen)
                  : Bytes(client.begin() + elen, client.end());
-    Bytes epub = x ? Bytes(client.begin() + GSEC_MLKEM768_EK_LEN, client.end())
+    Bytes epub = x ? Bytes(client.begin() + eklen, client.end())
                    : Bytes(client.begin(), client.begin() + elen);
-    Bytes ct(GSEC_MLKEM768_CT_LEN);
-    kem_ss.assign(GSEC_MLKEM768_SS_LEN, 0);
-    if (gsec_mlkem768_encaps(ek.data(), ek.size(), ct.data(), kem_ss.data()) != GSEC_OK) return false;
+    Bytes ct(big ? GSEC_MLKEM1024_CT_LEN : GSEC_MLKEM768_CT_LEN);
+    kem_ss.assign(32, 0);
+    if ((big ? gsec_mlkem1024_encaps(ek.data(), ek.size(), ct.data(), kem_ss.data())
+             : gsec_mlkem768_encaps(ek.data(), ek.size(), ct.data(), kem_ss.data())) != GSEC_OK) return false;
     Bytes mine;
-    if (!exchange(x ? GTLS_GROUP_X25519 : GTLS_GROUP_SECP256R1, epub, &mine, &ecdh_ss)) return false;
+    if (!exchange(curve, epub, &mine, &ecdh_ss)) return false;
     *pub = x ? ct : mine;
     pub->insert(pub->end(), x ? mine.begin() : ct.begin(), x ? mine.end() : ct.end());
     const bool kem_first = x != o.hybrid_swap;
     *shared = kem_first ? kem_ss : ecdh_ss;
     shared->insert(shared->end(), kem_first ? ecdh_ss.begin() : kem_ss.begin(),
         kem_first ? ecdh_ss.end() : kem_ss.end());
-    if (o.hybrid_tail_flip) (*shared)[63] ^= 0x01;
+    if (o.hybrid_tail_flip) shared->back() ^= 0x01;
     return true;
   }
 
   /** The server's key share in @p group, and the shared secret with @p client. */
   bool exchange(GTLS_Group group, const Bytes & client, Bytes * pub, Bytes * shared) {
-    if (group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768) {
+    if (group == GTLS_GROUP_X25519MLKEM768 || group == GTLS_GROUP_SECP256R1MLKEM768 ||
+        group == GTLS_GROUP_SECP384R1MLKEM1024) {
       return exchange_hybrid(group, client, pub, shared);
     }
     if (group == GTLS_GROUP_X25519) {

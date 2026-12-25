@@ -183,7 +183,8 @@ It also supports:
   client. A TLS 1.3 server can also ask later, with
   `gtls_conn_request_client_auth()`.
 - **Post-quantum key exchange** in TLS 1.3, on by default: X25519 or P-256
-  combined with ML-KEM-768.
+  combined with ML-KEM-768 (RFC 10024). P-384 with ML-KEM-1024 is off by
+  default: list `GTLS_GROUP_SECP384R1MLKEM1024` in `groups`.
 - **SLH-DSA signatures** (FIPS 205) in TLS 1.3, off by default: name the
   schemes in `sig_algs` and raise the size limits. Their specification is still
   an Internet-Draft that may change, and their signatures are large and slow

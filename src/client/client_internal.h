@@ -35,7 +35,7 @@
  * one a caller can reach.
  *
  * The random seam covers what this library draws: randoms, ECDH scalars,
- * ticket nonces. The ML-KEM-768 key pair and encapsulation of a hybrid group
+ * ticket nonces. The ML-KEM key pair and encapsulation of a hybrid group
  * draw inside security, from the kernel generator, which this library cannot
  * replace; a handshake in a hybrid group is therefore never reproducible, and
  * a test that needs one to be sets the ECDH groups.
@@ -52,6 +52,7 @@
 #include <ghoti.io/tls/status.h>
 
 #include <ghoti.io/security/slhdsa.h>
+#include <ghoti.io/security/mlkem1024.h>
 #include <ghoti.io/security/mlkem768.h>
 
 #include "../msg/msg_internal.h"
@@ -62,8 +63,10 @@
 /** The most key shares a client's ClientHello carries: a hybrid and an ECDH group. */
 #define GTLS_CLIENT_SHARES_MAX 2u
 
-/** The most groups a context lists: the two hybrids and the three ECDH groups. */
-#define GTLS_GROUPS_MAX 5u
+/** The most groups a context lists: the three hybrids and the three ECDH groups. */
+#define GTLS_GROUPS_MAX 6u
+/** The groups of the default list: every one but SecP384r1MLKEM1024, which a caller lists. */
+#define GTLS_DEFAULT_GROUPS 5u
 
 /** The most a ClientHello can come to, header included, and so the most a server accepts. */
 #define GTLS_HELLO_MAX 65540u
@@ -544,11 +547,12 @@ struct GTLS_Conn {
   unsigned tickets;
 
   GTLS_Secrets sec;
-  /* A client's ML-KEM-768 decapsulation key, GSEC_MLKEM768_DK_LEN bytes, for
+  /* A client's ML-KEM decapsulation key, mlkem_dk_len bytes (its set's), for
    * the hybrid share it sent: allocated when that share is made, and wiped
    * and freed wherever the ECDH keys are wiped (gtls_conn_wipe_kx), so a
    * server, and a client that offers no hybrid, never holds one. */
   unsigned char * mlkem_dk;
+  size_t mlkem_dk_len;
   GTLS_Scratch scratch;       /* see GTLS_Scratch; zero between calls */
   unsigned char * rec_scratch; /* stream: a record's plaintext, GTLS_RECORD_CIPHERTEXT_MAX bytes, allocated when first needed and zero between records */
 
@@ -746,14 +750,14 @@ GTLS_Result gtls_conn_queue(GTLS_Conn * c, GTLS_Epoch epoch, const void * data,
     size_t n);
 /** Random bytes from the seam or the kernel generator. */
 GTLS_Result gtls_conn_draw(GTLS_Conn * c, void * out, size_t n);
-/** 1 for a hybrid group of draft-ietf-tls-ecdhe-mlkem-05, which only TLS 1.3 negotiates. */
+/** 1 for a hybrid group of RFC 10024, which only TLS 1.3 negotiates. */
 int gtls_group_is_hybrid(unsigned group);
 /**
  * A client's key shares, one per group of @p groups (at most
  * ::GTLS_CLIENT_SHARES_MAX, at most one of them a hybrid), the private
  * halves kept in the secrets after the ones held before are wiped. A hybrid
  * share and a share for its ECDH group hold the same ECDH key
- * (draft-ietf-tls-hybrid-design-16 section 3.2 allows it within one
+ * (RFC 9954 section 3.2 allows it within one
  * ClientHello). Under TLS 1.2 it makes the client's ECDHE key.
  */
 GTLS_Result gtls_conn_gen_shares(GTLS_Conn * c, const GTLS_Group * groups,
