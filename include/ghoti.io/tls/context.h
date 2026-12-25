@@ -736,7 +736,9 @@ typedef struct GTLS_ContextConfig {
    * ::GTLS_Limits::max_certificate_bytes,
    * ::GTLS_Limits::max_handshake_message and
    * ::GTLS_Limits::max_output_bytes as far as the sets used need. The schemes
-   * are TLS 1.3's alone, as ML-DSA's are.
+   * are TLS 1.3's alone, as ML-DSA's are: a server that enables TLS 1.2 and
+   * asks for client certificates has to list a scheme of another kind too
+   * (::gtls_context_new refuses it otherwise, ::GTLS_ERR_INVALID).
    *
    * A client needs at least
    * one scheme a server could sign its handshake with under a version it
@@ -1242,6 +1244,8 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   ::GTLS_ContextConfig::omit_end_of_early_data; for client authentication,
  *   a server with a ::GTLS_ContextConfig::client_auth mode (or
  *   ::GTLS_ContextConfig::post_handshake_auth) and no trust store, a server
+ *   that enables TLS 1.2 with a ::GTLS_ContextConfig::client_auth mode and a
+ *   signature list of ML-DSA and SLH-DSA schemes alone, a server
  *   with neither that sets the trust store, signature list
  *   for certificates, hints, required policies, policy callback or any
  *   revocation setting (a mode or scope other than the default, a policy,

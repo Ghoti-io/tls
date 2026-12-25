@@ -2102,7 +2102,7 @@ them, and it refuses one that names them, or an ML-DSA identity
 (`GTLS_ERR_INVALID`). A context that enables both versions offers them in its
 one `signature_algorithms`, and then: a server signs a 1.2 ServerKeyExchange
 with no ML-DSA key; its 1.2 CertificateRequest leaves the schemes out of
-`supported_signature_algorithms`; a client refuses a 1.2 ServerKeyExchange
+`supported_signature_algorithms` ([and needs another to list](#a-request-with-nothing-to-list)); a client refuses a 1.2 ServerKeyExchange
 that names one (`illegal_parameter`); and a certificate signature made with
 ML-DSA maps to no 1.2 scheme, so a `sig_algs_cert` that a 1.2 peer's chain is
 held to does not list it.
@@ -2117,6 +2117,19 @@ context is built grows with the kind of key.
 Two default limits are set for it: `max_signature_bytes` (8192) takes the
 largest signature, and `max_status_response_bytes` (32768) an OCSP response
 signed with ML-DSA that carries its responder's certificate.
+
+### A request with nothing to list
+
+A server that enables TLS 1.2 and asks for client certificates (`client_auth`
+request or require) must list a scheme TLS 1.2 has. A list of ML-DSA or
+SLH-DSA schemes alone is `GTLS_ERR_INVALID` from `gtls_context_new`, with TLS
+1.3 enabled too. A 1.2 CertificateRequest cannot carry an empty
+`supported_signature_algorithms` (RFC 5246 section 7.4.4), and the other ways
+out are worse: a server that left the request unsent to 1.2 clients would skip
+the authentication it was configured for, and one that failed those
+handshakes would hide the mistake until such a client arrived. Add a classical
+scheme, or enable TLS 1.3 alone. Post-handshake authentication is TLS 1.3's,
+so on its own it needs neither.
 
 ## SLH-DSA
 
@@ -2158,7 +2171,8 @@ raise the limits for the sets in use:
   is made. A HashSLH-DSA key has no scheme and is always that.
 - **TLS 1.2** has no code point for them. A context with TLS 1.2 alone refuses
   a list that names one (`GTLS_ERR_INVALID`) and an identity with such a key;
-  a 1.2 `CertificateRequest` lists none; and a `ServerKeyExchange` or
+  a 1.2 `CertificateRequest` lists none
+  ([and needs another scheme to list](#a-request-with-nothing-to-list)); and a `ServerKeyExchange` or
   `CertificateVerify` of TLS 1.2 that names one is `illegal_parameter`, as the
   draft's section 3 requires.
 - **A server's chain** with SLH-DSA CA signatures is sent whether or not the
@@ -2179,6 +2193,20 @@ raise the limits for the sets in use:
   `max_status_response_bytes` (32768). A chain so long that a client's
   certificate does not fit a ticket is resumed by no ticket
   (`gtls_conn_ticket_withheld`).
+
+**What a peer can make an end sign.** The `s` sets take seconds a signature
+and the peer chooses when one is made. A server with such a key signs once in
+each full TLS 1.3 handshake, before the client has proved anything, so anyone
+who can send a ClientHello can ask for one (a resumed handshake signs none).
+A client with such a key signs when the server asks: once in the handshake,
+and, where `post_handshake_auth` is set, once for each later request up to
+`max_post_handshake_auth` (16 by default) on the connection. This library
+rate-limits none of it; limit connections ahead of it.
+
+**Signatures per key.** FIPS 205's sets are designed for at most 2^64
+signatures under one key, and section 5.1 of the draft requires deployments to
+rotate keys well inside that and to count the signatures each key makes. This
+library counts none. A key shared by several servers is counted across them.
 
 **What is tested against what.** `certificate` compares signing and
 verification of all twelve sets with OpenSSL, both ways, and the chains and
