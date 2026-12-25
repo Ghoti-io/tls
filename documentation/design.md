@@ -3626,8 +3626,8 @@ podman or docker, as the calling user. `tools/oracle/bogo_gate.py` carries
 the same three pins as `fetch.sh`, and `make test` holds them equal.
 
 **What is pinned.** `tests/bogo/results.txt` pins every one of the
-runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 954
-pass, 754 fail and 6408 are unimplemented. A test is
+runner's 8116 tests as `PASS`, `FAIL` or `UNIMPLEMENTED`: 963
+pass, 745 fail and 6408 are unimplemented. A test is
 unimplemented when the shim is asked for something this library does not
 have and exits with status 89, which the runner reads as "skip"; the shim
 names the flag and gives its reason, and every reason it can give is in
@@ -3646,7 +3646,7 @@ alert arrived.
 `make check-bogo` fails, naming the test, on any result that differs from
 its pin, on a pinned failure whose signature changed, and on fewer passes
 than the floor,
-954 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
+963 (`PASS_FLOOR` in the gate, which `make test` holds equal to the
 passes `results.txt` pins). Every pinned failure is matched by a `fail`
 line in `reasons.txt` that says why; a line may name tests by a glob, and a
 glob that matches a pinned pass is an error.
@@ -3674,7 +3674,7 @@ across reads, and the runner wants exactly one.
 
 **Why the rest fail or are skipped.** Most failures and almost every skip
 are features this library does not have: TLS 1.0 and 1.1 (433
-of the 754 failures), DTLS and QUIC, RSA key exchange and CBC suites,
+of the 745 failures), DTLS and QUIC, RSA key exchange and CBC suites,
 renegotiation, session-id resumption, Encrypted ClientHello, raw public
 keys, signed certificate timestamps, certificate compression, PAKE and
 external PSKs, ALPS, Channel ID, NPN, keying material exporters, and

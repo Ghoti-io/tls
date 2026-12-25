@@ -105,7 +105,7 @@ MAX_WORKERS = 4         # the runner's own concurrency, at most
 # The most a container lives, enforced inside it (lifetime.py): far past a
 # whole run of the runner, so it ends only a container nothing else will.
 LIFETIME = 4 * 3600
-PASS_FLOOR = 954          # tests that must pass; --anchors holds it equal to results.txt's count
+PASS_FLOOR = 963          # tests that must pass; --anchors holds it equal to results.txt's count
 RESULT_WORDS = ("PASS", "FAIL", "UNIMPLEMENTED")
 UNKNOWN_FLAG = "a flag this shim does not know"
 

@@ -2324,12 +2324,12 @@ FAIL	Client-SignDefault-ECDSA_SHA1-TLS12	failure: gtls: result=GTLS_ERR_ALERT se
 FAIL	Client-SignDefault-ECDSA_SHA1-TLS13	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=certificate_required; exit status 1
 PASS	Client-SignDefault-Ed25519-TLS12
 PASS	Client-SignDefault-Ed25519-TLS13
-FAIL	Client-SignDefault-ML-DSA-44-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Client-SignDefault-ML-DSA-44-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Client-SignDefault-ML-DSA-65-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Client-SignDefault-ML-DSA-65-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Client-SignDefault-ML-DSA-87-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Client-SignDefault-ML-DSA-87-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+FAIL	Client-SignDefault-ML-DSA-44-TLS12	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+PASS	Client-SignDefault-ML-DSA-44-TLS13
+FAIL	Client-SignDefault-ML-DSA-65-TLS12	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+PASS	Client-SignDefault-ML-DSA-65-TLS13
+FAIL	Client-SignDefault-ML-DSA-87-TLS12	wrong error: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
+PASS	Client-SignDefault-ML-DSA-87-TLS13
 FAIL	Client-SignDefault-RSA-TLS1	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	Client-SignDefault-RSA-TLS11	failure: gtls: result=GTLS_ERR_ALERT sent=none received=protocol_version; exit status 1
 FAIL	Client-SignDefault-RSA_PKCS1_SHA1-TLS12	failure: gtls: result=GTLS_ERR_ALERT sent=none received=bad_certificate; exit status 1
@@ -6348,12 +6348,12 @@ FAIL	Server-SignDefault-ECDSA_SHA1-TLS12	failure: gtls: result=GTLS_ERR_NO_COMMO
 PASS	Server-SignDefault-ECDSA_SHA1-TLS13
 PASS	Server-SignDefault-Ed25519-TLS12
 PASS	Server-SignDefault-Ed25519-TLS13
-FAIL	Server-SignDefault-ML-DSA-44-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Server-SignDefault-ML-DSA-44-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Server-SignDefault-ML-DSA-65-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Server-SignDefault-ML-DSA-65-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Server-SignDefault-ML-DSA-87-TLS12	wrong error: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
-FAIL	Server-SignDefault-ML-DSA-87-TLS13	failure: gtls: the key <file> is refused by gcert_key_from_pem (Unsupported feature); exit status 1
+PASS	Server-SignDefault-ML-DSA-44-TLS12
+PASS	Server-SignDefault-ML-DSA-44-TLS13
+PASS	Server-SignDefault-ML-DSA-65-TLS12
+PASS	Server-SignDefault-ML-DSA-65-TLS13
+PASS	Server-SignDefault-ML-DSA-87-TLS12
+PASS	Server-SignDefault-ML-DSA-87-TLS13
 FAIL	Server-SignDefault-RSA-TLS1	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	Server-SignDefault-RSA-TLS11	failure: gtls: result=GTLS_ERR_UNSUPPORTED sent=protocol_version received=none; exit status 1
 FAIL	Server-SignDefault-RSA_PKCS1_SHA1-TLS12	failure: gtls: result=GTLS_ERR_NO_COMMON sent=handshake_failure received=none; exit status 1
