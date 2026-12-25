@@ -697,6 +697,9 @@ static GTLS_Result copy_sni(GTLS_Conn * c, const GTLS_Name * host) {
     }
     memcpy(copy, host->p, host->len);
   }
+  if (c->client_sni != NULL) {
+    (void)gsec_wipe(c->client_sni, c->client_sni_len);
+  }
   gcu_allocator_free(c->allocator, c->client_sni);
   c->client_sni = copy;
   c->client_sni_len = host->len;
@@ -1374,7 +1377,10 @@ static GTLS_Result build_signed(GTLS_Conn * c, GTLS_FlightScratch * k,
             m)
         : gtls_msg_build_certificate_verify(c->scheme, sig, sig_len, m);
   }
-  gcu_allocator_free(c->allocator, big);
+  if (big != NULL) {
+    (void)gsec_wipe(big, cap);
+    gcu_allocator_free(c->allocator, big);
+  }
   return result;
 }
 

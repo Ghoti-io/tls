@@ -568,6 +568,9 @@ static void rev_wait_free(GTLS_Conn * c, struct GTLS_RevWait * w) {
     (void)gsec_wipe(w->want, w->count * sizeof *w->want);
   }
   gcu_allocator_free(c->allocator, w->want);
+  if (w->answer != NULL) {
+    (void)gsec_wipe(w->answer, w->count * sizeof *w->answer);
+  }
   gcu_allocator_free(c->allocator, w->answer);
   if (w->urls != NULL) {
     (void)gsec_wipe(w->urls, w->url_count * sizeof *w->urls);

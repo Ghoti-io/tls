@@ -2289,7 +2289,13 @@ asks whether that object is zero after the call.
   application and early-data buffers, each message built in a temporary), and
   growth wipes too: it allocates the larger block, copies, and wipes and frees the
   old one, because a reallocation would free the old contents unwiped. The peer's
-  certificate is wiped before its free. `WipePlaintext` searches every freed block
+  certificate is wiped before its free, and so is every other block that says
+  who an end is or what its peer's path was found to be: the whole block an
+  identity came out of a ticket in (the certificate, the policies and the
+  revocation identifiers), the server name, a context's identity chains and
+  names, the revocation report and the table of fetched answers, and the block a
+  long signature was made in. Tests require each of these to be zero from end to
+  end when it is freed. `WipePlaintext` searches every freed block
   for an ALPN name from the handshake, slices of application data in both
   directions and the middle of the server's certificate, and requires none; a
   control shows each is present in a live block first.

@@ -1178,7 +1178,7 @@ alloc-auth-peer-oom-internal	src/client/clientauth.c	  c->peer = gcu_allocator_m
 alloc-auth-pha-request-oom-internal	src/client/clientauth.c	  if (result != GTLS_OK) {\n    gtls_transcript_wipe(\&c->sec.pha_transcript);\n    return result;	  if (result != GTLS_OK) {\n    gtls_transcript_wipe(\&c->sec.pha_transcript);\n    return GTLS_ERR_INTERNAL;	testAllocauth	AllocAuthPha.*
 alloc-auth-certificate-leak	src/client/clientauth.c	    result = gtls_conn_queue(c, epoch, m.data, m.len);\n    if (result != GTLS_OK) {\n      gtls_buf_free(\&m);\n      return result; /* gtls_conn_queue() has already failed the connection */	    result = gtls_conn_queue(c, epoch, m.data, m.len);\n    if (result != GTLS_OK) {\n      return result; /* gtls_conn_queue() has already failed the connection */	testAllocauth	Cases/AllocAuthHandshake.*:AllocAuthPha.*
 wipeauth-raw-end-unwiped	src/msg/raw_transcript.c	  gtls_buf_free(\&t->buf); /* wipes the whole block before freeing it */	  t->buf.cap = 0;\n  gtls_buf_free(\&t->buf);	testWipeauth	WipeAuth.*
-wipeauth-peer-unwiped	src/client/client.c	    (void)gsec_wipe(c->peer, total); /* as the leaf: protected under 1.3, either role's */	    (void)total;	testWipeauth	WipeAuth.*
+wipeauth-peer-unwiped	src/client/client.c	(void)gsec_wipe(c->peer, c->peer_block_len);		testWipeauth	WipeAuth.*
 wipeauth-leaf-unwiped	src/client/client.c	    (void)gsec_wipe(c->leaf, c->leaf_len); /* a 1.3 server's is protected */	    (void)0;	testWipeauth	WipeAuth.*
 wipeauth-ticket-plain-unwiped	src/server/server.c	    (void)gsec_wipe(p, sizeof *p);\n    drop_wire(c, wire, wire_len);	    drop_wire(c, wire, wire_len);	testWipeauth	WipeAuth.*
 cv-empty-signature-decoded	src/msg/msg.c	    result = gtls_reader_vector(\&r, 2, 0, 0, \&sig);	    result = gtls_reader_vector(\&r, 2, 1, 0, \&sig);	testNegative	*CertificateVerifyEmptySignature
@@ -1411,12 +1411,23 @@ app-fail-wipe-short	src/client/client.c	(void)gsec_wipe(c->app_in.data, c->app_i
 early-fail-wipe-server-short	src/client/client.c	(void)gsec_wipe(c->early_in.data, c->early_in.cap);	(void)gsec_wipe(c->early_in.data, c->early_in.cap / 8u);	testWipe	WipeEarly.AConnectionThatFails*
 early-fail-wipe-client-short	src/client/client.c	(void)gsec_wipe(c->early_sent.data, c->early_sent.cap);\n    }\n    c->early_sent.len = 0;	(void)gsec_wipe(c->early_sent.data, 64u);\n    }\n    c->early_sent.len = 0;	testEarly	EarlyEnd.AClientThatFails*
 conn-leaf-wipe-short	src/client/client.c	(void)gsec_wipe(c->leaf, c->leaf_len);	(void)gsec_wipe(c->leaf, c->leaf_len / 4u);	testWipeauth	WipeAuth.NothingOfAnAuthenticated*
-wipeauth-peer-short	src/client/client.c	(void)gsec_wipe(c->peer, total);	(void)gsec_wipe(c->peer, total / 4u);	testWipeauth	WipeAuth.NothingOfAnAuthenticated*
+wipeauth-peer-short	src/client/client.c	(void)gsec_wipe(c->peer, c->peer_block_len);	(void)gsec_wipe(c->peer, c->peer_block_len / 4u);	testWipeauth	WipeAuth.NothingOfAnAuthenticated*
 rev-wipe-staples-short	src/client/client.c	(void)gsec_wipe(c->staples, c->staples_len);	(void)gsec_wipe(c->staples, c->staples_len / 4u);	testRevocation	RevocationWipe.KeptStaples*
 session-ticket-wipe-short	src/session/session.c	(void)gsec_wipe(ticket, s->ticket_len);	(void)gsec_wipe(ticket, s->ticket_len / 2u);	testWipe	WipeResume.AFreed*
 ticket-open-block-short	src/session/ticket.c	(void)gsec_wipe(big, n);\n    gcu_allocator_free(allocator, big);	(void)gsec_wipe(big, n / 2u);\n    gcu_allocator_free(allocator, big);	testTicket	TicketIdentity.OpeningFailsCleanly*
 rev-answer-copy-short	src/client/revocation.c	(void)gsec_wipe(w->answer[i].der, w->answer[i].len);	(void)gsec_wipe(w->answer[i].der, w->answer[i].len / 2u);	testRevsweep	RevSweepWipe.CopiedAnswers*
 status-entry-short	src/status/status.c	(void)gsec_wipe(e->der, e->len);	(void)gsec_wipe(e->der, e->len / 2u);	testRevsweep	RevSweepWipe.StatusStoreEntries*
+ticket-release-short	src/session/ticket.c	(void)gsec_wipe(p->id_block, p->id_block_len);	(void)gsec_wipe(p->id_block, p->leaf_len);	testTicket	TicketIdentity.AReleasedBlock*
+resumed-peer-wipe-short	src/client/client.c	(void)gsec_wipe(c->peer, c->peer_block_len);	(void)gsec_wipe(c->peer, c->peer_len[0]);	testWipeauth	WipeAuth.AResumedIdentity*
+host-unwiped	src/client/client.c	(void)gsec_wipe(c->host, c->host_len);		testWipeauth	WipeAuth.TheNamesAndChains*
+sni-wipe-short	src/client/client.c	(void)gsec_wipe(c->client_sni, c->client_sni_len);	(void)gsec_wipe(c->client_sni, c->client_sni_len / 2u);	testWipeauth	WipeAuth.TheNamesAndChains*
+sni-replaced-unwiped	src/server/server.c	(void)gsec_wipe(c->client_sni, c->client_sni_len);		testWipeauth	WipeAuth.TheServerName*
+identity-chain-unwiped	src/client/context.c	(void)gsec_wipe(id->chain, id->chain_bytes);	(void)gsec_wipe(id->chain, id->chain_bytes / 2u);	testWipeauth	WipeAuth.TheNamesAndChains*
+identity-names-unwiped	src/client/context.c	(void)gsec_wipe(id->names, id->names_bytes);		testWipeauth	WipeAuth.TheNamesAndChains*
+rev-report-unwiped	src/client/client.c	(void)gsec_wipe(c->revocation, sizeof *c->revocation);		testRevsweep	RevSweepWipe.CopiedAnswers*
+rev-answer-table-unwiped	src/client/revocation.c	(void)gsec_wipe(w->answer, w->count * sizeof *w->answer);		testRevsweep	RevSweepWipe.CopiedAnswers*
+client-signature-unwiped	src/client/clientauth.c	(void)gsec_wipe(big, cap);	(void)gsec_wipe(big, cap / 2u);	testSlhdsa	SlhDsaSchemes.EachSignsAClientsCertificateVerify
+server-signature-unwiped	src/server/server.c	(void)gsec_wipe(big, cap);	(void)gsec_wipe(big, cap / 2u);	testSlhdsa	SlhDsaSchemes.EachSignsAServersCertificateVerify
 tls12-ske-hybrid-curve	src/client/client.c	  if ((ske.group != GTLS_GROUP_X25519 \&\& ske.group != GTLS_GROUP_SECP256R1 \&\&\n          ske.group != GTLS_GROUP_SECP384R1) ||\n      !offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	  if (!offered_u16(c, GTLS_EXT_SUPPORTED_GROUPS, ske.group)) {	testNegative12	*HybridCurve*
 hrr-group-already-shared	src/client/client.c	        share_sent(c, sh->group)) {	        (unsigned)c->share_groups[0] == sh->group) {	testHybrid	HybridClientRetry.ARetryForAGroupAlreadySharedIsIllegal
 schedule-first-32-only	src/schedule/schedule.c	        s->hlen, ecdhe, ecdhe_len, s->handshake));	        s->hlen, ecdhe, ecdhe_len > 32u ? 32u : ecdhe_len, s->handshake));	testHybrid	HybridServer.EachGroupsShareAndSecretAreTheRfcsLayout:HybridClient.AServerThatDisagreesOnlyInTheSecondHalfIsNotAgreedWith

@@ -150,6 +150,7 @@ GTLS_Result gtls_conn_check_peer_chain(GTLS_Conn * c, const GTLS_CertificateMsg 
   if (c->peer == NULL) {
     return gtls_conn_fail(c, GTLS_ERR_OOM, GTLS_ALERT_INTERNAL_ERROR);
   }
+  c->peer_block_len = total;
   kept = *cert;
   for (i = 0; i < cert->count; i++) {
     memcpy(c->peer + off, cert->der[i], cert->der_len[i]);
@@ -363,6 +364,7 @@ GTLS_Result gtls_server_resume_identity(GTLS_Conn * c, GTLS_TicketPlain * t) {
   /* The block moves to the connection: the leaf, then the policies, which
    * point into it. */
   c->peer = t->id_block;
+  c->peer_block_len = t->id_block_len;
   c->peer_len[0] = t->leaf_len;
   c->peer_count = 1;
   c->peer_policies = t->policies;
@@ -993,6 +995,14 @@ GTLS_Result gtls_client_on_certificate_request(GTLS_Conn * c, const unsigned cha
 
 /* ------------------------------------------------ a client's answer */
 
+/** Wipe and free the block a long signature was made in: it names its signer. */
+static void drop_signature(const GTLS_Conn * c, unsigned char * big, size_t cap) {
+  if (big != NULL) {
+    (void)gsec_wipe(big, cap);
+    gcu_allocator_free(c->allocator, big);
+  }
+}
+
 /**
  * Queue the Certificate (echoing @p ctx) and, with an identity, the
  * CertificateVerify of an answer at @p epoch, each joining @p t. With
@@ -1100,12 +1110,12 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
       break;
   }
   if (result != GTLS_OK) {
-    gcu_allocator_free(c->allocator, big);
+    drop_signature(c, big, cap);
     return result;
   }
   gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_LEN(cap));
   result = gtls_msg_build_certificate_verify(c->cauth_scheme, sig, sig_len, &m);
-  gcu_allocator_free(c->allocator, big);
+  drop_signature(c, big, cap);
   if (result == GTLS_OK) {
     result = m.err;
   }

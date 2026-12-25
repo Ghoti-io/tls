@@ -157,6 +157,7 @@ typedef struct GTLS_TicketPlain {
   const GCERT_RevocationId * rev_ids; /* the path's identifiers but the anchor's: borrowed to seal, into @p id_block once opened */
   size_t rev_id_count;              /* 1 to GTLS_REV_IDS_MAX with @p rev */
   unsigned char * id_block;         /* opened: the leaf, each policy OID, then the identifiers, owned (gtls_ticket_plain_release) */
+  size_t id_block_len;              /* all of @p id_block, which is wiped whole */
 } GTLS_TicketPlain;
 
 /**
@@ -234,7 +235,7 @@ GTLS_Result gtls_ticket_open(const GTLS_TicketKey * keys, size_t count,
     int64_t now, uint16_t version, const unsigned char * ticket, size_t len,
     GTLS_TicketPlain * out, GTLS_TicketScratch * w, const GTLS_Allocator * allocator);
 
-/** Free the identity block an opened state owns, if any, and clear its pointers. */
+/** Wipe and free the identity block an opened state owns, if any, and clear its pointers. */
 void gtls_ticket_plain_release(const GTLS_Allocator * allocator, GTLS_TicketPlain * p);
 
 /**

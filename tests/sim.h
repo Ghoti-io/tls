@@ -262,6 +262,10 @@ struct TestAlloc {
   std::set<const void *> zero_expected;
   int zero_seen = 0;
   int zero_dirty = 0;
+  /* Nonzero: every block of exactly this size must be all zero when it is
+   * freed, for a block a test cannot reach while it is live. */
+  size_t zero_size = 0;
+  int zero_size_seen = 0;
 
   void expect_zero(const void * p) {
     if (blocks.count(const_cast<void *>(p)) == 0) {
@@ -341,6 +345,12 @@ struct TestAlloc {
     }
     if (zero_expected.erase(p) != 0) {
       zero_seen++;
+      if (!all_zero(p, it->second)) {
+        zero_dirty++;
+      }
+    }
+    if (zero_size != 0 && it->second == zero_size) {
+      zero_size_seen++;
       if (!all_zero(p, it->second)) {
         zero_dirty++;
       }

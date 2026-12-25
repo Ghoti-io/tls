@@ -351,6 +351,106 @@ TEST(WipeAuth, TheScanSeesANeedleLeftInAFreedBlock) {
   EXPECT_EQ(freed.largest, 64u);
 }
 
+/* The block a resumed server takes over from the ticket goes on past the
+ * certificate, with the policies the path was valid for. */
+TEST(WipeAuth, AResumedIdentitysBlockIsAllZeroFromEndToEnd) {
+  const Bytes policy = {0x2a, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09};
+  for (bool v12 : {false, true}) {
+    SCOPED_TRACE(v12 ? "TLS 1.2" : "TLS 1.3");
+    ClientCa ca("wipe-resumed", 0x60, {policy});
+    std::unique_ptr<Cred> id = ca.leaf();
+    TestAlloc alloc;
+    {
+      Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+      m.identities({id.get()});
+      if (v12) {
+        m.p.ccfg.versions = GTLS_VERSION_TLS12;
+        m.p.scfg.versions = GTLS_VERSION_TLS12;
+      }
+      m.p.keys = {tkey(7)};
+      m.p.allocator = &alloc.a;
+      ASSERT_EQ(m.p.build(), GTLS_OK);
+      m.p.run();
+      ASSERT_TRUE(m.p.connected()) << m.why();
+      GTLS_Session * s = nullptr;
+      ASSERT_EQ(gtls_conn_session(m.p.c.conn, 0, &s), GTLS_OK);
+      ASSERT_EQ(m.p.again(s), GTLS_OK);
+      m.p.run();
+      gtls_session_free(s);
+      ASSERT_TRUE(m.p.connected()) << m.why();
+      ASSERT_EQ(gtls_conn_resumed(m.p.s.conn), 1);
+      const GTLS_Conn * c = m.p.s.conn;
+      ASSERT_NE(c->peer, nullptr);
+      /* The control: the policy is there, past the certificate. */
+      ASSERT_EQ(alloc.blocks[c->peer], c->peer_len[0] + policy.size());
+      EXPECT_EQ(Bytes(c->peer + c->peer_len[0], c->peer + c->peer_len[0] + policy.size()), policy);
+      alloc.expect_zero(c->peer);
+      alloc.expect_zero(c->leaf);
+      free_connections(m.p, alloc);
+    }
+    EXPECT_EQ(alloc.zero_seen, 2);
+    EXPECT_EQ(alloc.zero_dirty, 0) << "part of the identity was in its block when it was freed";
+    EXPECT_EQ(alloc.live, 0);
+  }
+}
+
+/* Who went where: the server name each end holds, and the certificate chain
+ * and names each context holds for its own end. */
+TEST(WipeAuth, TheNamesAndChainsThatIdentifyAnEndAreWiped) {
+  ClientCa ca("wipe-names", 0x70);
+  std::unique_ptr<Cred> id = ca.leaf();
+  TestAlloc alloc;
+  {
+    Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {ca.root});
+    m.identities({id.get()});
+    m.p.allocator = &alloc.a;
+    ASSERT_EQ(m.p.build(), GTLS_OK);
+    m.p.run();
+    ASSERT_TRUE(m.p.connected()) << m.why();
+    const GTLS_ServerIdentity & mine = m.p.c.ctx->identities[0];
+    const GTLS_ServerIdentity & theirs = m.p.s.ctx->identities[0];
+    ASSERT_GT(theirs.names_bytes, 0u);
+    for (const void * p : {static_cast<const void *>(m.p.c.conn->host),
+             static_cast<const void *>(m.p.s.conn->client_sni), static_cast<const void *>(mine.chain),
+             static_cast<const void *>(mine.chain_len), static_cast<const void *>(theirs.chain),
+             static_cast<const void *>(theirs.chain_len), static_cast<const void *>(theirs.names),
+             static_cast<const void *>(theirs.name_len)}) {
+      alloc.expect_zero(p);
+    }
+    free_connections(m.p, alloc);
+    gtls_context_free(m.p.c.ctx);
+    m.p.c.ctx = nullptr;
+    gtls_context_free(m.p.s.ctx);
+    m.p.s.ctx = nullptr;
+  }
+  EXPECT_EQ(alloc.zero_seen, 8);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "a name or a chain was in its block when it was freed";
+  EXPECT_EQ(alloc.live, 0);
+}
+
+/* A second ClientHello replaces the name the first left. */
+TEST(WipeAuth, TheServerNameARetryReplacesIsWiped) {
+  TestAlloc alloc;
+  {
+    const GTLS_Group only = GTLS_GROUP_SECP384R1;
+    Mtls<Pair> m(GTLS_CLIENT_AUTH_NONE, {});
+    m.p.scfg.groups = &only;
+    m.p.scfg.group_count = 1;
+    m.p.allocator = &alloc.a;
+    ASSERT_EQ(m.p.build(), GTLS_OK);
+    m.p.carry(m.p.c, m.p.s, 0);
+    ASSERT_NE(m.p.s.conn->client_sni, nullptr);
+    const unsigned char * first = m.p.s.conn->client_sni;
+    alloc.expect_zero(first);
+    m.p.run();
+    ASSERT_TRUE(m.p.connected()) << m.why();
+    EXPECT_EQ(alloc.zero_seen, 1) << "the second hello's copy took the first's place";
+    free_connections(m.p, alloc);
+  }
+  EXPECT_EQ(alloc.zero_dirty, 0);
+  EXPECT_EQ(alloc.live, 0);
+}
+
 int main(int argc, char ** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();

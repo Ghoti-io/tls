@@ -239,6 +239,20 @@ static int group_known(unsigned v) {
 }
 
 static void free_identity(const GTLS_Allocator * allocator, GTLS_ServerIdentity * id) {
+  /* A client's chain and names say who it is. The counts are zero until
+   * what they count has been copied in. */
+  if (id->chain != NULL) {
+    (void)gsec_wipe(id->chain, id->chain_bytes);
+  }
+  if (id->chain_len != NULL) {
+    (void)gsec_wipe(id->chain_len, id->chain_count * sizeof *id->chain_len);
+  }
+  if (id->names != NULL) {
+    (void)gsec_wipe(id->names, id->names_bytes);
+  }
+  if (id->name_len != NULL) {
+    (void)gsec_wipe(id->name_len, id->name_count * sizeof *id->name_len);
+  }
   gcu_allocator_free(allocator, id->chain);
   gcu_allocator_free(allocator, id->chain_len);
   gcu_allocator_free(allocator, id->names);
@@ -450,6 +464,7 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     off += n;
   }
   out->name_count = in->name_count;
+  out->names_bytes = off;
   out->key = in->key;
   out->key_kind = gcert_key_kind(in->key);
   if (gcert_x509_parse(out->chain, out->chain_len[0], &leaf) != GCERT_OK ||

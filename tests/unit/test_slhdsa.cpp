@@ -125,14 +125,20 @@ template <class P>
 void server_scheme(const Set & k, size_t chunk) {
   SCOPED_TRACE(k.name);
   SchemeRun r(k);
+  /* The signature is made in a block of its own, of its own length. */
+  TestAlloc alloc;
+  alloc.zero_size = k.sig_len;
   P p(*r.cred);
   r.configure(p, k);
+  p.allocator = &alloc.a;
   ASSERT_EQ(p.build(), GTLS_OK);
   p.run(chunk);
   ASSERT_TRUE(p.connected()) << result_name(gtls_conn_failure(p.c.conn)) << "/"
                              << result_name(gtls_conn_failure(p.s.conn));
   EXPECT_EQ(p.s.conn->scheme, k.scheme);
   EXPECT_EQ(peer_leaf(p.c.conn), r.cred->chain[0]);
+  EXPECT_EQ(alloc.zero_size_seen, 1);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "part of the signature was in its block when it was freed";
 }
 
 bool names_slhdsa(const GCERT_SigScheme * list, size_t n) {
@@ -300,7 +306,10 @@ TEST(SlhDsaSchemes, EachSignsAClientsCertificateVerify) {
     std::unique_ptr<Cred> cred = sig_cred(k.name);
     const GCERT_SigScheme list[] = {GCERT_SIG_ED25519, sch(k.scheme)};
     const GCERT_SigScheme certs[] = {GCERT_SIG_ED25519, GCERT_SIG_SLHDSA_SHA2_128S};
+    TestAlloc alloc;
+    alloc.zero_size = k.sig_len;
     Mtls<Pair> m(GTLS_CLIENT_AUTH_REQUIRE, {cred->root});
+    m.p.allocator = &alloc.a;
     m.p.scfg.sig_algs = list;
     m.p.scfg.sig_alg_count = 2;
     m.p.scfg.sig_algs_cert = certs;
@@ -313,6 +322,8 @@ TEST(SlhDsaSchemes, EachSignsAClientsCertificateVerify) {
     ASSERT_TRUE(m.p.connected()) << m.why();
     EXPECT_EQ(status_of(m.p.s.conn), GTLS_CLIENT_AUTH_AUTHENTICATED) << m.why();
     EXPECT_EQ(peer_leaf(m.p.s.conn), cred->chain[0]);
+    EXPECT_EQ(alloc.zero_size_seen, 1);
+    EXPECT_EQ(alloc.zero_dirty, 0) << "part of the client's signature was in its block when it was freed";
   }
 }
 

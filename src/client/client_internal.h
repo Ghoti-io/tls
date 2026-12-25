@@ -95,6 +95,7 @@ typedef struct GTLS_ServerIdentity {
   unsigned char * names;          /* the names, back to back, lower-cased */
   size_t * name_len;              /* name_count entries */
   size_t name_count;
+  size_t names_bytes;             /* all of names */
   /* The scheme each signature on the chain below its anchor maps to, as TLS
    * 1.2 and TLS 1.3 read it (gtls_cert_signature_scheme), worked out once
    * when the context is made so that no ClientHello pays for parsing the
@@ -634,6 +635,7 @@ struct GTLS_Conn {
    * for gtls_conn_peer_chain and the policy callback: the policy set points
    * into it. The leaf is also in @p leaf above. */
   unsigned char * peer;             /* the DER certificates, back to back */
+  size_t peer_block_len;            /* all of @p peer: from a ticket it holds more than the certificate */
   size_t peer_len[GTLS_CERT_MAX];
   size_t peer_count;
   GCERT_Chain peer_path;            /* the path that validated it, when peer_has_path */

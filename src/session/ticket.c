@@ -394,7 +394,8 @@ static GTLS_Result decode_identity(const unsigned char * plain, size_t n, size_t
     return GTLS_ERR_MISMATCH;
   }
   t->leaf_len = n - at;
-  t->id_block = gcu_allocator_malloc(allocator, t->leaf_len + policy_bytes + id_bytes);
+  t->id_block_len = t->leaf_len + policy_bytes + id_bytes;
+  t->id_block = gcu_allocator_malloc(allocator, t->id_block_len);
   if (t->id_block == NULL) {
     return GTLS_ERR_OOM;
   }
@@ -588,9 +589,12 @@ done:
 
 void gtls_ticket_plain_release(const GTLS_Allocator * allocator, GTLS_TicketPlain * p) {
   if (p->id_block != NULL) {
+    /* The client's certificate, its policies and its revocation identifiers. */
+    (void)gsec_wipe(p->id_block, p->id_block_len);
     gcu_allocator_free(allocator, p->id_block);
   }
   p->id_block = NULL;
+  p->id_block_len = 0;
   p->leaf = NULL;
   p->leaf_len = 0;
   memset(&p->policies, 0, sizeof p->policies);

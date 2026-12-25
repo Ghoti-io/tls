@@ -2717,6 +2717,32 @@ Bytes rev_part(const std::vector<GCERT_RevocationId> & ids, long count = -1, int
 
 }  // namespace
 
+/* The block an opened state owns holds the certificate, then the policies,
+ * then the identifiers: release wipes all of it, not the certificate alone. */
+TEST(TicketIdentity, AReleasedBlockIsAllZeroFromEndToEnd) {
+  const GTLS_TicketKey key = key_named(1, 100, 1000);
+  Ident id;
+  const std::vector<GCERT_RevocationId> ids = rev_ids(3);
+  GTLS_TicketPlain p = plain_for(0x1301);
+  id.into(p);
+  with_rev(p, ids);
+  const Bytes t = seal_identity(key, p);
+  TestAlloc alloc;
+  GTLS_TicketScratch w;
+  std::memset(&w, 0, sizeof w);
+  GTLS_TicketPlain back;
+  std::memset(&back, 0, sizeof back);
+  ASSERT_EQ(gtls_ticket_open(&key, 1, 500, 0x0304, t.data(), t.size(), &back, &w, &alloc.a), GTLS_OK);
+  ASSERT_NE(back.id_block, nullptr);
+  EXPECT_EQ(alloc.blocks[back.id_block],
+      id.leaf.size() + id.oids[0].size() + id.oids[1].size() + ids.size() * GTLS_REV_ID_LEN);
+  alloc.expect_zero(back.id_block);
+  gtls_ticket_plain_release(&alloc.a, &back);
+  EXPECT_EQ(alloc.zero_seen, 1);
+  EXPECT_EQ(alloc.zero_dirty, 0) << "part of the identity was in its block when it was freed";
+  EXPECT_EQ(alloc.live, 0);
+}
+
 /* States 6 (1.3) and 7 (1.2): the identity with the revocation bound and
  * the identifier of every certificate of the path but the anchor, between
  * the policies and the leaf. Each comes back exactly, only in its own

@@ -591,6 +591,20 @@ TEST(RevSweepWipe, CopiedAnswersAreWiped) {
       t.f.fetch(t.C());
       EXPECT_TRUE(live_holds(alloc, marker)) << "the control: the answer was copied in";
       ASSERT_EQ(alloc.expect_zero_holding(marker), 1) << "the copy's own block";
+      /* The table of answers, and the report on the peer's path. */
+      ASSERT_NE(t.C()->revocation, nullptr);
+      const unsigned char * copy = nullptr;
+      for (const auto & b : alloc.blocks) {
+        const unsigned char * p = static_cast<const unsigned char *>(b.first);
+        if (holds(p, b.second, marker)) {
+          copy = p;
+        }
+      }
+      ASSERT_NE(copy, nullptr);
+      Bytes address(sizeof copy);
+      std::memcpy(address.data(), &copy, sizeof copy);
+      ASSERT_EQ(alloc.expect_zero_holding(address), 1) << "the table of answers";
+      alloc.expect_zero(t.C()->revocation);
       if (resumed) {
         ASSERT_EQ(gtls_conn_revocation_resume(t.C(), t.p->now), GTLS_OK);
         t.run();
@@ -608,7 +622,7 @@ TEST(RevSweepWipe, CopiedAnswersAreWiped) {
       found += holds(b.data(), b.size(), marker) ? 1 : 0;
     }
     EXPECT_EQ(found, 0) << "a copied answer was in a block when it was freed";
-    EXPECT_EQ(alloc.zero_seen, 1);
+    EXPECT_EQ(alloc.zero_seen, 3);
     EXPECT_EQ(alloc.zero_dirty, 0) << "part of a copied answer was in its block when it was freed";
   }
 }

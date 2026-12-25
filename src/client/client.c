@@ -306,18 +306,18 @@ void gtls_conn_free(GTLS_Conn * c) {
     gtls_buf_free(&c->out[i]);
   }
   gtls_stream_free(c);
+  if (c->host != NULL) {
+    (void)gsec_wipe(c->host, c->host_len); /* who this client went to */
+  }
   gcu_allocator_free(allocator, c->host);
   if (c->leaf != NULL) {
     (void)gsec_wipe(c->leaf, c->leaf_len); /* a 1.3 server's is protected */
   }
   gcu_allocator_free(allocator, c->leaf);
   if (c->peer != NULL) {
-    size_t total = 0;
-
-    for (i = 0; i < c->peer_count; i++) {
-      total += c->peer_len[i];
-    }
-    (void)gsec_wipe(c->peer, total); /* as the leaf: protected under 1.3, either role's */
+    /* As the leaf: protected under 1.3, either role's. The whole block: one
+     * recovered from a ticket goes on past the certificate. */
+    (void)gsec_wipe(c->peer, c->peer_block_len);
   }
   gcu_allocator_free(allocator, c->peer);
   if (c->staples != NULL) {
@@ -326,7 +326,13 @@ void gtls_conn_free(GTLS_Conn * c) {
   gcu_allocator_free(allocator, c->staples);
   gtls_conn_revocation_drop(c);
   gtls_conn_refresh_drop(c);
+  if (c->revocation != NULL) {
+    (void)gsec_wipe(c->revocation, sizeof *c->revocation); /* what the peer's path was found to be */
+  }
   gcu_allocator_free(allocator, c->revocation);
+  if (c->client_sni != NULL) {
+    (void)gsec_wipe(c->client_sni, c->client_sni_len);
+  }
   gcu_allocator_free(allocator, c->client_sni);
   drop_mlkem_dk(c);
   /* The one wipe of the connection: its secrets are in it, and wiping them
