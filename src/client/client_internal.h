@@ -124,6 +124,12 @@ struct GTLS_Context {
   size_t group_count;
   GCERT_SigScheme sig_algs[GTLS_SIG_ALGS_MAX];
   size_t sig_alg_count;
+  /* What this end asks the peer to sign with (a client's signature_algorithms,
+   * a server's CertificateRequest): sig_algs without the schemes none of whose
+   * signatures fits max_signature_bytes. sig_algs itself also says what this
+   * end signs with, which that limit has nothing to do with. */
+  GCERT_SigScheme accept_algs[GTLS_SIG_ALGS_MAX];
+  size_t accept_alg_count;
   GCERT_SigScheme sig_algs_cert[GTLS_SIG_ALGS_MAX]; /* signature_algorithms_cert; 0 entries: not sent */
   size_t sig_alg_cert_count;
   GTLS_Tls12Suite tls12_suites[GTLS_TLS12_SUITES_MAX];

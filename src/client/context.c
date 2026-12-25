@@ -132,6 +132,40 @@ static int sig_scheme_known(unsigned v) {
   }
 }
 
+/*
+ * The fewest bytes a signature under @p scheme can have. ML-DSA and Ed25519
+ * signatures have one length. An RSA signature is as long as the modulus,
+ * which must hold the digest and its padding (RFC 8017 sections 9.1.1 and
+ * 9.2). An ECDSA signature is a DER SEQUENCE of two INTEGERs, 8 bytes at the
+ * least.
+ */
+static size_t min_signature_len(unsigned scheme) {
+  switch (scheme) {
+    case GCERT_SIG_MLDSA44:
+      return 2420u;
+    case GCERT_SIG_MLDSA65:
+      return 3309u;
+    case GCERT_SIG_MLDSA87:
+      return 4627u;
+    case GCERT_SIG_ED25519:
+      return 64u;
+    case GCERT_SIG_RSA_PKCS1_SHA256:
+      return 62u;
+    case GCERT_SIG_RSA_PKCS1_SHA384:
+      return 78u;
+    case GCERT_SIG_RSA_PKCS1_SHA512:
+      return 94u;
+    case GCERT_SIG_RSA_PSS_SHA256:
+      return 66u;
+    case GCERT_SIG_RSA_PSS_SHA384:
+      return 98u;
+    case GCERT_SIG_RSA_PSS_SHA512:
+      return 130u;
+    default:
+      return 8u;
+  }
+}
+
 static int tls12_suite_known(unsigned v) {
   size_t i;
 
@@ -613,8 +647,8 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
   GTLS_Result result;
 
   memset(&p, 0, sizeof p);
-  p.sig_algs = c->sig_algs;
-  p.sig_alg_count = c->sig_alg_count;
+  p.sig_algs = c->accept_algs;
+  p.sig_alg_count = c->accept_alg_count;
   p.authorities = count != 0 ? names : NULL;
   p.authority_lens = count != 0 ? lens : NULL;
   p.authority_count = count;
@@ -623,9 +657,9 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     int ec = 0;
 
     /* ML-DSA is not TLS 1.2's, so a 1.2 request does not list it. */
-    for (i = 0; i < c->sig_alg_count; i++) {
-      if (!gtls_scheme_is_mldsa((unsigned)c->sig_algs[i])) {
-        sigs12[sig12_count++] = c->sig_algs[i];
+    for (i = 0; i < c->accept_alg_count; i++) {
+      if (!gtls_scheme_is_mldsa((unsigned)c->accept_algs[i])) {
+        sigs12[sig12_count++] = c->accept_algs[i];
       }
     }
     if (sig12_count == 0) {
@@ -633,10 +667,10 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     }
     p.sig_algs = sigs12;
     p.sig_alg_count = sig12_count;
-    for (i = 0; i < c->sig_alg_count; i++) {
-      rsa |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_RSA);
-      ec |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_P256) ||
-          gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_ED25519);
+    for (i = 0; i < c->accept_alg_count; i++) {
+      rsa |= gcert_key_scheme_fits_tls12(c->accept_algs[i], GCERT_X509_RSA);
+      ec |= gcert_key_scheme_fits_tls12(c->accept_algs[i], GCERT_X509_P256) ||
+          gcert_key_scheme_fits_tls12(c->accept_algs[i], GCERT_X509_ED25519);
     }
     if (rsa) {
       types[type_count++] = (unsigned char)GTLS_CERT_TYPE_RSA_SIGN;
@@ -1282,6 +1316,13 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
           &c->sig_alg_cert_count)) {
     goto invalid;
   }
+  for (i = 0; i < c->sig_alg_count; i++) {
+    if (min_signature_len((unsigned)c->sig_algs[i]) <= c->limits.max_signature_bytes) {
+      c->accept_algs[c->accept_alg_count++] = c->sig_algs[i];
+    }
+  }
+  /* From the whole list, not accept_algs: max_signature_bytes bounds a
+   * handshake's signature, not a certificate's. */
   if (c->role == GTLS_ROLE_SERVER && gtls_context_checks_clients(c) &&
       c->sig_alg_cert_count == 0) {
     /* A server holds a client's chain to its list for certificates, which
@@ -1303,6 +1344,20 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     }
     if (!usable) {
       goto invalid;
+    }
+    /* An end that checks its peer's handshake signature has to be able to
+     * take one. */
+    if (c->role == GTLS_ROLE_CLIENT || gtls_context_checks_clients(c)) {
+      usable = 0;
+      for (i = 0; i < c->accept_alg_count; i++) {
+        if (handshake_scheme((unsigned)c->accept_algs[i], c->versions)) {
+          usable = 1;
+        }
+      }
+      if (!usable) {
+        gcu_allocator_free(allocator, c);
+        return GTLS_ERR_LIMIT;
+      }
     }
   }
   if ((c->versions & GTLS_VERSION_TLS12) != 0) {
@@ -1330,6 +1385,9 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
      * RSA schemes only, say. With 1.3 as well, 1.3 can still complete. */
     static const uint32_t kinds[] = {GCERT_X509_RSA, GCERT_X509_P256, GCERT_X509_P384,
         GCERT_X509_ED25519};
+    /* A client takes the server's signature; a server makes it. */
+    const GCERT_SigScheme * algs = c->role == GTLS_ROLE_CLIENT ? c->accept_algs : c->sig_algs;
+    size_t alg_count = c->role == GTLS_ROLE_CLIENT ? c->accept_alg_count : c->sig_alg_count;
     int pairs = 0;
     size_t k;
 
@@ -1338,8 +1396,8 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
         if (!gtls_tls12_key_fits_suite((uint32_t)c->tls12_suites[i], kinds[k])) {
           continue;
         }
-        for (j = 0; j < c->sig_alg_count; j++) {
-          if (gcert_key_scheme_fits_tls12(c->sig_algs[j], kinds[k])) {
+        for (j = 0; j < alg_count; j++) {
+          if (gcert_key_scheme_fits_tls12(algs[j], kinds[k])) {
             pairs = 1;
           }
         }

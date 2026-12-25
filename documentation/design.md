@@ -2069,6 +2069,15 @@ ML-DSA allocates while it signs and while it verifies. Running out of memory in
 either is `GTLS_ERR_OOM` with `internal_error`, never `GTLS_ERR_SIGNATURE`:
 nothing has been learned about the signature.
 
+**The signature limit.** `max_signature_bytes` bounds what a peer's
+CertificateVerify or ServerKeyExchange may be. A scheme none of whose
+signatures can fit is not asked for, so a server with ML-DSA and classical
+identities does not pick one the client would then refuse. Only what is asked
+for narrows: an end still signs with every scheme in `sig_algs`, and
+certificate signatures, which the limit does not bound, are still listed, in
+`signature_algorithms_cert` where the two lists then differ. A limit that
+leaves nothing to ask for is `GTLS_ERR_LIMIT` when the context is made.
+
 **Preference.** The default `sig_algs` puts ML-DSA-65, -87 and -44 ahead of
 the classical schemes, as the default groups put the post-quantum hybrids
 first. A server's order wins, so a server that holds identities of both kinds

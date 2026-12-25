@@ -695,7 +695,8 @@ typedef struct GTLS_ContextConfig {
   size_t group_count;             ///< Length of @p groups, at most 5.
   /**
    * Signature schemes to offer (a client) or to sign with, in preference
-   * order (a server). Default: ML-DSA-65, -87 and -44; then the RSA-PSS, ECDSA
+   * order (a server). ::GTLS_Limits::max_signature_bytes can take schemes out
+   * of what is offered, never out of what is signed with. Default: ML-DSA-65, -87 and -44; then the RSA-PSS, ECDSA
    * and Ed25519 ones; then RSA PKCS#1, which TLS 1.3 allows for certificate
    * signatures only and TLS 1.2 also in a ServerKeyExchange. The ML-DSA
    * schemes (draft-ietf-tls-mldsa) are TLS 1.3's alone: TLS 1.2 never
@@ -715,7 +716,10 @@ typedef struct GTLS_ContextConfig {
    * signature on the peer's validated path below the anchor must be made
    * with (a path whose signature is not among them is
    * ::GTLS_ERR_CERT_INVALID, `unsupported_certificate`). The same codes as
-   * @p sig_algs are accepted, at most 16, no repeats.
+   * @p sig_algs are accepted, at most 16, no repeats. An ML-DSA signature
+   * maps to no TLS 1.2 scheme, so under TLS 1.2 a path with one below the
+   * anchor is signed by no listed scheme: a server holding clients to a list
+   * refuses an ML-DSA CA above a classical leaf there.
    *
    * On a client it is sent in the ClientHello under either version, and the
    * signatures are read as the negotiated version reads the code points:

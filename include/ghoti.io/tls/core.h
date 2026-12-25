@@ -193,9 +193,20 @@ typedef struct GTLS_Limits {
   uint32_t max_certificate_bytes;
   /** Most extensions in one message. Default 32. */
   uint32_t max_extensions;
-  /** Largest CertificateVerify or ServerKeyExchange signature, in bytes.
-   * Default 8192: an ML-DSA-87 signature is 4627 bytes, so a smaller limit
-   * refuses a peer that signs with one. */
+  /**
+   * Largest CertificateVerify or ServerKeyExchange signature this end takes
+   * from its peer, in bytes. Default 8192. A scheme none of whose signatures
+   * can fit is not asked for: it is left out of a client's
+   * `signature_algorithms` and of a server's CertificateRequest, though not
+   * out of what either end signs with itself, nor out of the schemes it takes
+   * for certificate signatures (`signature_algorithms_cert`, which a client
+   * then sends). The ML-DSA signatures are 2420, 3309 and 4627 bytes and
+   * Ed25519's 64. A limit that leaves a client, or a server that asks for
+   * certificates, no scheme a peer could sign with is ::GTLS_ERR_LIMIT when
+   * the context is made. An RSA or ECDSA signature's length depends on the
+   * peer's key, so those schemes are asked for wherever some key would fit,
+   * and a signature past the limit is ::GTLS_ERR_LIMIT when it arrives.
+   */
   uint32_t max_signature_bytes;
   /**
    * Largest NewSessionTicket ticket a client keeps, in bytes, and largest

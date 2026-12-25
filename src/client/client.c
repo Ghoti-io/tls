@@ -1096,10 +1096,16 @@ GTLS_Result gtls_conn_start(GTLS_Conn * c) {
   p.alpn_len = c->context->alpn_len;
   p.groups = c->context->groups;
   p.group_count = c->context->group_count;
-  p.sig_algs = c->context->sig_algs;
-  p.sig_alg_count = c->context->sig_alg_count;
+  p.sig_algs = c->context->accept_algs;
+  p.sig_alg_count = c->context->accept_alg_count;
   p.sig_algs_cert = c->context->sig_alg_cert_count != 0 ? c->context->sig_algs_cert : NULL;
   p.sig_alg_cert_count = c->context->sig_alg_cert_count;
+  if (p.sig_alg_cert_count == 0 && c->context->accept_alg_count != c->context->sig_alg_count) {
+    /* Without this list signature_algorithms speaks for certificates too, and
+     * the schemes max_signature_bytes leaves out of it may still sign them. */
+    p.sig_algs_cert = c->context->sig_algs;
+    p.sig_alg_cert_count = c->context->sig_alg_count;
+  }
   p.tls12_suites = c->context->tls12_suites;
   p.tls12_suite_count = c->context->tls12_suite_count;
   /* The context needs TLS 1.3 for it, which every hello it builds offers. */

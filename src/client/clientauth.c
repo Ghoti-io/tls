@@ -78,10 +78,10 @@ static unsigned alert_for_chain(const GTLS_Conn * c, GTLS_Result result) {
 static int leaf_kind_usable(const GTLS_Context * x, uint32_t key, int tls12) {
   size_t i;
 
-  for (i = 0; i < x->sig_alg_count; i++) {
-    if (tls12 ? gcert_key_scheme_fits_tls12(x->sig_algs[i], key)
-              : gtls_cv_scheme_ok((unsigned)x->sig_algs[i]) &&
-                    gcert_key_scheme_fits(x->sig_algs[i], key)) {
+  for (i = 0; i < x->accept_alg_count; i++) {
+    if (tls12 ? gcert_key_scheme_fits_tls12(x->accept_algs[i], key)
+              : gtls_cv_scheme_ok((unsigned)x->accept_algs[i]) &&
+                    gcert_key_scheme_fits(x->accept_algs[i], key)) {
       return 1;
     }
   }
@@ -518,7 +518,7 @@ static GTLS_Result on_client_cv_inner(GTLS_Conn * c, const unsigned char * msg,
   /* RFC 8446 section 4.4.3: a scheme the request listed (this server's
    * signature_algorithms), one TLS 1.3 allows in CertificateVerify, and one
    * the leaf's key makes. */
-  if (!listed(x->sig_algs, x->sig_alg_count, cv.scheme) || !gtls_cv_scheme_ok(cv.scheme) ||
+  if (!listed(x->accept_algs, x->accept_alg_count, cv.scheme) || !gtls_cv_scheme_ok(cv.scheme) ||
       gcert_x509_parse(c->leaf, c->leaf_len, &leaf) != GCERT_OK ||
       !gcert_key_scheme_fits((GCERT_SigScheme)cv.scheme, leaf.key)) {
     return refuse(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER);
@@ -1182,7 +1182,7 @@ GTLS_Result gtls_server_on_client_certificate_verify12(GTLS_Conn * c,
    * it. MD5 and SHA-1 are never in the list (the context refuses them), so
    * this is also RFC 9155 section 5's refusal of them, with the
    * illegal_parameter it names. */
-  if (!listed(x->sig_algs, x->sig_alg_count, cv.scheme) ||
+  if (!listed(x->accept_algs, x->accept_alg_count, cv.scheme) ||
       gcert_x509_parse(c->leaf, c->leaf_len, &leaf) != GCERT_OK ||
       !gcert_key_scheme_fits_tls12((GCERT_SigScheme)cv.scheme, leaf.key)) {
     return refuse(c, GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER);
