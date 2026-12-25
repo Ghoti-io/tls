@@ -357,6 +357,12 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     }
     total += in->chain_lens[i];
   }
+  /* No SignatureScheme is adopted for SLH-DSA (FIPS 205), so an identity whose
+   * key is one could never sign a handshake: refused, under every version. A
+   * chain whose CAs signed with it is another matter and is taken. */
+  if (gtls_key_kind_is_slhdsa(gcert_key_kind(in->key))) {
+    return GTLS_ERR_UNSUPPORTED;
+  }
   /* TLS 1.2 has no ML-DSA scheme, so a context without 1.3 could never use
    * such an identity: refused rather than carried unused. */
   if (x->versions == GTLS_VERSION_TLS12) {

@@ -189,7 +189,16 @@ typedef struct GTLS_Limits {
   uint32_t max_handshake_total;
   /** Most entries in a Certificate's list. Default 10. */
   uint32_t max_certificates;
-  /** Largest single certificate, in bytes. Default 16384. */
+  /**
+   * Largest single certificate, in bytes. Default 16384. A certificate signed
+   * with SLH-DSA is its signature and about 400 bytes: 8 KB for the smallest
+   * set, 17 to 50 KB for the others, so a peer that may present one needs this
+   * raised (65536 takes every set, being the largest certificate
+   * `certificate` reads), and with a chain of them
+   * ::GTLS_Limits::max_handshake_message (262144 takes five of the largest)
+   * and, on the sending side, ::GTLS_Limits::max_output_bytes. Under the
+   * defaults such a certificate is ::GTLS_ERR_LIMIT.
+   */
   uint32_t max_certificate_bytes;
   /** Most extensions in one message. Default 32. */
   uint32_t max_extensions;
@@ -234,7 +243,12 @@ typedef struct GTLS_Limits {
    * ::GTLS_LIMIT_ZERO).
    */
   uint32_t max_tickets;
-  /** Most bytes of output a connection holds unconsumed, per epoch. Default 65536. */
+  /**
+   * Most bytes of output a connection holds unconsumed, per epoch. Default
+   * 65536. An identity whose Certificate message does not fit, as a chain of
+   * two SLH-DSA-256f certificates does not, is ::GTLS_ERR_LIMIT when the
+   * context is made.
+   */
   uint32_t max_output_bytes;
   /**
    * Largest ClientHello a server accepts, body only. Default 16384, which is
@@ -374,7 +388,9 @@ typedef struct GTLS_Limits {
    * 4.4.2.1). Larger is ::GTLS_ERR_LIMIT and `decode_error`. The wire allows
    * 16 MiB; a response with a responder certificate in it is typically 1.5 to
    * 5 KB; signed with ML-DSA-87, with the responder's and its issuer's
-   * certificates in it, about 20 KB. Default 32768. There is no zero: an empty
+   * certificates in it, about 20 KB; signed with SLH-DSA, from 8 KB to about
+   * 100 KB with a responder certificate, and one past 65527 bytes cannot be
+   * stapled under TLS 1.3. Default 32768. There is no zero: an empty
    * response is malformed.
    */
   uint32_t max_status_response_bytes;

@@ -89,6 +89,8 @@
  *   --expect TEXT    what the client expects back, default the message
  *   --key-update     the client updates its key and asks the server to
  *   --compat         ask for middlebox compatibility mode (client)
+ *   --large-certificates  raise the limits to take and send chains signed
+ *                    with SLH-DSA, whose certificates are up to 50 KB
  *   --time SECONDS   the time to check certificates at, default now
  *   --tickets N      send N session tickets after each handshake, under a key
  *                    this program draws at random (a caller's job); under
@@ -296,6 +298,7 @@ typedef struct Options {
   const char * expect;
   int key_update;
   int compat;
+  int large_certificates;
   int64_t now;
   unsigned tickets;
   unsigned ticket_lifetime;
@@ -483,6 +486,10 @@ static int parse_options(int argc, char ** argv, Options * o) {
     }
     if (word_is(a, "--key-update")) {
       o->key_update = 1;
+      continue;
+    }
+    if (word_is(a, "--large-certificates")) {
+      o->large_certificates = 1;
       continue;
     }
     if (word_is(a, "--compat")) {
@@ -1230,9 +1237,16 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
   GTLS_ContextConfig config;
   GTLS_Identity identity[MAX_IDS];
   size_t chain_lens[MAX_IDS][MAX_FILES];
+  GTLS_Limits limits;
   size_t i;
 
   gtls_context_config_default(&config);
+  if (o->large_certificates) {
+    gtls_limits_default(&limits);
+    limits.max_certificate_bytes = 65536u;
+    limits.max_output_bytes = 262144u;
+    config.limits = &limits;
+  }
   config.role = o->server ? GTLS_ROLE_SERVER : GTLS_ROLE_CLIENT;
   config.trust = m->trust;
   config.alpn = o->alpn_count != 0 ? o->alpn : NULL;

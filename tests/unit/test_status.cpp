@@ -567,7 +567,7 @@ TEST(StatusStore, TheParsersLimitIsPassedThrough) {
   p.limits = &lim;
   /* A SEQUENCE whose long-form length says what follows: well formed as far
    * as it goes, and longer than the parser's bound. */
-  const size_t body = GCERT_X509_DER_MAX + 16;
+  const size_t body = GCERT_OCSP_DER_MAX + 16;
   Bytes big = {0x30, 0x83, static_cast<unsigned char>(body >> 16),
       static_cast<unsigned char>(body >> 8), static_cast<unsigned char>(body)};
   big.resize(big.size() + body, 0);

@@ -144,8 +144,8 @@ CASE_TIMEOUT = 40
 # The most any container lives, enforced inside it (lifetime.py): far past the
 # longest a case keeps one, so it ends only a container nothing else will.
 LIFETIME = 600
-POPULATION_FLOOR = 397   # cases a full run must have run
-PASS_FLOOR = 322         # and how many of them must have interoperated
+POPULATION_FLOOR = 403   # cases a full run must have run
+PASS_FLOOR = 326         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -162,6 +162,11 @@ KINDS = {
 # the others, and say by a case of their own that a 1.2 peer gets nothing from these.
 PQ = ("mldsa44", "mldsa65", "mldsa87")
 CLASSICAL = tuple(k for k in KINDS if k not in PQ)
+# Chains whose CAs signed with SLH-DSA (tools/make-slhdsa-pki.sh): each leaf is P-256, the
+# intermediate's signature is 17 KB and the root's 49 KB, and both ends of ours need their limits
+# raised (--large-certificates). The name each identity carries, and what is sent after its leaf.
+SLHDSA_NAMES = {"slhdsa": "www.example.com", "slhdsa-client": "client.example.com"}
+SLHDSA_INTER = "slhdsa-inter"
 # The client identities made for client authentication (tests/data/pki/SOURCE), each a P-256 leaf of
 # client-ca naming client.example.com: one a server must take, and one each it must refuse for its
 # purpose (extendedKeyUsage serverAuth alone), its key usage (no digitalSignature) and its dates.
@@ -175,8 +180,12 @@ def ca_of(identity):
     return "client" if identity.startswith("client") else identity
 
 
+def name_of(kind):
+    return SLHDSA_NAMES.get(kind) or KINDS[kind]
+
+
 def subject_of(identity):
-    return "client.example.com" if identity.startswith("client") else KINDS[identity]
+    return "client.example.com" if identity.startswith("client") else name_of(identity)
 
 
 def peer_hash(identity):
@@ -215,6 +224,8 @@ def theirs_auth_args(case):
         return a
     if case.client_id:
         a += ["-cert", "/pki/%s-leaf.pem" % case.client_id, "-key", "/pki/%s-key.pem" % case.client_id]
+        if case.client_id in SLHDSA_NAMES:
+            a += ["-cert_chain", "/pki/%s.pem" % SLHDSA_INTER]
     if case.pha:
         a += ["-enable_pha"]
     return a
@@ -311,7 +322,7 @@ class Case:
         # True: OpenSSL with TLS 1.2 alone (-tls1_2). "both", for this library's
         # server: s_client with 1.2 and 1.3, neither flag.
         self.tls12 = tls12
-        self.server_name = server_name or KINDS[kind]
+        self.server_name = server_name or name_of(kind)
         self.expect = expect          # "ok" or "refuse"
         self.refusal = refusal        # a regex the refusal must match
         self.declared = declared      # why this case differs from the RFC's answer, if it does
@@ -473,6 +484,7 @@ def population():
             cases.append(Case(role, "refuse-no-common-scheme", theirs_sigalgs="rsa_pss_rsae_sha256",
                               ours_sigalgs="ed25519", kind="ed", expect="refuse", our_alert=40))
     cases += population12()
+    cases += population_slhdsa()
     cases += population_client_auth()
     cases += population_revocation()
     cases.append(Case("client", "refuse-wrong-name", server_name="other.example.com", expect="refuse",
@@ -663,6 +675,23 @@ def population12():
     c12("resume-refused-new-server-by-id", theirs_extra=["-no_ticket"], resumption="no", expect_resumed=False,
         new_server=True)
     return cases + population12_server()
+
+
+def population_slhdsa():
+    """Chains signed with SLH-DSA in both versions: each side verifies the other's server chain.
+    A client's such chain cannot authenticate, because no signature list names its signatures: this
+    library's server refuses s_client's, which OpenSSL withholds under 1.3 and sends under 1.2."""
+    cases = []
+    large = ["--large-certificates"]
+    for v in ("13", "12"):
+        extra = {"versions": "12", "tls12": True} if v == "12" else {}
+        for role in ("client", "server"):
+            cases.append(Case(role, "slhdsa-chain-tls%s" % v, kind="slhdsa", ours_extra=large, **extra))
+        cases.append(Case("server", "refuse-slhdsa-client-chain-tls%s" % v, client_auth="require",
+                          client_id="slhdsa-client", client_ca="slhdsa", expect="refuse",
+                          our_alert=43 if v == "12" else 116, expect_auth=AUTH_REFUSED,
+                          ours_extra=large, **extra))
+    return cases
 
 
 def population_client_auth():
@@ -1027,6 +1056,11 @@ def make_pems(directory):
         der_to_pem(os.path.join(PKI, kind + "-leaf.pkcs8"), "PRIVATE KEY", os.path.join(directory, kind + "-key.pem"))
     for kind in list(KINDS) + ["client"]:
         der_to_pem(os.path.join(PKI, kind + "-ca.der"), "CERTIFICATE", os.path.join(directory, kind + "-ca.pem"))
+    for kind in SLHDSA_NAMES:
+        der_to_pem(os.path.join(PKI, kind + "-leaf.der"), "CERTIFICATE", os.path.join(directory, kind + "-leaf.pem"))
+        der_to_pem(os.path.join(PKI, kind + "-leaf.pkcs8"), "PRIVATE KEY", os.path.join(directory, kind + "-key.pem"))
+    for name in (SLHDSA_INTER, "slhdsa-ca"):
+        der_to_pem(os.path.join(PKI, name + ".der"), "CERTIFICATE", os.path.join(directory, name + ".pem"))
 
 
 def free_port():
@@ -1604,6 +1638,8 @@ def run_case(case, echo, pems, tmp):
         # OpenSSL serves; this library's client dials.
         srv = ["openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-cert", "/pki/%s-leaf.pem" % case.kind,
                "-key", "/pki/%s-key.pem" % case.kind, "-naccept", "1", "-rev", "-no_ticket"]
+        if case.kind in SLHDSA_NAMES:
+            srv += ["-cert_chain", "/pki/%s.pem" % SLHDSA_INTER]
         if case.suite:
             srv += ["-ciphersuites", SUITES[case.suite][0]]
         if case.group:
@@ -1694,8 +1730,10 @@ def run_case(case, echo, pems, tmp):
     for n, kind in enumerate(kinds):
         if n:
             ours_cmd += ["--next-identity"]
-        ours_cmd += ["--chain", os.path.join(PKI, kind + "-leaf.der"),
-                     "--key", os.path.join(PKI, kind + "-leaf.pkcs8"), "--name", KINDS[kind]]
+        ours_cmd += ["--chain", os.path.join(PKI, kind + "-leaf.der")]
+        if kind in SLHDSA_NAMES:
+            ours_cmd += ["--chain", os.path.join(PKI, SLHDSA_INTER + ".der")]
+        ours_cmd += ["--key", os.path.join(PKI, kind + "-leaf.pkcs8"), "--name", name_of(kind)]
     ours_cmd += echo_args(case, "server", port) + ours_auth_args(case) + case.ours_extra + [str(port)]
     ours_proc = subprocess.Popen(ours_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:

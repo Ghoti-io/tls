@@ -214,6 +214,17 @@ typedef enum GTLS_Group {
  * context. The leaf must match the key (::gcert_key_matches). A server's
  * name check is the client's. A client's identity has no names (NULL with a
  * count of 0): it is chosen by the server's CertificateRequest.
+ *
+ * A leaf whose key is SLH-DSA (FIPS 205) is ::GTLS_ERR_UNSUPPORTED: no TLS
+ * SignatureScheme is adopted for it, so no handshake could be signed. No
+ * scheme names an SLH-DSA CA's signature either, and what that means depends
+ * on the role. A server sends such a chain all the same (RFC 8446 section
+ * 4.4.2.2) and a client verifies it, under both versions, unless the client
+ * set ::GTLS_ContextConfig::sig_algs_cert. A client's such chain cannot
+ * authenticate: every signature of it must be one the server listed (section
+ * 4.4.2.3, RFC 5246 section 7.4.6), so the client's default choice does not
+ * send it and a server of this library refuses it. Such certificates are
+ * large (about 8 to 50 KB each): see ::GTLS_Limits::max_certificate_bytes.
  */
 typedef struct GTLS_Identity {
   const void * const * chain;     ///< The chain in DER, leaf first. Not NULL.
@@ -719,7 +730,9 @@ typedef struct GTLS_ContextConfig {
    * @p sig_algs are accepted, at most 16, no repeats. An ML-DSA signature
    * maps to no TLS 1.2 scheme, so under TLS 1.2 a path with one below the
    * anchor is signed by no listed scheme: a server holding clients to a list
-   * refuses an ML-DSA CA above a classical leaf there.
+   * refuses an ML-DSA CA above a classical leaf there. An SLH-DSA signature
+   * maps to no scheme of either version, so a list here refuses every path
+   * with one below the anchor.
    *
    * On a client it is sent in the ClientHello under either version, and the
    * signatures are read as the negotiated version reads the code points:
@@ -1223,7 +1236,8 @@ GTLS_API void gtls_context_config_default(GTLS_ContextConfig * config);
  *   count, longer than ::GTLS_REVOCATION_RESPONDERS_MAX or holds a NULL
  *   responder, or a ::GTLS_ContextConfig::revocation_recheck above
  *   ::GTLS_TICKET_LIFETIME_MAX;
- *   ::GTLS_ERR_UNSUPPORTED for a reserved field;
+ *   ::GTLS_ERR_UNSUPPORTED for a reserved field, or an identity whose key is
+ *   SLH-DSA;
  *   ::GTLS_ERR_LIMIT for a hints list
  *   past 65535 bytes, or a CertificateRequest that does not fit
  *   ::GTLS_Limits::max_output_bytes beside the largest Certificate, an ALPN list that does not fit in the

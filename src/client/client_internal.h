@@ -328,6 +328,11 @@ static inline size_t gtls_flight_reserve(uint32_t key_kind) {
   return GTLS_FLIGHT_RESERVE + (sig - GTLS_SIG_CLASSICAL_MAX);
 }
 
+/** 1 for a key of any SLH-DSA set, pure or HashSLH-DSA. */
+static inline int gtls_key_kind_is_slhdsa(uint32_t kind) {
+  return kind >= GCERT_X509_SLHDSA_SHA2_128S && kind <= GCERT_X509_HASH_SLHDSA_SHAKE_256F;
+}
+
 /** 1 for an ML-DSA SignatureScheme, which only TLS 1.3 has (draft-ietf-tls-mldsa). */
 static inline int gtls_scheme_is_mldsa(unsigned scheme) {
   return scheme == GCERT_SIG_MLDSA44 || scheme == GCERT_SIG_MLDSA65 ||

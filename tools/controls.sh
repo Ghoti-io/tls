@@ -985,6 +985,7 @@ mtls-mode-needs-trust	src/client/context.c	    } else if (config->trust == NULL)
 mtls12-request-type-rsa	src/client/context.c	    if (rsa) {\n      types[type_count++]	    if (rsa \&\& 0) {\n      types[type_count++]	testClientauth12	ClientAuth12Flight.TheRequestListsTheSchemesAndTheTypesTheyFit
 mtls-client-identities-bounded	src/client/context.c	        config->identity_count > GTLS_CLIENT_IDENTITIES_MAX \|\|		testClientauth	ClientAuthContext.AClientRefusesTheServersSettingsAndItsIdentitiesAreBounded
 mtls-client-refuses-server-settings	src/client/context.c	  } else if (config->client_auth != GTLS_CLIENT_AUTH_NONE \|\|\n      config->ca_hints != GTLS_CA_HINTS_ANCHORS) {	  } else if (0) {	testClientauth	ClientAuthContext.AClientRefusesTheServersSettingsAndItsIdentitiesAreBounded
+slhdsa-leaf-refused	src/client/context.c	  if (gtls_key_kind_is_slhdsa(gcert_key_kind(in->key))) {	  if (0) {	testSlhdsa	SlhDsa.AnSlhDsaLeafKeyIsRefusedWhenTheContextIsMade
 mldsa-tls12-identity	src/client/context.c	  if (x->versions == GTLS_VERSION_TLS12) {\n    uint32_t kind	  if (0) {\n    uint32_t kind	testMldsa	MlDsa.ATls12OnlyContextRefusesTheSchemesAndTheIdentities
 mldsa-tls12-scheme-list	src/client/context.c	(tls12_only \&\& gtls_scheme_is_mldsa(v))) {	0) {	testMldsa	MlDsa.ATls12OnlyContextRefusesTheSchemesAndTheIdentities
 mldsa-tls12-request-list	src/client/context.c	      if (!gtls_scheme_is_mldsa((unsigned)c->accept_algs[i])) {	      if (1) {	testMldsa	MlDsa.AServersRequestUnderTls12ListsNoMlDsaScheme
