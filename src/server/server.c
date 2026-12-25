@@ -1314,20 +1314,20 @@ static GTLS_Result emit(GTLS_Conn * c, GTLS_Epoch epoch, GTLS_Buf * m) {
 }
 
 static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
-    size_t n, unsigned char * sig, size_t * sig_len) {
+    size_t n, unsigned char * sig, size_t cap, size_t * sig_len) {
   GTLS_Result result;
 
   if (c->sign_fn != NULL) {
-    result = c->sign_fn(c->sign_user, c, c->scheme, content, n, sig, GCERT_SIG_MAX,
+    result = c->sign_fn(c->sign_user, c, c->scheme, content, n, sig, cap,
         sig_len);
-    if (result == GTLS_OK && (*sig_len == 0 || *sig_len > GCERT_SIG_MAX)) {
+    if (result == GTLS_OK && (*sig_len == 0 || *sig_len > cap)) {
       return GTLS_ERR_INTERNAL; /* a signer that claims more than it was given room for */
     }
     return result;
   }
   switch ((c->version == 0x0303u ? gcert_key_sign_tls12 : gcert_key_sign)(
       c->context->identities[c->identity_index].key,
-      (GCERT_SigScheme)c->scheme, content, n, sig, GCERT_SIG_MAX, sig_len)) {
+      (GCERT_SigScheme)c->scheme, content, n, sig, cap, sig_len)) {
     case GCERT_OK:
       result = GTLS_OK;
       break;
@@ -1338,9 +1338,43 @@ static GTLS_Result sign_cv(GTLS_Conn * c, const unsigned char * content,
       result = GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
       break;
     default:
-      result = GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
+      result = GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is the key's */
       break;
   }
+  return result;
+}
+
+/**
+ * Sign @p content with the identity's key and build the message around the
+ * signature into @p m, which is initialized here and freed by the caller
+ * whatever the result: a CertificateVerify, or with @p params a TLS 1.2
+ * ServerKeyExchange. The signature is made in @p k, or in a buffer of the
+ * key's own length when that is longer (SLH-DSA).
+ */
+static GTLS_Result build_signed(GTLS_Conn * c, GTLS_FlightScratch * k,
+    const unsigned char * content, size_t n, const GTLS_Buf * params, GTLS_Buf * m) {
+  const size_t cap = gtls_sig_cap(c->context->identities[c->identity_index].key);
+  unsigned char * big = NULL;
+  unsigned char * sig = k->sig;
+  size_t sig_len = 0;
+  GTLS_Result result;
+
+  gtls_buf_init(m, c->allocator, GTLS_CV_MSG_LEN(cap) + (params != NULL ? GTLS_KX_MAX + 4u : 0u));
+  if (cap > sizeof k->sig) {
+    big = gcu_allocator_malloc(c->allocator, cap);
+    if (big == NULL) {
+      return GTLS_ERR_OOM;
+    }
+    sig = big;
+  }
+  result = sign_cv(c, content, n, sig, cap, &sig_len);
+  if (result == GTLS_OK) {
+    result = params != NULL
+        ? gtls_msg_build_server_key_exchange(params->data, params->len, c->scheme, sig, sig_len,
+            m)
+        : gtls_msg_build_certificate_verify(c->scheme, sig, sig_len, m);
+  }
+  gcu_allocator_free(c->allocator, big);
   return result;
 }
 
@@ -1357,7 +1391,6 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
   const GTLS_Context * x = c->context;
   const GTLS_ServerIdentity * id = &x->identities[c->identity_index];
   GTLS_Buf m;
-  size_t sig_len = 0;
   size_t n;
   const unsigned char * ptr[GTLS_CERT_MAX];
   size_t lens[GTLS_CERT_MAX];
@@ -1416,12 +1449,7 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
   n = gtls_cv_content(1, k->th, hlen, k->content);
-  result = sign_cv(c, k->content, n, k->sig, &sig_len);
-  if (result != GTLS_OK) {
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
-  }
-  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_MAX);
-  result = gtls_msg_build_certificate_verify(c->scheme, k->sig, sig_len, &m);
+  result = build_signed(c, k, k->content, n, NULL, &m);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_HANDSHAKE, &m);
   }
@@ -1721,7 +1749,6 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
   const unsigned char * const * chain_ptr;
   const size_t * chain_len;
   size_t chain_count;
-  size_t sig_len = 0;
   size_t off = 0;
   size_t used;
   size_t n;
@@ -1838,14 +1865,7 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
   memcpy(content + GTLS_TLS12_RANDOM_LEN, c->server_random, GTLS_TLS12_RANDOM_LEN);
   memcpy(content + 2u * GTLS_TLS12_RANDOM_LEN, params.data, params.len);
   n = 2u * GTLS_TLS12_RANDOM_LEN + params.len;
-  result = sign_cv(c, content, n, k->sig, &sig_len);
-  if (result != GTLS_OK) {
-    gtls_buf_free(&params);
-    return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
-  }
-  gtls_buf_init(&m, c->allocator, GTLS_SKE_MSG_MAX);
-  result = gtls_msg_build_server_key_exchange(params.data, params.len, c->scheme, k->sig,
-      sig_len, &m);
+  result = build_signed(c, k, content, n, &params, &m);
   gtls_buf_free(&params);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_INITIAL, &m);

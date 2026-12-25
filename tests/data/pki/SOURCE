@@ -102,3 +102,7 @@ size n of 44, 65 and 87:
    basicConstraints=critical,CA:FALSE, keyUsage=critical,digitalSignature)
 
 then DER for both certificates and an unencrypted PKCS#8 DER for the leaf key.
+
+slhdsa-*: made by tools/make-slhdsa-pki.sh (chains with SLH-DSA CA signatures)
+and tools/make-slhdsa-leaves.sh (slhdsa-sig-*: a leaf with a key of each of the
+twelve sets), both with OpenSSL; see each script's header.

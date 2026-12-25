@@ -52,7 +52,7 @@ int gtls_cv_scheme_ok(unsigned scheme) {
     case GCERT_SIG_MLDSA87:
       return 1;
     default:
-      return 0;
+      return gtls_scheme_is_slhdsa(scheme);
   }
 }
 
@@ -232,6 +232,14 @@ unsigned gtls_cert_signature_scheme(const GCERT_X509 * cert, uint32_t issuer_key
       }
       return 0;
     default:
+      /* A pure SLH-DSA signature: the schemes are in the order of the key
+       * kinds. TLS 1.2 has no code point for it, and no scheme names
+       * HashSLH-DSA. */
+      if (cert->sig_key >= GCERT_X509_SLHDSA_SHA2_128S &&
+          cert->sig_key <= GCERT_X509_SLHDSA_SHAKE_256F) {
+        return tls12 ? 0
+            : GCERT_SIG_SLHDSA_SHA2_128S + (cert->sig_key - GCERT_X509_SLHDSA_SHA2_128S);
+      }
       return 0;
   }
 }

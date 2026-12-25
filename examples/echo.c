@@ -71,7 +71,8 @@
  *   --groups LIST    comma-separated: x25519mlkem768, p256mlkem768, x25519,
  *                    p256, p384
  *   --sigalgs LIST   comma-separated: pss256, pss384, pss512, p256, p384, ed25519,
- *                    mldsa44, mldsa65, mldsa87 (TLS 1.3 alone),
+ *                    mldsa44, mldsa65, mldsa87 and slhdsa-sha2-128s to
+ *                    slhdsa-shake-256f (both TLS 1.3 alone),
  *                    pkcs256, pkcs384, pkcs512 (handshake signatures with
  *                    TLS 1.2 enabled; certificate signatures under either
  *                    version), and with TLS 1.2 alone ecdsa512
@@ -90,7 +91,8 @@
  *   --key-update     the client updates its key and asks the server to
  *   --compat         ask for middlebox compatibility mode (client)
  *   --large-certificates  raise the limits to take and send chains signed
- *                    with SLH-DSA, whose certificates are up to 50 KB
+ *                    with SLH-DSA, whose certificates are up to 50 KB, and
+ *                    signatures under its schemes
  *   --time SECONDS   the time to check certificates at, default now
  *   --tickets N      send N session tickets after each handshake, under a key
  *                    this program draws at random (a caller's job); under
@@ -266,6 +268,9 @@ static void say_out(const char * fmt, ...) {
   va_end(ap);
 }
 
+/** The names --sigalgs and --sigalgs-cert take. */
+#define SIG_NAMES 25
+
 typedef struct Options {
   int server;
   const char * host;
@@ -289,9 +294,9 @@ typedef struct Options {
   size_t suite12_count;
   GTLS_Group groups[5];
   size_t group_count;
-  GCERT_SigScheme sigs[13];
+  GCERT_SigScheme sigs[SIG_NAMES];
   size_t sig_count;
-  GCERT_SigScheme cert_sigs[13];
+  GCERT_SigScheme cert_sigs[SIG_NAMES];
   size_t cert_sig_count;
   unsigned versions;   /* a GTLS_VERSION_* mask; 0 for the library's default */
   const char * message;
@@ -437,12 +442,19 @@ static int parse_options(int argc, char ** argv, Options * o) {
   static const int group_values[] = {GTLS_GROUP_X25519MLKEM768, GTLS_GROUP_SECP256R1MLKEM768,
       GTLS_GROUP_X25519, GTLS_GROUP_SECP256R1, GTLS_GROUP_SECP384R1};
   static const char * const sig_names[] = {"pss256", "pss384", "pss512", "p256", "p384", "ed25519",
-      "pkcs256", "pkcs384", "pkcs512", "ecdsa512", "mldsa44", "mldsa65", "mldsa87"};
+      "pkcs256", "pkcs384", "pkcs512", "ecdsa512", "mldsa44", "mldsa65", "mldsa87",
+      "slhdsa-sha2-128s", "slhdsa-sha2-128f", "slhdsa-sha2-192s", "slhdsa-sha2-192f",
+      "slhdsa-sha2-256s", "slhdsa-sha2-256f", "slhdsa-shake-128s", "slhdsa-shake-128f",
+      "slhdsa-shake-192s", "slhdsa-shake-192f", "slhdsa-shake-256s", "slhdsa-shake-256f"};
   static const int sig_values[] = {GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_RSA_PSS_SHA384,
       GCERT_SIG_RSA_PSS_SHA512, GCERT_SIG_ECDSA_P256_SHA256, GCERT_SIG_ECDSA_P384_SHA384,
       GCERT_SIG_ED25519, GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384,
       GCERT_SIG_RSA_PKCS1_SHA512, GCERT_SIG_ECDSA_SHA512,
-      GCERT_SIG_MLDSA44, GCERT_SIG_MLDSA65, GCERT_SIG_MLDSA87};
+      GCERT_SIG_MLDSA44, GCERT_SIG_MLDSA65, GCERT_SIG_MLDSA87,
+      GCERT_SIG_SLHDSA_SHA2_128S, GCERT_SIG_SLHDSA_SHA2_128F, GCERT_SIG_SLHDSA_SHA2_192S,
+      GCERT_SIG_SLHDSA_SHA2_192F, GCERT_SIG_SLHDSA_SHA2_256S, GCERT_SIG_SLHDSA_SHA2_256F,
+      GCERT_SIG_SLHDSA_SHAKE_128S, GCERT_SIG_SLHDSA_SHAKE_128F, GCERT_SIG_SLHDSA_SHAKE_192S,
+      GCERT_SIG_SLHDSA_SHAKE_192F, GCERT_SIG_SLHDSA_SHAKE_256S, GCERT_SIG_SLHDSA_SHAKE_256F};
   static const char * const suite12_names[] = {"ecdsa-aes128", "ecdsa-aes256", "ecdsa-chacha",
       "rsa-aes128", "rsa-aes256", "rsa-chacha"};
   static const int suite12_values[] = {GTLS_TLS12_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
@@ -670,18 +682,18 @@ static int parse_options(int argc, char ** argv, Options * o) {
         o->versions |= (unsigned)tmp[k];
       }
     } else if (word_is(a, "--sigalgs")) {
-      int tmp[13];
+      int tmp[SIG_NAMES];
 
-      if (parse_list(v, sig_names, sig_values, 13, tmp, &o->sig_count, 13) != 0) {
+      if (parse_list(v, sig_names, sig_values, SIG_NAMES, tmp, &o->sig_count, SIG_NAMES) != 0) {
         return -1;
       }
       for (size_t k = 0; k < o->sig_count; k++) {
         o->sigs[k] = (GCERT_SigScheme)tmp[k];
       }
     } else if (word_is(a, "--sigalgs-cert")) {
-      int tmp[13];
+      int tmp[SIG_NAMES];
 
-      if (parse_list(v, sig_names, sig_values, 13, tmp, &o->cert_sig_count, 13) != 0) {
+      if (parse_list(v, sig_names, sig_values, SIG_NAMES, tmp, &o->cert_sig_count, SIG_NAMES) != 0) {
         return -1;
       }
       for (size_t k = 0; k < o->cert_sig_count; k++) {
@@ -1245,6 +1257,7 @@ static int build_context(const Options * o, const Material * m, GTLS_TicketKey *
     gtls_limits_default(&limits);
     limits.max_certificate_bytes = 65536u;
     limits.max_output_bytes = 262144u;
+    limits.max_signature_bytes = 65536u;
     config.limits = &limits;
   }
   config.role = o->server ? GTLS_ROLE_SERVER : GTLS_ROLE_CLIENT;

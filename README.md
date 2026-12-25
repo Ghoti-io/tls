@@ -184,6 +184,10 @@ It also supports:
   `gtls_conn_request_client_auth()`.
 - **Post-quantum key exchange** in TLS 1.3, on by default: X25519 or P-256
   combined with ML-KEM-768.
+- **SLH-DSA signatures** (FIPS 205) in TLS 1.3, off by default: name the
+  schemes in `sig_algs` and raise the size limits. Their specification is still
+  an Internet-Draft that may change, and their signatures are large and slow
+  ([details](documentation/design.md#slh-dsa)).
 - **Early data** (0-RTT), off by default.
 
 ## Set up a server

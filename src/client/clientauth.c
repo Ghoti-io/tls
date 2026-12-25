@@ -1010,6 +1010,8 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
   size_t lens[GTLS_CERT_MAX];
   size_t count = 0;
   size_t off = 0;
+  unsigned char * big = NULL;
+  size_t cap;
   size_t sig_len = 0;
   size_t used;
   size_t n;
@@ -1073,19 +1075,37 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
     return result;
   }
   n = gtls_cv_content(0, c->scratch.th, hlen, c->scratch.content);
+  cap = gtls_sig_cap(id->key);
+  if (cap > GCERT_SIG_MAX) {
+    /* SLH-DSA: longer than the caller's buffer. */
+    big = gcu_allocator_malloc(c->allocator, cap);
+    if (big == NULL) {
+      return GTLS_ERR_OOM;
+    }
+    sig = big;
+  }
   switch (gcert_key_sign(id->key, (GCERT_SigScheme)c->cauth_scheme, c->scratch.content, n,
-      sig, GCERT_SIG_MAX, &sig_len)) {
+      sig, cap, &sig_len)) {
     case GCERT_OK:
+      result = GTLS_OK;
       break;
     case GCERT_ERR_OOM:
-      return GTLS_ERR_OOM; /* ML-DSA allocates while it signs */
+      result = GTLS_ERR_OOM; /* ML-DSA allocates while it signs */
+      break;
     case GCERT_ERR_IO:
-      return GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
+      result = GTLS_ERR_IO; /* the kernel generator, for RSA's salt or blinding */
+      break;
     default:
-      return GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
+      result = GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is the key's */
+      break;
   }
-  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_MAX);
+  if (result != GTLS_OK) {
+    gcu_allocator_free(c->allocator, big);
+    return result;
+  }
+  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_LEN(cap));
   result = gtls_msg_build_certificate_verify(c->cauth_scheme, sig, sig_len, &m);
+  gcu_allocator_free(c->allocator, big);
   if (result == GTLS_OK) {
     result = m.err;
   }

@@ -691,6 +691,13 @@ def population_slhdsa():
                           client_id="slhdsa-client", client_ca="slhdsa", expect="refuse",
                           our_alert=43 if v == "12" else 116, expect_auth=AUTH_REFUSED,
                           ours_extra=large, **extra))
+    # SLH-DSA's handshake schemes (draft-reddy-tls-slhdsa) listed beside a classical one. OpenSSL
+    # has no TLS code point for them, so what it can show is that it passes over them: in our
+    # ClientHello against s_server, and in our CertificateRequest to s_client.
+    listed = large + ["--sigalgs", "slhdsa-sha2-128s,slhdsa-shake-256f,ed25519"]
+    cases.append(Case("client", "slhdsa-schemes-offered", ours_extra=listed))
+    cases.append(Case("server", "slhdsa-schemes-requested", client_auth="require", client_id="ed",
+                      client_ca="ed", expect_auth=AUTH_AUTHENTICATED, ours_extra=listed))
     return cases
 
 

@@ -65,7 +65,8 @@ accepts.
 | RFC 7507, RFC 8996 | `TLS_FALLBACK_SCSV` | not built: RFC 8996 section 1.1 obsoletes RFC 7507, since nothing below TLS 1.2 is negotiated, and the downgrade sentinel of RFC 8446 section 4.1.3 does its work; a client never sends the SCSV, and a server ignores it as an unknown suite |
 | draft-ietf-tls-ecdhe-mlkem-05 | X25519MLKEM768 (0x11EC) and SecP256r1MLKEM768 (0x11EB), TLS 1.3 only, both roles: the shares (sections 4.1, 4.2: the ML-KEM-768 encapsulation key and the X25519 key, 1216 bytes; the P-256 point and the key, 1249; back, the ciphertext and the X25519 key, 1120; the point and the ciphertext, 1153), the shared secret (4.3: ML-KEM's then X25519's; P-256's then ML-KEM's; 64 bytes), and every check with its alert: the encapsulation-key check of FIPS 203 section 7.2 (`illegal_parameter`), the ciphertext's length (`illegal_parameter`), any other decapsulation failure (`internal_error`), the ECDH part as its group alone, the all-zero X25519 secret included (`illegal_parameter`). See [Hybrid key exchange](#hybrid-key-exchange) | SecP384r1MLKEM1024 is not built (ML-KEM-1024 is not in `security`) |
 | draft-ietf-tls-hybrid-design-16 | the concatenation construction (section 3): fixed-length parts, concatenated, as the (EC)DHE input to the key schedule; a client's ECDH key used for both a hybrid share and its own group's share in one ClientHello, as section 3.2 allows; a fresh ML-KEM key pair for every ClientHello, never reused | no pure post-quantum group |
-| RFC 9909 | SLH-DSA CA signatures in a server's certificate chain, through `certificate`. See [SLH-DSA](#slh-dsa) | No handshake signatures: no code point is adopted |
+| RFC 9909 | SLH-DSA CA signatures in certificate chains, through `certificate`. See [SLH-DSA](#slh-dsa) | |
+| draft-reddy-tls-slhdsa-02 | The twelve pure SLH-DSA schemes, TLS 1.3 alone, off unless listed. See [SLH-DSA](#slh-dsa) | An Internet-Draft, not an RFC |
 | draft-ietf-tls-mldsa-06 | `mldsa44`, `mldsa65` and `mldsa87` (0x0904 to 0x0906) in `signature_algorithms`, `signature_algorithms_cert` and CertificateVerify, both roles, with an empty FIPS 204 context. See [ML-DSA](#ml-dsa) | TLS 1.3 only; the code points are not marked Recommended |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM (RFC 5288 section 3, RFC 5289 section 3.2) and ChaCha20-Poly1305 (RFC 7905 section 2) TLS 1.2 suites: their key and IV lengths and record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
 
@@ -2114,39 +2115,71 @@ signed with ML-DSA that carries its responder's certificate.
 ## SLH-DSA
 
 FIPS 205 signatures are read in certificates (RFC 9909, pure and HashSLH-DSA,
-all twelve sets) by `certificate`. TLS takes them in certificate chains only.
-No `SignatureScheme` for SLH-DSA is adopted: the code points are in an
-individual Internet-Draft (draft-reddy-tls-slhdsa), so none is offered,
-accepted or signed with.
+all twelve sets) by `certificate`, and signed and verified in handshakes under
+the twelve `SignatureScheme` code points of draft-reddy-tls-slhdsa-02, 0x0911
+to 0x091C (`slhdsa_sha2_128s` to `slhdsa_shake_256f`): pure SLH-DSA with the
+empty context over RFC 8446 section 4.4.3's content, TLS 1.3 alone.
 
-- **An identity with an SLH-DSA leaf key** is `GTLS_ERR_UNSUPPORTED` when the
-  context is made, under either version and in either role.
-- **A server's chain** with SLH-DSA CA signatures is sent (a chain the client
-  did not list the signatures of is still sent, RFC 8446 section 4.4.2.2) and
-  a client verifies it, under TLS 1.3 and 1.2.
-- **A client's chain** with such signatures does not authenticate. RFC 8446
-  section 4.4.2.3 and RFC 5246 section 7.4.6 require every signature of it to
-  be one the server listed, and none can list these. The client's default
-  choice of identity does not send it (`GTLS_FIT_CHAIN` is clear), and a
-  server here refuses one sent anyway with `unsupported_certificate`, because
-  it holds a client's chain to `sig_algs_cert`, or to its handshake list when
-  it gave none. That covers every signature below the anchor, an SLH-DSA
-  root's over an intermediate included. OpenSSL 3.5's client withholds such a
-  chain under TLS 1.3 and sends it under TLS 1.2. Client certificates under an
-  SLH-DSA hierarchy need a scheme to be adopted first.
-- **`sig_algs_cert`** names schemes, so a context that sets it refuses a peer
-  path with an SLH-DSA signature below the anchor. The anchor's own signature
-  is not checked, so an SLH-DSA root over another algorithm is unaffected, and
-  one over an SLH-DSA intermediate is refused like any other.
-- **Size.** A certificate signed with SLH-DSA is 8 to 50 KB. The default limits
-  refuse the larger ones with `GTLS_ERR_LIMIT`: `max_certificate_bytes`
-  (16384) on receipt, `max_output_bytes` (65536) when a context is made with a
-  chain past it. A deployment with an SLH-DSA PKI raises the former to 65536
-  and `max_handshake_message` and `max_output_bytes` to what its longest chain
-  needs. An OCSP response signed with SLH-DSA may pass
+**Off by default, and why.** No default list names any of them, so a context
+offers, requests, accepts and signs with none until the application lists it,
+and no default limit changes to make room for one. The specification is an
+individual Internet-Draft, which has expired at version 02 without becoming a
+working group document or an RFC; its code points are in the IANA registry,
+marked not recommended, and a later text may change them or what is signed. A
+signature is 7,856 to 49,856 bytes and can take seconds to make, which is more
+than the default limits allow and more than most handshakes should carry.
+
+**Turning them on.** List the schemes in `sig_algs`: an end signs with its key
+under them and takes its peer's `CertificateVerify` under them. List the
+schemes a peer's chain is signed with in `sig_algs_cert` where that list is
+checked: on a server it defaults to `sig_algs`, on a client to none. Then
+raise the limits for the sets in use:
+
+| Limit | Default | What needs more |
+| --- | --- | --- |
+| `max_signature_bytes` | 8192 | every set but the two 128s ones; 65536 takes all |
+| `max_certificate_bytes` | 16384 | a certificate an SLH-DSA CA signed, past 128s (up to about 50 KB) |
+| `max_handshake_message` | 262144 | a chain of more than five of the largest |
+| `max_output_bytes` | 65536 | sending a chain and a signature that together pass it |
+
+- **Signature limit.** A scheme whose signature cannot fit
+  `max_signature_bytes` is left out of what is asked for, as for ML-DSA, and a
+  list that leaves nothing is `GTLS_ERR_LIMIT`. The room an identity needs
+  beside its `Certificate` grows with its signature, and a context that has
+  not got it is `GTLS_ERR_LIMIT`.
+- **An identity with an SLH-DSA leaf key** is taken only when `sig_algs` names
+  its set's scheme, and is otherwise `GTLS_ERR_UNSUPPORTED` when the context
+  is made. A HashSLH-DSA key has no scheme and is always that.
+- **TLS 1.2** has no code point for them. A context with TLS 1.2 alone refuses
+  a list that names one (`GTLS_ERR_INVALID`) and an identity with such a key;
+  a 1.2 `CertificateRequest` lists none; and a `ServerKeyExchange` or
+  `CertificateVerify` of TLS 1.2 that names one is `illegal_parameter`, as the
+  draft's section 3 requires.
+- **A server's chain** with SLH-DSA CA signatures is sent whether or not the
+  client listed them (RFC 8446 section 4.4.2.2), and a client with no
+  `sig_algs_cert` verifies it, under TLS 1.3 and 1.2: that needs nothing
+  turned on.
+- **A client's chain** with such signatures authenticates only when the server
+  listed every one of them (RFC 8446 section 4.4.2.3, RFC 5246 section 7.4.6),
+  so a server names its client CAs' schemes, and TLS 1.3 is what carries them.
+  Under the defaults, and under TLS 1.2, the client's choice of identity does
+  not send such a chain (`GTLS_FIT_CHAIN` is clear) and a server here refuses
+  one sent anyway with `unsupported_certificate`. A client needs no setting of
+  its own to send its chain to a server that asks for these schemes.
+- **`sig_algs_cert`** is read as the negotiated version reads the code points,
+  so under TLS 1.2 a list refuses a path with an SLH-DSA signature below the
+  anchor. The anchor's own signature is not checked.
+- **Large statuses and chains.** An OCSP response signed with SLH-DSA may pass
   `max_status_response_bytes` (32768). A chain so long that a client's
   certificate does not fit a ticket is resumed by no ticket
   (`gtls_conn_ticket_withheld`).
+
+**What is tested against what.** `certificate` compares signing and
+verification of all twelve sets with OpenSSL, both ways, and the chains and
+leaves of these tests are OpenSSL's. OpenSSL 3.5 has no TLS code point for
+SLH-DSA, so the handshakes under these schemes have only this library at both
+ends: what interoperates with another implementation is that a peer which does
+not know the code points passes over them.
 
 ## What is wiped, and what can be seen
 

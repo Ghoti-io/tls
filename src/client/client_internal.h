@@ -51,6 +51,7 @@
 #include <ghoti.io/tls/record.h>
 #include <ghoti.io/tls/status.h>
 
+#include <ghoti.io/security/slhdsa.h>
 #include <ghoti.io/security/mlkem768.h>
 
 #include "../msg/msg_internal.h"
@@ -67,7 +68,9 @@
 /** The most a ClientHello can come to, header included, and so the most a server accepts. */
 #define GTLS_HELLO_MAX 65540u
 #define GTLS_ALPN_WIRE_MAX 1024u
-#define GTLS_SIG_ALGS_MAX 16u
+/** Longest signature list a context takes: room for every scheme this library
+ * knows (25) at once. */
+#define GTLS_SIG_ALGS_MAX 32u
 /** The TLS 1.2 suites built, and so the most a context lists. */
 #define GTLS_TLS12_SUITES_MAX 6u
 
@@ -314,23 +317,40 @@ typedef struct GTLS_Resume {
 /** The longest RSA, ECDSA or Ed25519 signature: a 4096-bit RSA modulus. */
 #define GTLS_SIG_CLASSICAL_MAX 512u
 
+/** 1 for a key of any SLH-DSA set, pure or HashSLH-DSA. */
+static inline int gtls_key_kind_is_slhdsa(uint32_t kind) {
+  return kind >= GCERT_X509_SLHDSA_SHA2_128S && kind <= GCERT_X509_HASH_SLHDSA_SHAKE_256F;
+}
+
+/** 1 for an SLH-DSA SignatureScheme (draft-reddy-tls-slhdsa), 0x0911 to
+ * 0x091C: the pure sets, in the order of FIPS 205's table 2. */
+static inline int gtls_scheme_is_slhdsa(unsigned scheme) {
+  return scheme >= GCERT_SIG_SLHDSA_SHA2_128S && scheme <= GCERT_SIG_SLHDSA_SHAKE_256F;
+}
+
+/** The one length of a signature under the SLH-DSA scheme @p scheme. */
+static inline size_t gtls_slhdsa_scheme_len(unsigned scheme) {
+  return gsec_slhdsa_signature_len(GSEC_SLHDSA_SHA2_128S + (scheme - GCERT_SIG_SLHDSA_SHA2_128S));
+}
+
 /**
  * ::GTLS_FLIGHT_RESERVE for a flight signed by a key of kind @p key_kind
  * (::GCERT_X509_RSA and the like, 0 for none). An ML-DSA signature is
- * several times the longest classical one, and the reserve grows by the
- * difference; for any other key it is ::GTLS_FLIGHT_RESERVE.
+ * several times the longest classical one, and an SLH-DSA one more than that,
+ * and the reserve grows by the difference; for any other key it is
+ * ::GTLS_FLIGHT_RESERVE.
  */
 static inline size_t gtls_flight_reserve(uint32_t key_kind) {
   size_t sig = key_kind == GCERT_X509_MLDSA44 ? 2420u
       : key_kind == GCERT_X509_MLDSA65 ? 3309u
       : key_kind == GCERT_X509_MLDSA87 ? 4627u : GTLS_SIG_CLASSICAL_MAX;
 
+  /* A HashSLH-DSA key signs no handshake, so it needs no more room. */
+  if (key_kind >= GCERT_X509_SLHDSA_SHA2_128S && key_kind <= GCERT_X509_SLHDSA_SHAKE_256F) {
+    sig = gsec_slhdsa_signature_len(
+        GSEC_SLHDSA_SHA2_128S + (key_kind - GCERT_X509_SLHDSA_SHA2_128S));
+  }
   return GTLS_FLIGHT_RESERVE + (sig - GTLS_SIG_CLASSICAL_MAX);
-}
-
-/** 1 for a key of any SLH-DSA set, pure or HashSLH-DSA. */
-static inline int gtls_key_kind_is_slhdsa(uint32_t kind) {
-  return kind >= GCERT_X509_SLHDSA_SHA2_128S && kind <= GCERT_X509_HASH_SLHDSA_SHAKE_256F;
 }
 
 /** 1 for an ML-DSA SignatureScheme, which only TLS 1.3 has (draft-ietf-tls-mldsa). */
@@ -339,8 +359,29 @@ static inline int gtls_scheme_is_mldsa(unsigned scheme) {
       scheme == GCERT_SIG_MLDSA87;
 }
 
-/** The longest CertificateVerify message: its header, the scheme, the length
- * and the longest signature. */
+/** 1 for a scheme only TLS 1.3 has: ML-DSA's and SLH-DSA's. */
+static inline int gtls_scheme_is_tls13_only(unsigned scheme) {
+  return gtls_scheme_is_mldsa(scheme) || gtls_scheme_is_slhdsa(scheme);
+}
+
+/**
+ * The room for a signature of @p key: ::GCERT_SIG_MAX, which callers hold on
+ * the stack or in the connection, or the key's own when it is longer
+ * (SLH-DSA), which they allocate.
+ */
+static inline size_t gtls_sig_cap(const GCERT_Key * key) {
+  size_t n = gcert_key_signature_max(key);
+
+  return n > GCERT_SIG_MAX ? n : GCERT_SIG_MAX;
+}
+
+/** A CertificateVerify or ServerKeyExchange around a signature of @p sig_len
+ * bytes: its header, the scheme and the length. */
+#define GTLS_CV_MSG_LEN(sig_len) (4u + 2u + 2u + (sig_len))
+
+/** The longest CertificateVerify message a signature of at most
+ * ::GCERT_SIG_MAX bytes makes: its header, the scheme, the length and the
+ * signature. */
 #define GTLS_CV_MSG_MAX (4u + 2u + 2u + GCERT_SIG_MAX)
 
 /** The longest ServerKeyExchange: a CertificateVerify's parts after the ECDH

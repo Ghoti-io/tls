@@ -215,16 +215,20 @@ typedef enum GTLS_Group {
  * name check is the client's. A client's identity has no names (NULL with a
  * count of 0): it is chosen by the server's CertificateRequest.
  *
- * A leaf whose key is SLH-DSA (FIPS 205) is ::GTLS_ERR_UNSUPPORTED: no TLS
- * SignatureScheme is adopted for it, so no handshake could be signed. No
- * scheme names an SLH-DSA CA's signature either, and what that means depends
- * on the role. A server sends such a chain all the same (RFC 8446 section
- * 4.4.2.2) and a client verifies it, under both versions, unless the client
- * set ::GTLS_ContextConfig::sig_algs_cert. A client's such chain cannot
- * authenticate: every signature of it must be one the server listed (section
- * 4.4.2.3, RFC 5246 section 7.4.6), so the client's default choice does not
- * send it and a server of this library refuses it. Such certificates are
- * large (about 8 to 50 KB each): see ::GTLS_Limits::max_certificate_bytes.
+ * A leaf whose key is SLH-DSA (FIPS 205) is taken only when the context's
+ * ::GTLS_ContextConfig::sig_algs name the scheme of that key, which the
+ * default never does: see the note on SLH-DSA there. Without it, and for a
+ * HashSLH-DSA key, which no scheme names, it is ::GTLS_ERR_UNSUPPORTED.
+ *
+ * A chain whose CAs signed with SLH-DSA is a matter of what the peer listed.
+ * A server sends such a chain whether or not (RFC 8446 section 4.4.2.2), and
+ * a client verifies it, under both versions, unless the client set
+ * ::GTLS_ContextConfig::sig_algs_cert. A client's chain authenticates only
+ * when every signature of it is one the server listed (section 4.4.2.3), so
+ * a server has to name the SLH-DSA schemes of the client CAs, under TLS 1.3;
+ * TLS 1.2 has none, and such a client chain cannot authenticate there. Such
+ * certificates are large (about 8 to 50 KB each): see
+ * ::GTLS_Limits::max_certificate_bytes.
  */
 typedef struct GTLS_Identity {
   const void * const * chain;     ///< The chain in DER, leaf first. Not NULL.
@@ -712,11 +716,29 @@ typedef struct GTLS_ContextConfig {
    * signatures only and TLS 1.2 also in a ServerKeyExchange. The ML-DSA
    * schemes (draft-ietf-tls-mldsa) are TLS 1.3's alone: TLS 1.2 never
    * negotiates them, a TLS 1.2-only context's default is without them, and it
-   * refuses a list that names one. At most 16, no repeats, and only the codes
+   * refuses a list that names one. At most 32, no repeats, and only the codes
    * of ::GCERT_SigScheme: never MD5, SHA-1 or SHA-224 (RFC 9155).
    * ::GCERT_SIG_ECDSA_SHA512 is accepted only in a TLS 1.2-only context:
    * one ClientHello carries the list for both versions, and TLS 1.3 reads
-   * that code as ECDSA with a P-521 key, which is not built. A client needs at least
+   * that code as ECDSA with a P-521 key, which is not built.
+   *
+   * SLH-DSA (FIPS 205) is off: the default names none of its twelve schemes
+   * (::GCERT_SIG_SLHDSA_SHA2_128S to ::GCERT_SIG_SLHDSA_SHAKE_256F), so none
+   * is offered, requested, accepted or signed with until this list, or
+   * @p sig_algs_cert, names it. It is off because its specification,
+   * draft-reddy-tls-slhdsa, is an Internet-Draft that is not an RFC and may
+   * change, the registry does not recommend its code points, and its
+   * signatures (7856 to 49856 bytes, up to seconds to make) cost far more than
+   * the default limits allow for. To use it: name the scheme here (an end's own
+   * key, and the peer's CertificateVerify) and, for chains, in
+   * @p sig_algs_cert (which has no default on a client, and on a server is
+   * this list), and raise ::GTLS_Limits::max_signature_bytes,
+   * ::GTLS_Limits::max_certificate_bytes,
+   * ::GTLS_Limits::max_handshake_message and
+   * ::GTLS_Limits::max_output_bytes as far as the sets used need. The schemes
+   * are TLS 1.3's alone, as ML-DSA's are.
+   *
+   * A client needs at least
    * one scheme a server could sign its handshake with under a version it
    * enables: under TLS 1.3 that excludes PKCS#1, under TLS 1.2 it does not.
    */
@@ -727,12 +749,14 @@ typedef struct GTLS_ContextConfig {
    * signature on the peer's validated path below the anchor must be made
    * with (a path whose signature is not among them is
    * ::GTLS_ERR_CERT_INVALID, `unsupported_certificate`). The same codes as
-   * @p sig_algs are accepted, at most 16, no repeats. An ML-DSA signature
+   * @p sig_algs are accepted, at most 32, no repeats. An ML-DSA signature
    * maps to no TLS 1.2 scheme, so under TLS 1.2 a path with one below the
    * anchor is signed by no listed scheme: a server holding clients to a list
    * refuses an ML-DSA CA above a classical leaf there. An SLH-DSA signature
-   * maps to no scheme of either version, so a list here refuses every path
-   * with one below the anchor.
+   * maps to its set's scheme under TLS 1.3 and to none under TLS 1.2, so a
+   * list takes a path with one below the anchor only when it names that
+   * scheme and TLS 1.3 is negotiated. A HashSLH-DSA signature maps to
+   * none.
    *
    * On a client it is sent in the ClientHello under either version, and the
    * signatures are read as the negotiated version reads the code points:

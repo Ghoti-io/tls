@@ -210,7 +210,10 @@ typedef struct GTLS_Limits {
    * out of what either end signs with itself, nor out of the schemes it takes
    * for certificate signatures (`signature_algorithms_cert`, which a client
    * then sends). The ML-DSA signatures are 2420, 3309 and 4627 bytes and
-   * Ed25519's 64. A limit that leaves a client, or a server that asks for
+   * Ed25519's 64. The SLH-DSA ones (off unless listed) are 7856 (128s), 17088
+   * (128f), 16224 (192s), 35664 (192f), 29792 (256s) and 49856 (256f) bytes,
+   * so under the default only the two 128s schemes can be asked for, and
+   * 65536 takes all twelve. A limit that leaves a client, or a server that asks for
    * certificates, no scheme a peer could sign with is ::GTLS_ERR_LIMIT when
    * the context is made. An RSA or ECDSA signature's length depends on the
    * peer's key, so those schemes are asked for wherever some key would fit,

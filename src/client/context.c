@@ -128,13 +128,13 @@ static int sig_scheme_known(unsigned v) {
     case GCERT_SIG_MLDSA87:
       return 1;
     default:
-      return 0;
+      return gtls_scheme_is_slhdsa(v);
   }
 }
 
 /*
- * The fewest bytes a signature under @p scheme can have. ML-DSA and Ed25519
- * signatures have one length. An RSA signature is as long as the modulus,
+ * The fewest bytes a signature under @p scheme can have. ML-DSA, SLH-DSA and
+ * Ed25519 signatures have one length. An RSA signature is as long as the modulus,
  * which must hold the digest and its padding (RFC 8017 sections 9.1.1 and
  * 9.2). An ECDSA signature is a DER SEQUENCE of two INTEGERs, 8 bytes at the
  * least.
@@ -162,7 +162,7 @@ static size_t min_signature_len(unsigned scheme) {
     case GCERT_SIG_RSA_PSS_SHA512:
       return 130u;
     default:
-      return 8u;
+      return gtls_scheme_is_slhdsa(scheme) ? gtls_slhdsa_scheme_len(scheme) : 8u;
   }
 }
 
@@ -182,8 +182,8 @@ static int tls12_suite_known(unsigned v) {
  * @p def is NULL) into @p out. Every code must be known, and
  * ::GCERT_SIG_ECDSA_SHA512 needs a TLS 1.2-only context (@p tls12_only):
  * one hello carries the list for both versions, and TLS 1.3 reads that code
- * as ECDSA with P-521, which is not built. An ML-DSA scheme is refused in a
- * TLS 1.2-only context, which could never use it. No repeats.
+ * as ECDSA with P-521, which is not built. An ML-DSA or SLH-DSA scheme is
+ * refused in a TLS 1.2-only context, which could never use it. No repeats.
  */
 static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12_only,
     const GCERT_SigScheme * def, size_t def_count, GCERT_SigScheme * out,
@@ -202,7 +202,7 @@ static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12_only
     unsigned v = (unsigned)in[i];
 
     if ((!sig_scheme_known(v) && !(tls12_only && v == GCERT_SIG_ECDSA_SHA512)) ||
-        (tls12_only && gtls_scheme_is_mldsa(v))) {
+        (tls12_only && gtls_scheme_is_tls13_only(v))) {
       return 0;
     }
     for (j = 0; j < i; j++) {
@@ -333,6 +333,18 @@ int gtls_name_is_ip_literal(const unsigned char * name, size_t len) {
   return gcert_ip_parse((const char *)name, len, addr, &addr_len) == GCERT_OK;
 }
 
+/** 1 when some scheme of @p x's sig_algs signs with @p key under TLS 1.3. */
+static int key_scheme_listed(const GTLS_Context * x, const GCERT_Key * key) {
+  size_t i;
+
+  for (i = 0; i < x->sig_alg_count; i++) {
+    if (gcert_key_scheme_fits(x->sig_algs[i], gcert_key_kind(key))) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /** Copy one identity into the context, checking what can be checked now. */
 static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * in,
     GTLS_ServerIdentity * out) {
@@ -357,10 +369,12 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     }
     total += in->chain_lens[i];
   }
-  /* No SignatureScheme is adopted for SLH-DSA (FIPS 205), so an identity whose
-   * key is one could never sign a handshake: refused, under every version. A
-   * chain whose CAs signed with it is another matter and is taken. */
-  if (gtls_key_kind_is_slhdsa(gcert_key_kind(in->key))) {
+  /* The SLH-DSA schemes are off unless the application lists them, so an
+   * identity with such a key and without its scheme in sig_algs could never
+   * sign a handshake: refused, as one whose key no scheme names is (a
+   * HashSLH-DSA key, or any SLH-DSA key under TLS 1.2 alone, whose list cannot
+   * name one). A chain whose CAs signed with SLH-DSA is another matter. */
+  if (gtls_key_kind_is_slhdsa(gcert_key_kind(in->key)) && !key_scheme_listed(x, in->key)) {
     return GTLS_ERR_UNSUPPORTED;
   }
   /* TLS 1.2 has no ML-DSA scheme, so a context without 1.3 could never use
@@ -634,7 +648,7 @@ static int revocation_set(const GTLS_ContextConfig * config) {
  * certificate_authorities. TLS 1.2 (RFC 5246 section 7.4.4):
  * certificate_types for the key kinds the list can verify (rsa_sign;
  * ecdsa_sign, which covers Ed25519 too, RFC 8422 sections 5.5 and 3.1),
- * the list, without its ML-DSA schemes, as
+ * the list, without its ML-DSA and SLH-DSA schemes, as
  * supported_signature_algorithms, and the names, the list
  * written when empty. It and the largest Certificate the server sends have
  * to fit the output a connection holds, beside the rest of the flight.
@@ -662,9 +676,9 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     int rsa = 0;
     int ec = 0;
 
-    /* ML-DSA is not TLS 1.2's, so a 1.2 request does not list it. */
+    /* ML-DSA and SLH-DSA are not TLS 1.2's, so a 1.2 request lists neither. */
     for (i = 0; i < c->accept_alg_count; i++) {
-      if (!gtls_scheme_is_mldsa((unsigned)c->accept_algs[i])) {
+      if (!gtls_scheme_is_tls13_only((unsigned)c->accept_algs[i])) {
         sigs12[sig12_count++] = c->accept_algs[i];
       }
     }
