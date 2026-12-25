@@ -305,6 +305,37 @@ typedef struct GTLS_Resume {
  */
 #define GTLS_FLIGHT_RESERVE 1024u /* asserted against those messages in staple.c */
 
+/** The longest RSA, ECDSA or Ed25519 signature: a 4096-bit RSA modulus. */
+#define GTLS_SIG_CLASSICAL_MAX 512u
+
+/**
+ * ::GTLS_FLIGHT_RESERVE for a flight signed by a key of kind @p key_kind
+ * (::GCERT_X509_RSA and the like, 0 for none). An ML-DSA signature is
+ * several times the longest classical one, and the reserve grows by the
+ * difference; for any other key it is ::GTLS_FLIGHT_RESERVE.
+ */
+static inline size_t gtls_flight_reserve(uint32_t key_kind) {
+  size_t sig = key_kind == GCERT_X509_MLDSA44 ? 2420u
+      : key_kind == GCERT_X509_MLDSA65 ? 3309u
+      : key_kind == GCERT_X509_MLDSA87 ? 4627u : GTLS_SIG_CLASSICAL_MAX;
+
+  return GTLS_FLIGHT_RESERVE + (sig - GTLS_SIG_CLASSICAL_MAX);
+}
+
+/** 1 for an ML-DSA SignatureScheme, which only TLS 1.3 has (draft-ietf-tls-mldsa). */
+static inline int gtls_scheme_is_mldsa(unsigned scheme) {
+  return scheme == GCERT_SIG_MLDSA44 || scheme == GCERT_SIG_MLDSA65 ||
+      scheme == GCERT_SIG_MLDSA87;
+}
+
+/** The longest CertificateVerify message: its header, the scheme, the length
+ * and the longest signature. */
+#define GTLS_CV_MSG_MAX (4u + 2u + 2u + GCERT_SIG_MAX)
+
+/** The longest ServerKeyExchange: a CertificateVerify's parts after the ECDH
+ * parameters. An application's signer may fill the whole signature. */
+#define GTLS_SKE_MSG_MAX (GTLS_CV_MSG_MAX + 4u + GTLS_KX_MAX)
+
 /**
  * The bound on a TLS 1.2 ServerHello this library builds: the buffer it is
  * built in, so a larger one fails to build rather than overrun the room the

@@ -193,7 +193,9 @@ typedef struct GTLS_Limits {
   uint32_t max_certificate_bytes;
   /** Most extensions in one message. Default 32. */
   uint32_t max_extensions;
-  /** Largest CertificateVerify signature, in bytes. Default 1024. */
+  /** Largest CertificateVerify or ServerKeyExchange signature, in bytes.
+   * Default 8192: an ML-DSA-87 signature is 4627 bytes, so a smaller limit
+   * refuses a peer that signs with one. */
   uint32_t max_signature_bytes;
   /**
    * Largest NewSessionTicket ticket a client keeps, in bytes, and largest
@@ -360,7 +362,9 @@ typedef struct GTLS_Limits {
    * `status_request` extension (RFC 6066 section 8, RFC 8446 section
    * 4.4.2.1). Larger is ::GTLS_ERR_LIMIT and `decode_error`. The wire allows
    * 16 MiB; a response with a responder certificate in it is typically 1.5 to
-   * 5 KB. Default 16384. There is no zero: an empty response is malformed.
+   * 5 KB; signed with ML-DSA-87, with the responder's and its issuer's
+   * certificates in it, about 20 KB. Default 32768. There is no zero: an empty
+   * response is malformed.
    */
   uint32_t max_status_response_bytes;
   /**

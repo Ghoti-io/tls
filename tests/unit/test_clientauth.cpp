@@ -202,7 +202,7 @@ GTLS_CertificateMsg parse_cert(const Bytes & m) {
 
 template <class P>
 void each_key_kind() {
-  const char * kinds[] = {"rsa", "p256", "p384", "ed", "mem"};
+  const char * kinds[] = {"rsa", "p256", "p384", "ed", "mldsa44", "mldsa65", "mldsa87", "mem"};
   ClientCa ca("client", 11);
   for (const char * kind : kinds) {
     SCOPED_TRACE(kind);

@@ -117,8 +117,10 @@
  * Under TLS 1.2 (RFC 5246 sections 7.4.4, 7.4.6 and 7.4.8) the request
  * carries `certificate_types` (rsa_sign when ::GTLS_ContextConfig::sig_algs
  * has a scheme for an RSA key, ecdsa_sign when it has one for an ECDSA or
- * Ed25519 key, RFC 8422 section 5.5) and ::GTLS_ContextConfig::sig_algs as
- * its one signature list; the client's chain is still held to
+ * Ed25519 key, RFC 8422 section 5.5) and ::GTLS_ContextConfig::sig_algs,
+ * without its ML-DSA schemes, as its one signature list (a server with client
+ * authentication and TLS 1.2 whose list holds nothing else is
+ * ::GTLS_ERR_INVALID); the client's chain is still held to
  * ::GTLS_ContextConfig::sig_algs_cert, as under TLS 1.3. The client's
  * CertificateVerify signs every handshake message from the ClientHello to
  * its ClientKeyExchange, so both ends keep those bytes until it is made or
@@ -693,9 +695,12 @@ typedef struct GTLS_ContextConfig {
   size_t group_count;             ///< Length of @p groups, at most 5.
   /**
    * Signature schemes to offer (a client) or to sign with, in preference
-   * order (a server). Default: the RSA-PSS, ECDSA and Ed25519 ones, then RSA
-   * PKCS#1, which TLS 1.3 allows for certificate signatures only and TLS 1.2
-   * also in a ServerKeyExchange. At most 16, no repeats, and only the codes
+   * order (a server). Default: ML-DSA-65, -87 and -44; then the RSA-PSS, ECDSA
+   * and Ed25519 ones; then RSA PKCS#1, which TLS 1.3 allows for certificate
+   * signatures only and TLS 1.2 also in a ServerKeyExchange. The ML-DSA
+   * schemes (draft-ietf-tls-mldsa) are TLS 1.3's alone: TLS 1.2 never
+   * negotiates them, a TLS 1.2-only context's default is without them, and it
+   * refuses a list that names one. At most 16, no repeats, and only the codes
    * of ::GCERT_SigScheme: never MD5, SHA-1 or SHA-224 (RFC 9155).
    * ::GCERT_SIG_ECDSA_SHA512 is accepted only in a TLS 1.2-only context:
    * one ClientHello carries the list for both versions, and TLS 1.3 reads

@@ -47,6 +47,9 @@ int gtls_cv_scheme_ok(unsigned scheme) {
     case GCERT_SIG_ECDSA_P256_SHA256:
     case GCERT_SIG_ECDSA_P384_SHA384:
     case GCERT_SIG_ED25519:
+    case GCERT_SIG_MLDSA44:
+    case GCERT_SIG_MLDSA65:
+    case GCERT_SIG_MLDSA87:
       return 1;
     default:
       return 0;
@@ -202,6 +205,13 @@ unsigned gtls_cert_signature_scheme(const GCERT_X509 * cert, uint32_t issuer_key
       }
     case GCERT_X509_ED25519:
       return GCERT_SIG_ED25519;
+    /* TLS 1.2 has no code point for these (draft-ietf-tls-mldsa). */
+    case GCERT_X509_MLDSA44:
+      return tls12 ? 0 : GCERT_SIG_MLDSA44;
+    case GCERT_X509_MLDSA65:
+      return tls12 ? 0 : GCERT_SIG_MLDSA65;
+    case GCERT_X509_MLDSA87:
+      return tls12 ? 0 : GCERT_SIG_MLDSA87;
     case GCERT_X509_ECDSA:
       if (tls12) {
         /* TLS 1.2 names the hash; the curve is the issuer's, whatever it is. */

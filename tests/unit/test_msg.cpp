@@ -2504,12 +2504,12 @@ TEST(CertificateStatus, AnEmptyResponseIsCorrupt) {
 
 TEST(CertificateStatus, AResponseOverTheCapIsALimitAtItsEdge) {
   GTLS_Limits l = limits();
-  EXPECT_EQ(l.max_status_response_bytes, 16384u);
+  EXPECT_EQ(l.max_status_response_bytes, 32768u);
   const unsigned char * r = nullptr;
   size_t n = 0;
-  Bytes edge = certificate_status_body(Bytes(16384, 1));
+  Bytes edge = certificate_status_body(Bytes(32768, 1));
   EXPECT_EQ(gtls_msg_parse_certificate_status(edge.data(), edge.size(), &l, &r, &n), GTLS_OK);
-  Bytes over = certificate_status_body(Bytes(16385, 1));
+  Bytes over = certificate_status_body(Bytes(32769, 1));
   EXPECT_EQ(gtls_msg_parse_certificate_status(over.data(), over.size(), &l, &r, &n), GTLS_ERR_LIMIT);
   l.max_status_response_bytes = 10;
   Bytes ten = certificate_status_body(Bytes(10, 1));
@@ -2629,7 +2629,7 @@ TEST(CertificateStaples, AStapleIsACertificateStatusWithItsRefusals) {
       {"status type 2", certificate_status_body(Bytes{0x30, 0x00}, 2), GTLS_ERR_CORRUPT},
       {"a byte after the response", [] { Bytes b = certificate_status_body(Bytes{0x30, 0x00}); b.push_back(0); return b; }(),
        GTLS_ERR_CORRUPT},
-      {"a response over the cap", certificate_status_body(Bytes(16385, 1)), GTLS_ERR_LIMIT},
+      {"a response over the cap", certificate_status_body(Bytes(32769, 1)), GTLS_ERR_LIMIT},
       {"an empty extension", Bytes(), GTLS_ERR_CORRUPT},
   };
   for (const Case & k : cases) {

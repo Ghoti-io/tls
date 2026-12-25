@@ -73,7 +73,7 @@ TEST(Limits, DefaultsAreEveryFieldNonzero) {
   EXPECT_EQ(limits.max_ca_name_bytes, 4096u);
   EXPECT_EQ(limits.max_oid_filters, 32u);
   EXPECT_EQ(limits.max_post_handshake_auth, 16u);
-  EXPECT_EQ(limits.max_status_response_bytes, 16384u);
+  EXPECT_EQ(limits.max_status_response_bytes, 32768u);
   EXPECT_EQ(limits.max_revocation_checks, 64u);
   EXPECT_EQ(limits.max_revocation_answer_bytes, 64u * 1024u * 1024u);
 }

@@ -116,7 +116,7 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_certificates = 10u;
   limits->max_certificate_bytes = 16384u;
   limits->max_extensions = 32u;
-  limits->max_signature_bytes = 1024u;
+  limits->max_signature_bytes = 8192u;
   limits->max_ticket_bytes = 16384u;
   limits->max_cookie_bytes = 1024u;
   limits->max_tickets = 16u;
@@ -135,7 +135,7 @@ void gtls_limits_default(GTLS_Limits * limits) {
   limits->max_ca_name_bytes = 4096u;
   limits->max_oid_filters = 32u;
   limits->max_post_handshake_auth = 16u;
-  limits->max_status_response_bytes = 16384u;
+  limits->max_status_response_bytes = 32768u;
   /* max_status_responses stays 0: resolved, it is max_certificates as the
    * caller sets it, so raising the one from the defaults raises the other. */
   limits->max_revocation_checks = 64u;

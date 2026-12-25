@@ -161,12 +161,14 @@ inline std::unique_ptr<Cred> ed_cred(const std::string & name = "example.test") 
   return c;
 }
 
-/** One of tests/data/pki: kind is rsa, p256, p384, ed, rsa1024 or p384sha256 (see its SOURCE). */
+/** One of tests/data/pki: kind is rsa, p256, p384, ed, rsa1024, p384sha256, mldsa44, mldsa65 or mldsa87 (see its SOURCE). */
 inline std::unique_ptr<Cred> file_cred(const std::string & kind) {
   static const std::map<std::string, std::string> names = {
       {"rsa", "rsa.example.com"}, {"p256", "www.example.com"},
       {"p384", "p384.example.com"}, {"ed", "ed.example.com"},
-      {"rsa1024", "rsa1024.example.com"}, {"p384sha256", "client.example.com"}};
+      {"rsa1024", "rsa1024.example.com"}, {"p384sha256", "client.example.com"},
+      {"mldsa44", "mldsa44.example.com"}, {"mldsa65", "mldsa65.example.com"},
+      {"mldsa87", "mldsa87.example.com"}};
   std::unique_ptr<Cred> c(new Cred);
   const std::string dir = data_dir() + "/pki/";
   c->root = read_file(dir + kind + "-ca.der");

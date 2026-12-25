@@ -25,6 +25,10 @@ messages' structures around the RFC's certificate, and the certificate-status
 structures around it and around a five-byte OCSPResponse.
 `--check` fails if a committed seed differs from what this writes.
 
+The ML-DSA message seeds take their content from tests/data/pki (an ML-DSA
+leaf certificate, and its leading bytes as a signature of the right length;
+nothing verifies one).
+
 The TLS 1.2 seeds come from tests/data/fuzz12: conversations held between
 each harness's own endpoint and a peer (the scripted peers in tests/sim.h, or
 this library's other role), recorded by testFuzzseeds12, which also checks
@@ -459,6 +463,22 @@ def main():
         (0xff, "certificate12-client", struct.pack(">I", len(cert_der) + 3)[1:] +
          struct.pack(">I", len(cert_der))[1:] + cert_der),
         (0x0f, "post-handshake-auth", b""),
+    ]:
+        seeds["msg"][name] = bytes([opt]) + body
+
+    # ML-DSA (0x0904 to 0x0906): the long signatures and certificates.
+    leaf = (ROOT / "tests" / "data" / "pki" / "mldsa87-leaf.der").read_bytes()
+    pq_sigs = v16(bytes.fromhex("090509060904"))
+
+    def v24len(n):
+        return struct.pack(">I", n)[1:]
+    entry = v24len(len(leaf)) + leaf + b"\x00\x00"
+    for opt, name, body in [
+        (3, "certificate-verify-mldsa65", bytes.fromhex("0905") + v16(leaf[:3309])),
+        (11, "build-certificate-verify-mldsa87", bytes.fromhex("0906") + v16(leaf[:4627])),
+        (2, "certificate-mldsa87", b"\x00" + v24len(len(entry)) + entry),
+        (0xfe, "certificate-request-mldsa", v8(b"") + v16(ext(13, pq_sigs) + ext(50, pq_sigs))),
+        (0xff, "certificate-request12-mldsa", v8(b"\x40") + pq_sigs + v16(b"")),
     ]:
         seeds["msg"][name] = bytes([opt]) + body
 

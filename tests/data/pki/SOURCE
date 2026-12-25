@@ -80,3 +80,25 @@ and for each leaf (serials 2 to 5 in the order above):
    extendedKeyUsage=<purpose>)
 
 then DER for each certificate and an unencrypted PKCS#8 DER for each key.
+
+For each of mldsa44, mldsa65 and mldsa87, made here with OpenSSL 3.5: a CA of
+that ML-DSA parameter set (<k>-ca.der), a leaf of the same set that it signed
+(<k>-leaf.der) naming <k>.example.com, with keyUsage digitalSignature and no
+extendedKeyUsage, and the leaf's key (<k>-leaf.pkcs8, OpenSSL's default form:
+seed and expanded key together). Valid 2020-01-01 to 2030-01-01. For each
+size n of 44, 65 and 87:
+
+  openssl req -x509 -newkey ML-DSA-<n> -noenc -keyout ca.key \
+    -subj "/CN=mldsa<n> test CA" -set_serial 1 \
+    -not_before 20200101000000Z -not_after 20300101000000Z \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign" -out ca.pem
+  openssl genpkey -algorithm ML-DSA-<n> -out leaf.key
+  openssl req -new -key leaf.key -subj "/CN=mldsa<n>.example.com" -out leaf.csr
+  openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -set_serial 2 \
+    -not_before 20200101000000Z -not_after 20300101000000Z -extfile ext.cnf \
+    -out leaf.pem
+  (ext.cnf: subjectAltName=DNS:mldsa<n>.example.com,
+   basicConstraints=critical,CA:FALSE, keyUsage=critical,digitalSignature)
+
+then DER for both certificates and an unencrypted PKCS#8 DER for the leaf key.

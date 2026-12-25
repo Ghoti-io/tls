@@ -51,9 +51,14 @@ static const GTLS_Group default_groups[GTLS_GROUPS_MAX] = {
 };
 #define DEFAULT_GROUPS_TLS12_AT 2u
 
-/* The RSA-PSS, ECDSA and Ed25519 schemes TLS 1.3 allows in CertificateVerify,
- * then the PKCS#1 ones, which a certificate signature may still use. */
-static const GCERT_SigScheme default_sig_algs[9] = {
+/* The ML-DSA schemes first, the post-quantum ones preferred as the hybrid
+ * groups are, the middle set before the others; then the RSA-PSS, ECDSA and
+ * Ed25519 schemes TLS 1.3 allows in CertificateVerify; then the PKCS#1 ones,
+ * which a certificate signature may still use. A TLS 1.2-only context starts
+ * after the ML-DSA ones, which TLS 1.2 does not have. */
+#define DEFAULT_SIG_ALGS_TLS12_AT 3u
+static const GCERT_SigScheme default_sig_algs[12] = {
+  GCERT_SIG_MLDSA65, GCERT_SIG_MLDSA87, GCERT_SIG_MLDSA44,
   GCERT_SIG_RSA_PSS_SHA256, GCERT_SIG_RSA_PSS_SHA384, GCERT_SIG_RSA_PSS_SHA512,
   GCERT_SIG_ECDSA_P256_SHA256, GCERT_SIG_ECDSA_P384_SHA384, GCERT_SIG_ED25519,
   GCERT_SIG_RSA_PKCS1_SHA256, GCERT_SIG_RSA_PKCS1_SHA384,
@@ -118,6 +123,9 @@ static int sig_scheme_known(unsigned v) {
     case GCERT_SIG_RSA_PSS_SHA384:
     case GCERT_SIG_RSA_PSS_SHA512:
     case GCERT_SIG_ED25519:
+    case GCERT_SIG_MLDSA44:
+    case GCERT_SIG_MLDSA65:
+    case GCERT_SIG_MLDSA87:
       return 1;
     default:
       return 0;
@@ -140,7 +148,8 @@ static int tls12_suite_known(unsigned v) {
  * @p def is NULL) into @p out. Every code must be known, and
  * ::GCERT_SIG_ECDSA_SHA512 needs a TLS 1.2-only context (@p tls12_only):
  * one hello carries the list for both versions, and TLS 1.3 reads that code
- * as ECDSA with P-521, which is not built. No repeats.
+ * as ECDSA with P-521, which is not built. An ML-DSA scheme is refused in a
+ * TLS 1.2-only context, which could never use it. No repeats.
  */
 static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12_only,
     const GCERT_SigScheme * def, size_t def_count, GCERT_SigScheme * out,
@@ -158,7 +167,8 @@ static int copy_schemes(const GCERT_SigScheme * in, size_t count, int tls12_only
   for (i = 0; i < count; i++) {
     unsigned v = (unsigned)in[i];
 
-    if (!sig_scheme_known(v) && !(tls12_only && v == GCERT_SIG_ECDSA_SHA512)) {
+    if ((!sig_scheme_known(v) && !(tls12_only && v == GCERT_SIG_ECDSA_SHA512)) ||
+        (tls12_only && gtls_scheme_is_mldsa(v))) {
       return 0;
     }
     for (j = 0; j < i; j++) {
@@ -313,10 +323,19 @@ static GTLS_Result build_identity(const GTLS_Context * x, const GTLS_Identity * 
     }
     total += in->chain_lens[i];
   }
+  /* TLS 1.2 has no ML-DSA scheme, so a context without 1.3 could never use
+   * such an identity: refused rather than carried unused. */
+  if (x->versions == GTLS_VERSION_TLS12) {
+    uint32_t kind = gcert_key_kind(in->key);
+
+    if (kind == GCERT_X509_MLDSA44 || kind == GCERT_X509_MLDSA65 || kind == GCERT_X509_MLDSA87) {
+      return GTLS_ERR_INVALID;
+    }
+  }
   /* The Certificate message, and room beside it for the rest of the flight,
    * has to fit the queue a connection holds. */
   msg = 8u + 5u * in->chain_count + total;
-  if (msg + GTLS_FLIGHT_RESERVE > x->limits.max_output_bytes) {
+  if (msg + gtls_flight_reserve(gcert_key_kind(in->key)) > x->limits.max_output_bytes) {
     return GTLS_ERR_LIMIT;
   }
   for (i = 0; i < in->name_count; i++) {
@@ -575,7 +594,8 @@ static int revocation_set(const GTLS_ContextConfig * config) {
  * certificate_authorities. TLS 1.2 (RFC 5246 section 7.4.4):
  * certificate_types for the key kinds the list can verify (rsa_sign;
  * ecdsa_sign, which covers Ed25519 too, RFC 8422 sections 5.5 and 3.1),
- * the list as supported_signature_algorithms, and the names, the list
+ * the list, without its ML-DSA schemes, as
+ * supported_signature_algorithms, and the names, the list
  * written when empty. It and the largest Certificate the server sends have
  * to fit the output a connection holds, beside the rest of the flight.
  */
@@ -585,6 +605,8 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
   GTLS_CertRequestParams p;
   unsigned char types[2];
   size_t type_count = 0;
+  GCERT_SigScheme sigs12[GTLS_SIG_ALGS_MAX];
+  size_t sig12_count = 0;
   size_t largest = 0;
   size_t i;
   GTLS_Buf b;
@@ -600,6 +622,17 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     int rsa = 0;
     int ec = 0;
 
+    /* ML-DSA is not TLS 1.2's, so a 1.2 request does not list it. */
+    for (i = 0; i < c->sig_alg_count; i++) {
+      if (!gtls_scheme_is_mldsa((unsigned)c->sig_algs[i])) {
+        sigs12[sig12_count++] = c->sig_algs[i];
+      }
+    }
+    if (sig12_count == 0) {
+      return GTLS_ERR_INVALID; /* client auth no TLS 1.2 handshake could make */
+    }
+    p.sig_algs = sigs12;
+    p.sig_alg_count = sig12_count;
     for (i = 0; i < c->sig_alg_count; i++) {
       rsa |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_RSA);
       ec |= gcert_key_scheme_fits_tls12(c->sig_algs[i], GCERT_X509_P256) ||
@@ -634,11 +667,12 @@ static GTLS_Result build_one_request(GTLS_Context * c, int tls12, int status_req
     for (i = 0; i < c->identity_count; i++) {
       size_t one = 8u + 5u * c->identities[i].chain_count + c->identities[i].chain_bytes;
 
+      one += gtls_flight_reserve(c->identities[i].key_kind);
       largest = one > largest ? one : largest;
     }
     /* The room build_identity leaves beside a Certificate for the rest of
      * the flight, kept beside the request too. */
-    if (b.len + largest + GTLS_FLIGHT_RESERVE > c->limits.max_output_bytes) {
+    if (b.len + (largest != 0 ? largest : GTLS_FLIGHT_RESERVE) > c->limits.max_output_bytes) {
       result = GTLS_ERR_LIMIT;
     }
   }
@@ -1239,7 +1273,9 @@ GTLS_Result gtls_context_new(const GTLS_Allocator * allocator,
     c->group_count = config->group_count;
   }
   if (!copy_schemes(config->sig_algs, config->sig_alg_count,
-          c->versions == GTLS_VERSION_TLS12, default_sig_algs, 9u,
+          c->versions == GTLS_VERSION_TLS12,
+          default_sig_algs + (c->versions == GTLS_VERSION_TLS12 ? DEFAULT_SIG_ALGS_TLS12_AT : 0u),
+          12u - (c->versions == GTLS_VERSION_TLS12 ? DEFAULT_SIG_ALGS_TLS12_AT : 0u),
           c->sig_algs, &c->sig_alg_count) ||
       !copy_schemes(config->sig_algs_cert, config->sig_alg_cert_count,
           c->versions == GTLS_VERSION_TLS12, NULL, 0u, c->sig_algs_cert,

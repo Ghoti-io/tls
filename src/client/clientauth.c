@@ -1027,7 +1027,7 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
     /* Each certificate's staple in its own entry (section 4.4.2.1), in the
      * room the output leaves beside this Certificate and what context.c
      * keeps for the rest. */
-    used = c->out[epoch].len + GTLS_FLIGHT_RESERVE + 4u + 1u + ctx_len + 3u;
+    used = c->out[epoch].len + gtls_flight_reserve(id->key_kind) + 4u + 1u + ctx_len + 3u;
     for (i = 0; i < count; i++) {
       used += 3u + lens[i] + 2u;
     }
@@ -1076,7 +1076,7 @@ static GTLS_Result send_answer_inner(GTLS_Conn * c, GTLS_Transcript * t,
     default:
       return GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
   }
-  gtls_buf_init(&m, c->allocator, 4096u);
+  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_MAX);
   result = gtls_msg_build_certificate_verify(c->cauth_scheme, sig, sig_len, &m);
   if (result == GTLS_OK) {
     result = m.err;
@@ -1272,7 +1272,7 @@ static GTLS_Result send_certificate_verify12_inner(GTLS_Conn * c,
     default:
       return GTLS_ERR_INTERNAL; /* the scheme fits the key, and the room is GCERT_SIG_MAX */
   }
-  gtls_buf_init(&m, c->allocator, 4096u);
+  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_MAX);
   result = gtls_msg_build_certificate_verify(c->cauth_scheme, sig, sig_len, &m);
   if (result == GTLS_OK) {
     result = m.err;

@@ -266,7 +266,7 @@ TEST_P(ClientFetch, NoLocalEvidenceSuspendsFetchesAndConnects) {
     EXPECT_EQ(Bytes(w[i].issuer, w[i].issuer + w[i].issuer_len), issuer);
     ASSERT_NE(w[i].request, nullptr) << "depth 0 carries an OCSP request";
     EXPECT_EQ(w[i].nonce, nullptr) << "no nonce unless asked for (RFC 5019 section 2.1)";
-    EXPECT_EQ(w[i].max_ocsp_bytes, 16384u);
+    EXPECT_EQ(w[i].max_ocsp_bytes, 32768u);
     EXPECT_EQ(w[i].max_crl_bytes, static_cast<size_t>(GCERT_CRL_BYTES_DEFAULT));
   }
   EXPECT_EQ(w[0].position, 0u);

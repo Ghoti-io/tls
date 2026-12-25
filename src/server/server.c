@@ -1388,7 +1388,7 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
    * entry, in the room the flight leaves: what is queued, this Certificate
    * without them, and what context.c keeps beside a Certificate for the
    * CertificateVerify and Finished. */
-  used = c->out[GTLS_EPOCH_HANDSHAKE].len + GTLS_FLIGHT_RESERVE + 4u + 1u + 3u;
+  used = c->out[GTLS_EPOCH_HANDSHAKE].len + gtls_flight_reserve(id->key_kind) + 4u + 1u + 3u;
   for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
     used += 3u + chain_len[i] + 2u;
   }
@@ -1417,7 +1417,7 @@ static GTLS_Result send_authentication(GTLS_Conn * c, GTLS_FlightScratch * k, GT
   if (result != GTLS_OK) {
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  gtls_buf_init(&m, c->allocator, 4096u);
+  gtls_buf_init(&m, c->allocator, GTLS_CV_MSG_MAX);
   result = gtls_msg_build_certificate_verify(c->scheme, k->sig, sig_len, &m);
   if (result == GTLS_OK) {
     result = emit(c, GTLS_EPOCH_HANDSHAKE, &m);
@@ -1763,7 +1763,8 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
    * choice comes first. Its room is what the flight leaves: what is queued,
    * the ServerHello at its largest, the Certificate, the request, and what
    * context.c keeps beside a Certificate for the rest. */
-  used = c->out[GTLS_EPOCH_INITIAL].len + GTLS_SERVER_HELLO12_MAX + GTLS_FLIGHT_RESERVE + 4u + 3u +
+  used = c->out[GTLS_EPOCH_INITIAL].len + GTLS_SERVER_HELLO12_MAX +
+      gtls_flight_reserve(id->key_kind) + 4u + 3u +
       (x->client_auth != GTLS_CLIENT_AUTH_NONE ? x->cr12_len : 0u);
   for (i = 0; i < chain_count && i < GTLS_CERT_MAX; i++) {
     used += 3u + chain_len[i];
@@ -1839,7 +1840,7 @@ static GTLS_Result send_flight12_inner(GTLS_Conn * c, const Offer * o,
     gtls_buf_free(&params);
     return gtls_conn_fail(c, result, GTLS_ALERT_INTERNAL_ERROR);
   }
-  gtls_buf_init(&m, c->allocator, 4096u);
+  gtls_buf_init(&m, c->allocator, GTLS_SKE_MSG_MAX);
   result = gtls_msg_build_server_key_exchange(params.data, params.len, c->scheme, k->sig,
       sig_len, &m);
   gtls_buf_free(&params);

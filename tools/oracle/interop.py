@@ -144,8 +144,8 @@ CASE_TIMEOUT = 40
 # The most any container lives, enforced inside it (lifetime.py): far past the
 # longest a case keeps one, so it ends only a container nothing else will.
 LIFETIME = 600
-POPULATION_FLOOR = 379   # cases a full run must have run
-PASS_FLOOR = 304         # and how many of them must have interoperated
+POPULATION_FLOOR = 397   # cases a full run must have run
+PASS_FLOOR = 322         # and how many of them must have interoperated
 EARLY_TEXT = "early data from the client\n"   # what early data carries in the early cases
 EARLY_ALLOWANCE = 1000
 
@@ -154,7 +154,14 @@ KINDS = {
     "p256": "www.example.com",
     "p384": "p384.example.com",
     "rsa": "rsa.example.com",
+    "mldsa44": "mldsa44.example.com",
+    "mldsa65": "mldsa65.example.com",
+    "mldsa87": "mldsa87.example.com",
 }
+# The ML-DSA identities (draft-ietf-tls-mldsa), which TLS 1.2 cannot use: the 1.2 populations take
+# the others, and say by a case of their own that a 1.2 peer gets nothing from these.
+PQ = ("mldsa44", "mldsa65", "mldsa87")
+CLASSICAL = tuple(k for k in KINDS if k not in PQ)
 # The client identities made for client authentication (tests/data/pki/SOURCE), each a P-256 leaf of
 # client-ca naming client.example.com: one a server must take, and one each it must refuse for its
 # purpose (extendedKeyUsage serverAuth alone), its key usage (no digitalSignature) and its dates.
@@ -234,6 +241,9 @@ SCHEMES = {  # ours -> (OpenSSL name, key kind)
     "p256": ("ecdsa_secp256r1_sha256", "p256"),
     "p384": ("ecdsa_secp384r1_sha384", "p384"),
     "ed25519": ("ed25519", "ed"),
+    "mldsa44": ("mldsa44", "mldsa44"),
+    "mldsa65": ("mldsa65", "mldsa65"),
+    "mldsa87": ("mldsa87", "mldsa87"),
 }
 # TLS 1.2, this library's client against `s_server -tls1_2`.
 SUITES12 = {  # ours -> (OpenSSL name, wire code, the key kind it needs)
@@ -578,7 +588,7 @@ def population12():
         kw.setdefault("versions", "12")
         kw.setdefault("tls12", True)   # s_server -tls1_2
         cases.append(Case("client", "tls12-" + name, **kw))
-    for kind in KINDS:
+    for kind in CLASSICAL:
         c12("default-%s" % kind, kind=kind)
         # Both versions enabled, a server that has only 1.2: the case refuse-tls12-only refuses
         # for a client with 1.3 alone, and this one completes in 1.2.
@@ -672,7 +682,7 @@ def population_client_auth():
                 kw.setdefault("tls12", True)
             cases.append(Case(role, prefix + name, **kw))
         # This library's server; s_client presents the identity.
-        for ident in list(KINDS) + ["client"]:
+        for ident in list(KINDS if v == "13" else CLASSICAL) + ["client"]:
             c("server", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
         c("server", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
         c("server", "request-declined", client_auth="request", expect_auth=AUTH_DECLINED)
@@ -691,7 +701,7 @@ def population_client_auth():
         c("server", "resume-require", client_auth="require", client_id="ed", resumption="yes",
           expect_auth=[A, A])
         # This library's client holds the identity; s_server asks for it (-verify, -Verify).
-        for ident in list(KINDS) + ["client"]:
+        for ident in list(KINDS if v == "13" else CLASSICAL) + ["client"]:
             c("client", "require-%s" % ident, client_auth="require", client_id=ident, expect_auth=A)
         c("client", "request-ed", client_auth="request", client_id="ed", expect_auth=A)
         c("client", "request-no-identity", client_auth="request", expect_auth=AUTH_DECLINED_NONE_CONFIGURED)
@@ -868,7 +878,7 @@ def population12_server():
             # OpenSSL checks the sentinel only when it offered 1.3, so its random is read instead.
             kw.setdefault("expect_sentinel", "13" in kw["versions"].split(","))
         cases.append(Case("server", "tls12-" + name, **kw))
-    for kind in KINDS:
+    for kind in CLASSICAL:
         s12("default-%s" % kind, kind=kind)
         # A server with both versions and a client with 1.2 alone: 1.2, with the downgrade sentinel in
         # the server's random, which a client that offered 1.2 alone takes as what it is.

@@ -90,7 +90,8 @@ PIN = "GnuTLS 3.8.9 nettle 3.10.1"
 CASE_TIMEOUT = 40
 POPULATION_FLOOR = 235   # cases a full run must have run
 PASS_FLOOR = 176         # and how many of them must have interoperated
-KINDS = base.KINDS
+# GnuTLS 3.8.9 has no ML-DSA, so its population holds the classical identities.
+KINDS = {k: base.KINDS[k] for k in base.CLASSICAL}
 
 # Priority strings. Each case's string is one of these with its own additions; the run prints it.
 P13 = "NORMAL:-VERS-ALL:+VERS-TLS1.3"

@@ -65,12 +65,13 @@ accepts.
 | RFC 7507, RFC 8996 | `TLS_FALLBACK_SCSV` | not built: RFC 8996 section 1.1 obsoletes RFC 7507, since nothing below TLS 1.2 is negotiated, and the downgrade sentinel of RFC 8446 section 4.1.3 does its work; a client never sends the SCSV, and a server ignores it as an unknown suite |
 | draft-ietf-tls-ecdhe-mlkem-05 | X25519MLKEM768 (0x11EC) and SecP256r1MLKEM768 (0x11EB), TLS 1.3 only, both roles: the shares (sections 4.1, 4.2: the ML-KEM-768 encapsulation key and the X25519 key, 1216 bytes; the P-256 point and the key, 1249; back, the ciphertext and the X25519 key, 1120; the point and the ciphertext, 1153), the shared secret (4.3: ML-KEM's then X25519's; P-256's then ML-KEM's; 64 bytes), and every check with its alert: the encapsulation-key check of FIPS 203 section 7.2 (`illegal_parameter`), the ciphertext's length (`illegal_parameter`), any other decapsulation failure (`internal_error`), the ECDH part as its group alone, the all-zero X25519 secret included (`illegal_parameter`). See [Hybrid key exchange](#hybrid-key-exchange) | SecP384r1MLKEM1024 is not built (ML-KEM-1024 is not in `security`) |
 | draft-ietf-tls-hybrid-design-16 | the concatenation construction (section 3): fixed-length parts, concatenated, as the (EC)DHE input to the key schedule; a client's ECDH key used for both a hybrid share and its own group's share in one ClientHello, as section 3.2 allows; a fresh ML-KEM key pair for every ClientHello, never reused | no pure post-quantum group |
+| draft-ietf-tls-mldsa-06 | `mldsa44`, `mldsa65` and `mldsa87` (0x0904 to 0x0906) in `signature_algorithms`, `signature_algorithms_cert` and CertificateVerify, both roles, with an empty FIPS 204 context. See [ML-DSA](#ml-dsa) | TLS 1.3 only; the code points are not marked Recommended |
 | RFC 5288, RFC 5289, RFC 7905 | the AES-GCM (RFC 5288 section 3, RFC 5289 section 3.2) and ChaCha20-Poly1305 (RFC 7905 section 2) TLS 1.2 suites: their key and IV lengths and record nonces | the GCM explicit nonce sent is the sequence number (RFC 9325 section 7.2.1) |
 
 Algorithms are what `security` has: AES-128-GCM, AES-256-GCM,
 ChaCha20-Poly1305 (the core needs only each suite's hash and key length);
 X25519, P-256, P-384, and ML-KEM-768 inside the two hybrids; for CertificateVerify RSA-PSS (rsae), ECDSA P-256 and
-P-384, and Ed25519; SHA-256, SHA-384 and HKDF. No FFDHE, no CCM, no
+P-384, Ed25519, and ML-DSA-44, -65 and -87; SHA-256, SHA-384 and HKDF. No FFDHE, no CCM, no
 compression, no renegotiation, no SHA-1, and no RSA PKCS#1 in
 CertificateVerify (TLS 1.3 forbids it; PKCS#1 stays in the offered
 signature_algorithms because certificate chains still use it). A TLS 1.2
@@ -468,7 +469,7 @@ failure, to log why (`gtls_conn_peer_chain`, `gtls_conn_peer_certificate`).
 What a peer controls is capped as everywhere: the request's lists by
 `max_ca_names`, `max_ca_name_bytes` and `max_oid_filters`, the client's chain
 by `max_certificates` and `max_certificate_bytes`, and a stapled OCSP
-response in a TLS 1.3 entry by `max_status_response_bytes` (default 16384)
+response in a TLS 1.3 entry by `max_status_response_bytes` (default 32768)
 and `max_status_responses` (default: `max_certificates`). Three caps are client
 authentication's own. `max_ticket_bytes` bounds a ticket, which an
 identity makes long (it carries the client's leaf); a ticket past it is
@@ -2056,6 +2057,46 @@ ciphertext that does not decrypt, at every later message of the client's
 handshake and at every stage of the server's, and after a default client is
 answered in a classical group, which never uses the key.
 
+## ML-DSA
+
+`certificate` reads ML-DSA keys and certificates (RFC 9881) and signs and
+verifies with them; this library negotiates their three schemes
+(draft-ietf-tls-mldsa). A CertificateVerify is the pure ML-DSA signature, with
+an empty context, over the RFC 8446 section 4.4.3 content, and the leaf's key
+must be of the scheme's own parameter set.
+
+**Preference.** The default `sig_algs` puts ML-DSA-65, -87 and -44 ahead of
+the classical schemes, as the default groups put the post-quantum hybrids
+first. A server's order wins, so a server that holds identities of both kinds
+signs with ML-DSA for a client that offers it. A client's chain check follows
+`sig_algs_cert` as for any other scheme.
+
+A server that serves TLS 1.2 clients as well gives its classical identity the
+same names as its ML-DSA one: a 1.2 handshake takes the first identity, among
+those the client's `server_name` selects, whose key it can use, and with no name
+match only the default.
+
+**TLS 1.2** has no ML-DSA scheme. A 1.2-only context's default list is without
+them, and it refuses one that names them, or an ML-DSA identity
+(`GTLS_ERR_INVALID`). A context that enables both versions offers them in its
+one `signature_algorithms`, and then: a server signs a 1.2 ServerKeyExchange
+with no ML-DSA key; its 1.2 CertificateRequest leaves the schemes out of
+`supported_signature_algorithms`; a client refuses a 1.2 ServerKeyExchange
+that names one (`illegal_parameter`); and a certificate signature made with
+ML-DSA maps to no 1.2 scheme, so a `sig_algs_cert` that a 1.2 peer's chain is
+held to does not list it.
+
+**Size.** A public key is 1312 to 2592 bytes and a signature 2420 to 4627, so
+a certificate is 4 to 8 KiB and a flight with an intermediate is past one
+16 KiB record. The default limits hold ten such certificates
+(`max_handshake_message`, `max_certificate_bytes`) and the flight
+(`max_output_bytes`). A context with an ML-DSA identity needs
+`max_output_bytes` to leave room for its signature: the check made when the
+context is built grows with the kind of key.
+Two default limits are set for it: `max_signature_bytes` (8192) takes the
+largest signature, and `max_status_response_bytes` (32768) an OCSP response
+signed with ML-DSA that carries its responder's certificate.
+
 ## What is wiped, and what can be seen
 
 A wipe that no test can see is a wipe that can be deleted. A secret on the stack
@@ -2568,8 +2609,8 @@ the results and the alerts are client authentication's under TLS 1.3
 CertificateRequest once, when the context is made, beside the TLS 1.3 one:
 `certificate_types` from its `sig_algs` (rsa_sign when a scheme fits an RSA
 key under 1.2, ecdsa_sign when one fits a P-256 or P-384 key or Ed25519,
-which RFC 8422 section 5.5 puts under ecdsa_sign), `sig_algs` as
-`supported_signature_algorithms`, and the same `certificate_authorities` as
+which RFC 8422 section 5.5 puts under ecdsa_sign), `sig_algs` without its
+ML-DSA schemes as `supported_signature_algorithms`, and the same `certificate_authorities` as
 1.3's, under the same limit. It goes after the ServerKeyExchange, in full
 handshakes only: a resumption asks for nothing.
 

@@ -37,9 +37,10 @@
 
 _Static_assert(GTLS_CERT_MAX <= GTLS_PEER_CHAIN_MAX, "a chain sent fits the report");
 /* The reserve the choosers leave holds what follows the Certificate. */
-_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GCERT_SIG_MAX) + (4u + GTLS_HASH_MAX),
+_Static_assert(GCERT_SIG_MAX == 4627u, "gtls_flight_reserve knows the longest signature");
+_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GTLS_SIG_CLASSICAL_MAX) + (4u + GTLS_HASH_MAX),
     "a CertificateVerify and a Finished fit the reserve");
-_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GTLS_KX_MAX + 4u + GCERT_SIG_MAX) + 4u,
+_Static_assert(GTLS_FLIGHT_RESERVE >= (4u + 4u + GTLS_KX_MAX + 4u + GTLS_SIG_CLASSICAL_MAX) + 4u,
     "a ServerKeyExchange and a ServerHelloDone fit the reserve");
 
 /** The most bytes of OCSPResponse one TLS 1.3 CertificateEntry carries (its extensions are at most 65535 bytes). */
