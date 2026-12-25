@@ -332,6 +332,9 @@ struct SimOptions {
   std::vector<Bytes> chain;
   unsigned char cv_key_tag = 3;
   unsigned cv_scheme = 0x0807;
+  /* Signs the CertificateVerify content in the Ed25519 key's place, for a
+   * leaf of another kind or a signature of the wrong length. */
+  std::function<Bytes(const Bytes &)> cv_sign;
   bool hrr = false;
   GTLS_Group hrr_group = GTLS_GROUP_SECP256R1;
   Bytes cookie;
@@ -638,8 +641,13 @@ class SimServer {
     if (o.cv_wrong_transcript) ct[0] ^= 1;
     content.insert(content.end(), ct.begin(), ct.end());
     Bytes sig(64);
-    ASSERT_EQ(gsec_ed25519_sign(seed_of(o.cv_key_tag).data(), content.data(), content.size(),
-                  sig.data()), GSEC_OK);
+    if (o.cv_sign) {
+      sig = o.cv_sign(content);
+    }
+    else {
+      ASSERT_EQ(gsec_ed25519_sign(seed_of(o.cv_key_tag).data(), content.data(), content.size(),
+                    sig.data()), GSEC_OK);
+    }
     Bytes cvb;
     put16(cvb, o.cv_scheme);
     put16(cvb, sig.size());

@@ -522,13 +522,9 @@ TEST(SlhDsaSchemes, ASpoiledCertificateVerifyIsRefused) {
         {"first byte", 0, 0},
         {"last byte", static_cast<int>(k->sig_len) - 1, 0},
         {"one byte short", -1, -1},
-        {"one byte long", -1, 1},
     };
     for (const Case & c : cases) {
       SCOPED_TRACE(std::string(k->name) + " " + c.what);
-      if (c.resize > 0 && k->sig_len >= GCERT_SIG_MAX) {
-        continue; /* the room is the signature's own length: none for more */
-      }
       SchemeRun r(*k);
       Pair p(*r.cred);
       r.configure(p, *k);
@@ -545,6 +541,68 @@ TEST(SlhDsaSchemes, ASpoiledCertificateVerifyIsRefused) {
       EXPECT_EQ(gtls_conn_alert(p.c.conn), GTLS_ALERT_DECRYPT_ERROR);
       /* A signer is given the key's room, never less than the classical. */
       EXPECT_EQ(s.cap, std::max<size_t>(k->sig_len, GCERT_SIG_MAX));
+    }
+  }
+}
+
+/* A signature with a byte after it. No signer of this library has the room to
+ * send one, so the scripted server does; the right length is the control. */
+TEST(SlhDsaSchemes, AnOverLongCertificateVerifyIsRefused) {
+  for (const Set * k : {&kSets[0], &kSets[5]}) {
+    for (size_t extra : {static_cast<size_t>(0), static_cast<size_t>(1)}) {
+      SCOPED_TRACE(std::string(k->name) + " +" + std::to_string(extra));
+      SchemeRun r(*k);
+      World w;
+      w.host = r.cred->name;
+      w.trust.reset(new Trust({r.cred->root}));
+      w.cfg.sig_algs = r.list;
+      w.cfg.sig_alg_count = 1;
+      w.cfg.sig_algs_cert = r.certs;
+      w.cfg.sig_alg_cert_count = 1;
+      w.limits.max_signature_bytes = 65536;
+      w.build();
+      SimOptions o;
+      o.chain = r.cred->chain;
+      o.cv_scheme = k->scheme;
+      o.cv_sign = [&r, k, extra](const Bytes & content) {
+        Bytes sig(k->sig_len);
+        size_t n = 0;
+        EXPECT_EQ(gcert_key_sign(r.cred->key, sch(k->scheme), content.data(), content.size(),
+                      sig.data(), sig.size(), &n), GCERT_OK);
+        EXPECT_EQ(n, k->sig_len);
+        sig.resize(k->sig_len + extra, 0);
+        return sig;
+      };
+      SimServer s(o);
+      const GTLS_Result got = w.run(s);
+      if (extra == 0) {
+        EXPECT_EQ(got, GTLS_OK) << result_name(got);
+        EXPECT_TRUE(gtls_conn_is_connected(w.conn));
+        continue;
+      }
+      EXPECT_EQ(got, GTLS_ERR_SIGNATURE) << result_name(got);
+      EXPECT_EQ(gtls_conn_alert(w.conn), GTLS_ALERT_DECRYPT_ERROR);
+    }
+  }
+}
+
+/* A server of both versions that asks for client certificates needs a scheme
+ * a TLS 1.2 request can list; one of TLS 1.3 alone does not. */
+TEST(SlhDsaSchemes, ATls12RequestNeedsASchemeTls12Has) {
+  std::unique_ptr<Cred> cred = sig_cred("sha2-128s");
+  const GCERT_SigScheme only[] = {GCERT_SIG_SLHDSA_SHA2_128S};
+  for (GTLS_ClientAuthMode mode : {GTLS_CLIENT_AUTH_REQUEST, GTLS_CLIENT_AUTH_REQUIRE}) {
+    for (unsigned versions : {static_cast<unsigned>(GTLS_VERSION_TLS13),
+             static_cast<unsigned>(GTLS_VERSION_TLS13 | GTLS_VERSION_TLS12)}) {
+      SCOPED_TRACE(std::to_string(mode) + " " + std::to_string(versions));
+      Trust trust({cred->root});
+      Pair p(*cred);
+      p.scfg.versions = versions;
+      p.scfg.client_auth = mode;
+      p.scfg.trust = trust.store;
+      p.scfg.sig_algs = only;
+      p.scfg.sig_alg_count = 1;
+      EXPECT_EQ(p.build(), versions == GTLS_VERSION_TLS13 ? GTLS_OK : GTLS_ERR_INVALID);
     }
   }
 }

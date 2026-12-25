@@ -509,6 +509,7 @@ TEST(ClientAuth12Flight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
     GTLS_Result result;
     unsigned alert;
     GTLS_ClientAuthStatus status;
+    unsigned versions = GTLS_VERSION_TLS12;  /* what the server enables */
   };
   const GCERT_Key * stranger_key = stranger->key;
   const std::vector<Case> cases = {
@@ -538,9 +539,12 @@ TEST(ClientAuth12Flight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
       {"RSA with SHA-1 named", true, GTLS_CLIENT_AUTH_REQUIRE,
        [](Sim12ClientOptions & o) { o.cv_scheme_on_wire = 0x0201; }, {},
        GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, GTLS_CLIENT_AUTH_REFUSED},
+      /* The server must list it, or the listed check answers for the version
+       * rule; only a context with TLS 1.3 too can. */
       {"an SLH-DSA scheme named, which TLS 1.2 does not have", false, GTLS_CLIENT_AUTH_REQUIRE,
-       [](Sim12ClientOptions & o) { o.cv_scheme_on_wire = 0x0911; }, {},
-       GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, GTLS_CLIENT_AUTH_REFUSED},
+       [](Sim12ClientOptions & o) { o.cv_scheme_on_wire = 0x0911; }, {0x0807, 0x0403, 0x0911},
+       GTLS_ERR_PROTOCOL, GTLS_ALERT_ILLEGAL_PARAMETER, GTLS_CLIENT_AUTH_REFUSED,
+       GTLS_VERSION_TLS12 | GTLS_VERSION_TLS13},
       {"a scheme the server did not list, which the key makes", true, GTLS_CLIENT_AUTH_REQUIRE,
        [](Sim12ClientOptions & o) { o.cv_scheme = 0x0804; },
        {0x0403, 0x0401, 0x0807},
@@ -572,6 +576,7 @@ TEST(ClientAuth12Flight, EachCheckOfTheClientsFlightHasItsResultAndAlert) {
     SCOPED_TRACE(k.what);
     const Cred & cred = k.use_rsa ? *rsa : *mem;
     ServerRun12 r(k.mode, {cred.root});
+    r.srv.cfg.versions = k.versions;
     if (!k.server_sigs.empty()) {
       r.sig_algs(k.server_sigs);
     }
