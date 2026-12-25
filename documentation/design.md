@@ -2077,7 +2077,13 @@ signatures can fit is not asked for, so a server with ML-DSA and classical
 identities does not pick one the client would then refuse. Only what is asked
 for narrows: an end still signs with every scheme in `sig_algs`, and
 certificate signatures, which the limit does not bound, are still listed, in
-`signature_algorithms_cert` where the two lists then differ. A limit that
+`signature_algorithms_cert` where the two lists then differ. A server's TLS 1.2
+CertificateRequest cannot keep the two apart: it has the one list, which
+governs the client's CertificateVerify and its chain (RFC 5246 sections 7.4.4
+and 7.4.6). It lists what a CertificateVerify may use, since naming a scheme
+the server would refuse there would invite the client to sign with it, so a
+limit low enough to drop a scheme narrows the 1.2 client chains asked for too.
+The server's own check of a chain follows its full list. A limit that
 leaves nothing to ask for is `GTLS_ERR_LIMIT` when the context is made.
 
 **Preference.** The default `sig_algs` puts ML-DSA-65, -87 and -44 ahead of

@@ -210,7 +210,14 @@ typedef struct GTLS_Limits {
    * `signature_algorithms` and of a server's CertificateRequest, though not
    * out of what either end signs with itself, nor out of the schemes it takes
    * for certificate signatures (`signature_algorithms_cert`, which a client
-   * then sends). The ML-DSA signatures are 2420, 3309 and 4627 bytes and
+   * then sends). A server's TLS 1.2 CertificateRequest is the exception: it
+   * has one list, for the client's CertificateVerify and its chain alike
+   * (RFC 5246 sections 7.4.4 and 7.4.6), and lists what a CertificateVerify
+   * may use. A limit that drops a scheme from it therefore also asks a 1.2
+   * client for no certificate signed with that scheme, and one that follows
+   * the list sends none. Only a limit under 131 bytes drops a classical
+   * scheme (the longest of the shortest signatures, RSA-PSS with SHA-512, is
+   * 130). The ML-DSA signatures are 2420, 3309 and 4627 bytes and
    * Ed25519's 64. The SLH-DSA ones (off unless listed) are 7856 (128s), 17088
    * (128f), 16224 (192s), 35664 (192f), 29792 (256s) and 49856 (256f) bytes,
    * so under the default only the two 128s schemes can be asked for, and
