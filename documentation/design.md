@@ -2053,7 +2053,8 @@ first ECDH group after a hybrid). The explicit-list rule stays as built:
 RFC 8446 section 4.2.8 lets a client choose which groups it shares, and a
 server that wants the hybrid asks for it. Two are refused as configurations: a TLS
 1.2-only context with a hybrid in its list. The pure ML-KEM-1024 tests name a
-group that is not built.
+group that is not built, and so do `MultiplePQGroups-X25519MLKEM768` and
+`TwoMLKEMs`, which configure it beside X25519MLKEM768.
 
 **Wiped.** The decapsulation key (2400 bytes, or 3168 for ML-KEM-1024) has a
 block of its own,
