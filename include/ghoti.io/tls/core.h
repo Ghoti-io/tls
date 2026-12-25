@@ -194,10 +194,11 @@ typedef struct GTLS_Limits {
    * with SLH-DSA is its signature and about 400 bytes: 8 KB for the smallest
    * set, 17 to 50 KB for the others, so a peer that may present one needs this
    * raised (65536 takes every set, being the largest certificate
-   * `certificate` reads), and with a chain of them
-   * ::GTLS_Limits::max_handshake_message (262144 takes five of the largest)
-   * and, on the sending side, ::GTLS_Limits::max_output_bytes. Under the
-   * defaults such a certificate is ::GTLS_ERR_LIMIT.
+   * `certificate` reads). Under the default such a certificate is
+   * ::GTLS_ERR_LIMIT. A chain of them is also bounded by
+   * ::GTLS_Limits::max_handshake_message, whose default of 262144 takes five
+   * of the largest, and on the sending side by
+   * ::GTLS_Limits::max_output_bytes, whose default takes one.
    */
   uint32_t max_certificate_bytes;
   /** Most extensions in one message. Default 32. */
